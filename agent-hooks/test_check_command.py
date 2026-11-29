@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -164,6 +166,11 @@ def test_force_ask_commands(cmd: str) -> None:
         "rm -rf /var/tmp/demo/x </dev/null",
         "rm -rf src/__pycache__ </dev/null",
         "rm -rf node_modules build dist </dev/null",
+        "rm -rf packages/web/dist/client </dev/null",
+        "rm -rf tmp temp .temp target .venv </dev/null",
+        "rm -rf /var/folders/ab/cdef123/T/tmp.xyz </dev/null",
+        "rm -rf /private/var/folders/ab/cdef123/T/tmp.xyz </dev/null",
+        "cd /tmp/work && rm -rf out-dir </dev/null",
         "git checkout -- app.py </dev/null",
         "git checkout main </dev/null",
         "git checkout -b feature </dev/null",
@@ -190,6 +197,10 @@ def test_bounded_scope_needs_no_confirmation(cmd: str) -> None:
         "rm -rf .tmp-a ../src </dev/null",
         "rm -rf .tmp-a / </dev/null",
         "rm -rf /tmp </dev/null",
+        "rm -rf /var/folders/ab/cdef123/T </dev/null",
+        "rm -rf /var/folders/ab/cdef123/T/ </dev/null",
+        "cd /tmp/work && rm -rf . </dev/null",
+        "rm -rf template </dev/null",
         "rm -rf .tmp* </dev/null",
         'rm -rf "$DIR" </dev/null',
         "rm -rf </dev/null",
@@ -528,3 +539,101 @@ def test_multi_replace_file_content_scans_replacement_chunks() -> None:
     data = json.loads(proc.stdout)
     assert data["decision"] == "deny"
     assert fake_ghp not in data["reason"]
+
+
+def test_rm_cwd_empty_dir_symlink_and_git_awareness() -> None:
+    repo = Path(tempfile.mkdtemp(dir=SCRIPT.parent, prefix=".tmp-rm-test-"))
+    try:
+        subprocess.run(["git", "init"], cwd=repo, check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=repo, check=True)
+        subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True)
+
+        (repo / ".gitignore").write_text("logs/*\n!logs/keep.txt\n*.log\n", encoding="utf-8")
+        (repo / "clean.py").write_text("x = 1\n", encoding="utf-8")
+        (repo / "dirty.py").write_text("x = 1\n", encoding="utf-8")
+        (repo / "tracked_dir").mkdir()
+        (repo / "tracked_dir" / "a.py").write_text("a = 1\n", encoding="utf-8")
+        subprocess.run(["git", "add", ".gitignore", "clean.py", "dirty.py", "tracked_dir/a.py"], cwd=repo, check=True)
+        subprocess.run(["git", "commit", "-m", "init"], cwd=repo, check=True, capture_output=True)
+
+        # 空目录、干净已跟踪单文件、绝对路径命中 cwd 内可重建目录均应放行。
+        (repo / "empty_dir").mkdir()
+        abs_dist = repo / "packages" / "web" / "dist" / "client"
+        abs_dist.mkdir(parents=True)
+
+        # 纯忽略产物目录应放行；包含反忽略或强制跟踪文件的目录必须保留确认。
+        pure_ign = repo / "pure_ign"
+        pure_ign.mkdir()
+        (pure_ign / "run.log").write_text("ok\n", encoding="utf-8")
+        (repo / ".gitignore").write_text("logs/*\n!logs/keep.txt\n*.log\npure_ign/\n", encoding="utf-8")
+        subprocess.run(["git", "add", ".gitignore"], cwd=repo, check=True)
+        subprocess.run(["git", "commit", "-m", "ignore pure_ign"], cwd=repo, check=True, capture_output=True)
+
+        neg_logs = repo / "logs"
+        neg_logs.mkdir()
+        (neg_logs / "a.log").write_text("1\n", encoding="utf-8")
+        (neg_logs / "keep.txt").write_text("important\n", encoding="utf-8")
+
+        force_tracked_dir = repo / "pure_ign_tracked"
+        force_tracked_dir.mkdir()
+        (force_tracked_dir / "secret.txt").write_text("tracked\n", encoding="utf-8")
+        (repo / ".gitignore").write_text(
+            "logs/*\n!logs/keep.txt\n*.log\npure_ign/\npure_ign_tracked/\n", encoding="utf-8"
+        )
+        subprocess.run(["git", "add", ".gitignore"], cwd=repo, check=True)
+        subprocess.run(["git", "add", "-f", "pure_ign_tracked/secret.txt"], cwd=repo, check=True)
+        subprocess.run(["git", "commit", "-m", "force tracked"], cwd=repo, check=True, capture_output=True)
+
+        # 嵌套 git 仓库不得跳过确认。
+        nested = repo / "nested_repo"
+        nested.mkdir()
+        subprocess.run(["git", "init"], cwd=nested, check=True, capture_output=True)
+
+        # 符号链接：尾部斜杠或穿越到工作区外必须拦截，工作区内仅删链接本身可放行。
+        link = repo / "ext_link"
+        link.symlink_to(SCRIPT.parent)
+        subprocess.run(["git", "add", "ext_link"], cwd=repo, check=True)
+        subprocess.run(["git", "commit", "-m", "add symlink"], cwd=repo, check=True, capture_output=True)
+
+        # 未提交修改、暂存新文件、未跟踪文件与非空未跟踪目录都必须保留确认。
+        (repo / "dirty.py").write_text("x = 2\n", encoding="utf-8")
+        (repo / "staged.py").write_text("s = 1\n", encoding="utf-8")
+        subprocess.run(["git", "add", "staged.py"], cwd=repo, check=True)
+        (repo / "untracked.py").write_text("u = 1\n", encoding="utf-8")
+        (repo / "untracked_dir").mkdir()
+        (repo / "untracked_dir" / "u.txt").write_text("u\n", encoding="utf-8")
+
+        for allowed_cmd in (
+            "rm -rf clean.py </dev/null",
+            "rm -rf empty_dir </dev/null",
+            "rm -rf pure_ign </dev/null",
+            "rm -rf pure_ign/run.log </dev/null",
+            f"rm -rf {abs_dist} </dev/null",
+            "rm -rf ext_link </dev/null",
+        ):
+            proc = run_hook(
+                {"cwd": str(repo), "toolCall": {"name": "run_command", "args": {"CommandLine": allowed_cmd}}}
+            )
+            assert proc.stdout.strip() == "", allowed_cmd
+
+        outside_dist = SCRIPT.parent.parent / "other-outside-dir" / "dist"
+        for blocked_cmd in (
+            "rm -rf dirty.py </dev/null",
+            "rm -rf staged.py </dev/null",
+            "rm -rf untracked.py </dev/null",
+            "rm -rf untracked_dir </dev/null",
+            "rm -rf tracked_dir </dev/null",
+            "rm -rf logs </dev/null",
+            "rm -rf pure_ign_tracked </dev/null",
+            "rm -rf nested_repo </dev/null",
+            "rm -rf ext_link/ </dev/null",
+            f"rm -rf ext_link/{SCRIPT.name} </dev/null",
+            f"rm -rf {outside_dist} </dev/null",
+        ):
+            proc = run_hook(
+                {"cwd": str(repo), "toolCall": {"name": "run_command", "args": {"CommandLine": blocked_cmd}}}
+            )
+            assert proc.stdout.strip(), blocked_cmd
+            assert json.loads(proc.stdout)["decision"] == "force_ask", blocked_cmd
+    finally:
+        shutil.rmtree(repo, ignore_errors=True)

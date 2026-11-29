@@ -17,8 +17,10 @@ import json
 import os
 import re
 import shlex
+import stat
 import subprocess
 import sys
+import tempfile
 from typing import Iterable, List, Optional, Tuple
 
 # Order matters: longer/specific tokens first.
@@ -169,14 +171,27 @@ RM_DISPOSABLE_DIRS = {
     ".nox",
     ".cache",
     ".next",
+    ".nuxt",
+    ".svelte-kit",
+    ".turbo",
+    ".vite",
+    ".parcel-cache",
+    ".output",
+    ".eggs",
+    ".venv",
+    "venv",
     "node_modules",
     "dist",
     "build",
+    "target",
+    "out",
     "htmlcov",
     "coverage",
+    "scratch",
 }
-RM_TEMP_ROOTS = ("/tmp/", "/var/tmp/", "/private/tmp/", "/private/var/tmp/")
-RM_TEMP_NAME_RE = re.compile(r"^\.tmp(?:[-_.].*)?$|^tmp[-_].*$")
+RM_TEMP_ROOTS = ("/tmp", "/var/tmp", "/private/tmp", "/private/var/tmp")
+RM_MACOS_TMP_RE = re.compile(r"^/(?:private/)?var/folders/[^/]+/[^/]+/T/.+")
+RM_TEMP_NAME_RE = re.compile(r"^(?:\.?(?:tmp|temp))(?:[-_.].*)?$")
 # `$VAR`、通配符与花括号展开的实际目标无法在 hook 侧静态确定，一律按高危处理。
 RM_EXPANSION_RE = re.compile(r"[$`*?\[\]{}]")
 # `git checkout` / `git restore` 的整仓级路径参数：丢弃范围是整棵树而非单个文件。
@@ -805,26 +820,156 @@ def _check_git_action(args: List[str], cwd: str) -> Tuple[Optional[str], Optiona
     return None, None
 
 
-def _rm_target_is_disposable(target: str) -> bool:
-    """临时目录与缓存/构建产物可重建，删除它们不算不可逆高危。"""
+def _rel_subpath(path: str, root: str) -> Optional[str]:
+    """Return relative path when `path` is strictly inside `root`, else None."""
+    try:
+        rel = os.path.relpath(path, root)
+    except ValueError:
+        return None
+    if rel in (".", "..") or rel.startswith(".." + os.sep):
+        return None
+    return rel
+
+
+def _is_temp_subpath(resolved_path: str) -> bool:
+    """True when `resolved_path` is strictly inside a system/user temporary directory."""
+    posix = resolved_path.replace(os.sep, "/")
+    if RM_MACOS_TMP_RE.match(posix):
+        return True
+    sys_tmp = tempfile.gettempdir()
+    roots = set(RM_TEMP_ROOTS)
+    for candidate in (sys_tmp, os.path.realpath(sys_tmp)):
+        if candidate and candidate != os.sep:
+            roots.add(candidate)
+    return any(_rel_subpath(resolved_path, r) is not None for r in roots)
+
+
+def _run_git_ro(repo_root: str, git_args: List[str]) -> Optional[subprocess.CompletedProcess[str]]:
+    """Run a read-only git query with short timeout; returns None on error/timeout."""
+    try:
+        return subprocess.run(
+            ["git", "-C", repo_root, *git_args],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=2,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def _is_git_safe_rm_target(target_real: str, exists: bool, is_dir: bool) -> bool:
+    """In Git repos, allow `.gitignore`-only targets and clean tracked single files."""
+    probe = target_real if (exists and is_dir) else os.path.dirname(target_real)
+    while probe and not os.path.isdir(probe):
+        parent = os.path.dirname(probe)
+        if parent == probe:
+            break
+        probe = parent
+    if not probe or not os.path.isdir(probe):
+        return False
+
+    top = _run_git_ro(probe, ["rev-parse", "--show-toplevel"])
+    if top is None or top.returncode != 0:
+        # Outside a Git repo, deleting an existing single file/symlink inside cwd is bounded.
+        return exists and not is_dir
+
+    repo_root = os.path.realpath(top.stdout.strip())
+    repo_rel = _rel_subpath(target_real, repo_root)
+    if repo_rel is None:
+        return False
+    repo_rel_posix = repo_rel.replace(os.sep, "/")
+    if ".git" in repo_rel_posix.split("/"):
+        return False
+
+    ign = _run_git_ro(repo_root, ["check-ignore", "-q", "--", repo_rel_posix])
+    if ign is None:
+        return False
+    if ign.returncode == 0:
+        if not is_dir:
+            return True
+        ls = _run_git_ro(repo_root, ["ls-files", "--", repo_rel_posix])
+        st = _run_git_ro(repo_root, ["status", "--porcelain", "--untracked-files=all", "--", repo_rel_posix])
+        return (
+            ls is not None and ls.returncode == 0 and not ls.stdout.strip()
+            and st is not None and st.returncode == 0 and not st.stdout.strip()
+        )
+
+    if exists and not is_dir:
+        ls = _run_git_ro(repo_root, ["ls-files", "--", repo_rel_posix])
+        st = _run_git_ro(repo_root, ["status", "--porcelain", "--", repo_rel_posix])
+        return (
+            ls is not None and ls.returncode == 0 and bool(ls.stdout.strip())
+            and st is not None and st.returncode == 0 and not st.stdout.strip()
+        )
+    return False
+
+
+def _rm_target_is_disposable(target: str, cwd: str) -> bool:
+    """临时目录、缓存/构建产物、空目录、工作区内 `.gitignore` 或干净受控单文件可放行。"""
     if not target or target.startswith("~") or RM_EXPANSION_RE.search(target):
         return False
-    path = os.path.normpath(target).replace(os.sep, "/")
-    if path.startswith("/"):
-        # 规范化后仍须落在系统临时目录的子路径上，`/tmp` 本身不算。
-        return any(path.startswith(root) for root in RM_TEMP_ROOTS)
-    parts = path.split("/")
-    if ".." in parts:
-        # `../build` 之类会越出当前目录，删的是别的目录，不能当可重建缓存。
+    raw_parts = [p for p in target.replace("\\", "/").split("/") if p and p != "."]
+    if not raw_parts or raw_parts[-1] == ".." or ".git" in raw_parts:
         return False
-    return (
-        RM_TEMP_NAME_RE.match(parts[0]) is not None
-        or parts[0] in RM_DISPOSABLE_DIRS
-        or parts[-1] in RM_DISPOSABLE_DIRS
-    )
+
+    raw_trailing_slash = target.endswith("/") or (os.sep != "/" and target.endswith(os.sep))
+    joined = target if os.path.isabs(target) else os.path.join(cwd, target)
+    trimmed = joined
+    while len(trimmed) > 1 and trimmed[-1] in ("/", os.sep):
+        if os.name == "nt" and len(trimmed) == 3 and trimmed[1] == ":":
+            break
+        trimmed = trimmed[:-1]
+
+    try:
+        st = os.lstat(trimmed)
+        exists = True
+        is_link = stat.S_ISLNK(st.st_mode)
+        is_dir = stat.S_ISDIR(st.st_mode)
+    except OSError:
+        exists = False
+        is_link = False
+        is_dir = False
+
+    if is_link and raw_trailing_slash:
+        return False
+    if is_link:
+        target_real = os.path.join(os.path.realpath(os.path.dirname(trimmed)), os.path.basename(trimmed))
+    else:
+        target_real = os.path.realpath(trimmed)
+
+    if ".git" in target_real.replace(os.sep, "/").split("/"):
+        return False
+    if SENSITIVE_DIR_RE.search(target) or SENSITIVE_DIR_RE.search(target_real):
+        return False
+    if _is_temp_subpath(target_real):
+        return True
+
+    cwd_real = os.path.realpath(cwd)
+    rel = _rel_subpath(target_real, cwd_real)
+    if rel is None:
+        return False
+    rel_parts = rel.replace(os.sep, "/").split("/")
+    if any(p in RM_DISPOSABLE_DIRS or RM_TEMP_NAME_RE.match(p) for p in rel_parts):
+        return True
+
+    if is_dir and os.path.exists(os.path.join(trimmed, ".git")):
+        return False
+    if exists and is_dir:
+        try:
+            with os.scandir(trimmed) as it:
+                if next(it, None) is None:
+                    return True
+        except OSError:
+            return False
+
+    return _is_git_safe_rm_target(target_real, exists=exists, is_dir=is_dir)
 
 
-def _check_rm_force(args: List[str]) -> Optional[str]:
+def _check_rm_force(args: List[str], cwd: str) -> Optional[str]:
     has_r = any(a == "--recursive" or (a.startswith("-") and not a.startswith("--") and ("r" in a or "R" in a)) for a in args)
     if not (has_r and _has_force_flag(args)):
         return None
@@ -846,8 +991,8 @@ def _check_rm_force(args: List[str]) -> Optional[str]:
         else:
             targets.append(arg)
 
-    # 全部目标都是可重建的临时/缓存路径才放行，防止 `rm -rf .tmp-a /etc` 夹带。
-    if targets and all(_rm_target_is_disposable(t) for t in targets):
+    # 全部目标都是可控安全路径才放行，防止 `rm -rf .tmp-a /etc` 夹带。
+    if targets and all(_rm_target_is_disposable(t, cwd) for t in targets):
         return None
     return "执行递归强制删除 `rm -rf` 属于不可逆高危操作，请确认（§1）。"
 
@@ -1002,7 +1147,7 @@ def evaluate_command(cmd: str, cwd: str, host: str, check_stdin: bool = True) ->
                     return best_decision, best_reason
 
             if base == "rm":
-                rm_reason = _check_rm_force(args)
+                rm_reason = _check_rm_force(args, cwd)
                 if rm_reason:
                     record("force_ask", rm_reason)
 
