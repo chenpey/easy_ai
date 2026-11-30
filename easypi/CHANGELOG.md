@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.0 更新说明（2026-11-30）
+
+守卫口径跟随 `agent-hooks` 收敛：`git commit` 只落本地，不再作为 `force_ask` 级硬拦；远端与不可逆 Git 操作仍硬拦。
+
+- **硬拦清单移除 `commit`**：`SKILL.md` 第 2 节的 `force_ask` 级命令列表更新为 `push`、`reset --hard`、`clean -f`、整仓 `restore`/`checkout`、`stash drop`·`clear`、`branch -D`、非临时/缓存目标的 `rm -rf` 与敏感凭据目录；`pi -p` 无 UI 时这些命令仍会被守卫直接阻断。
+- **`rtk` 代理同样生效**：命令经 `rtk` 改写（`rtk git push` 等）后仍按真实 git 子命令判定，不再因改写绕过硬拦。
+
 ## 0.8.0 更新说明（2026-11-23）
 
 - **全场景遵循 `models.json` 的 `windows`**：`easypi/scripts/run_pi.sh` 未传 `--model` 时复用仓库 `scripts/models.py`（`--untrusted`，只读用户级配置）按北京时间命中 `windows` 后注入 `developer` 的 `--model`/`--thinking`，显式传参不覆盖，用户配置非法或找不到 `models.py` 时以 `2` 失败退出不静默回退；新增 `agent-hooks/pi/apply-model-windows.ts` 让独立运行的 `pi` 在 `startup`/`new` 遵循同一窗口（`resume`/`fork`/`reload` 保留会话锁定模型，命令行 `--model`/`-m` 不覆盖），二者与 `scripts/models.py` 一并纳入 `sync-agent-rules.sh` / `.ps1` 同步清单。

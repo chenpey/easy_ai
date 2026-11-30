@@ -2,6 +2,14 @@
 
 版本变更记录。最近一次更新见 [README](README.md)。
 
+## 2.15.0 更新说明（2026-11-30）
+
+`agent-hooks` 共享守卫收敛 Git 确认范围，并把 `rtk` 代理视同原生命令；规则正文总量仍为 64468 字节（`SKILL.md` + `references/*.md` 合计不得超过 65404 字节，与 2.14.2 持平）。
+
+- **`git commit` 不再确认**：守卫对 `commit` 只保留提交前的密钥扫描（命中仍 `deny`），本地提交不再触发「高风险操作确认」弹窗；远端与不可逆操作（`push`、`reset --hard`、`clean -f`、整仓 `restore`/`checkout`、`stash drop/clear`、`branch -D`）维持确认。
+- **`rtk` 前缀视同 git**：`PREFIX_WRAPPERS` 增加 `rtk`，`rtk git push`、`rtk git reset --hard` 等按真实子命令判定，修掉 rtk 改写后守卫识别不到 git 子命令、高危 Git 规则整体失效的绕过。
+- **测试**：新增 `test_git_commit_needs_no_confirmation`（含 `rtk` 前缀与 `--git-dir` 形态）；`force_ask` 清单补 `rtk git push`/`rtk git reset --hard` 并移除 commit 用例；pathspec 相关用例改为断言无决策，`agent-hooks/test_check_command.py` 共 149 条通过。
+
 ## 2.14.2 更新说明（2026-11-23）
 
 行内无损瘦身并推广 `#L<start>-L<end>` 行号区间分段按需加载与起止边界防漂移门禁，当前规则文档总量降至 64468 字节（`SKILL.md` + `references/*.md` 合计不得超过 65404 字节，较 2.14.1 净减 928 字节）。

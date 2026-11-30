@@ -136,7 +136,8 @@ FILE_OPERAND_CMDS = {
     "file",
 }
 
-PREFIX_WRAPPERS = {"sudo", "env", "command", "exec", "nohup", "nice", "time", "xargs"}
+# `rtk` 是原生命令的代理：`rtk git commit` 实际执行 `git commit`，必须解包后按真实命令判定。
+PREFIX_WRAPPERS = {"sudo", "env", "command", "exec", "nohup", "nice", "time", "xargs", "rtk"}
 XARGS_VALUE_FLAGS = ("-n", "-I", "-P", "-L", "-s", "-d", "-E", "-a")
 # `-n` 是 sudo 的布尔开关（非交互），不在带值集合里；`nice -n` 才带值。
 SUDO_VALUE_FLAGS = ("-u", "-g", "-h", "-p", "-r", "-t", "-C", "-D", "-R", "-T", "-U")
@@ -786,11 +787,12 @@ def _check_git_action(args: List[str], cwd: str) -> Tuple[Optional[str], Optiona
     sub = args[i]
     sub_args = args[i + 1 :]
 
+    # commit 只落本地、不影响远端，不触发确认；仅保留提交前的密钥扫描。
     if sub == "commit":
         secret_hit = _scan_git_commit_diff(cwd, args)
         if secret_hit:
             return "deny", secret_hit
-        return "force_ask", "执行 `git commit` 须经用户明确要求或确认（§7）。"
+        return None, None
 
     if sub == "push":
         return "force_ask", "执行 `git push` 须经用户明确要求或确认（§7）。"

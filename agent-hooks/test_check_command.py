@@ -112,10 +112,9 @@ def test_sleep_allowed_on_pi_denied_on_antigravity() -> None:
 @pytest.mark.parametrize(
     "cmd",
     [
-        "git commit -m 'msg' </dev/null",
-        "git commit -m 'fix; vi mode' </dev/null",
-        'git commit -m "echo hi | less" </dev/null',
         "git push origin main </dev/null",
+        "rtk git push origin main </dev/null",
+        "rtk git reset --hard HEAD~1 </dev/null",
         "git reset --hard HEAD~1 </dev/null",
         "git clean -fd </dev/null",
         "git clean --force </dev/null",
@@ -135,9 +134,7 @@ def test_sleep_allowed_on_pi_denied_on_antigravity() -> None:
         "cat <<EOF\n$(rm -rf /x)\nEOF",
         'echo "<<EOF" </dev/null\nrm -rf /x </dev/null',
         "bash -c -- 'rm -rf /x' </dev/null",
-        "git --git-dir /repo/.git commit -m msg </dev/null",
         "(git push) </dev/null",
-        "(git commit) </dev/null",
         "(git reset --hard) </dev/null",
         "(git checkout -- .) </dev/null",
         "(true; git push) </dev/null",
@@ -154,6 +151,21 @@ def test_force_ask_commands(cmd: str) -> None:
     data = json.loads(proc.stdout)
     assert data["decision"] == "force_ask"
     assert data["reason"]
+
+
+def test_git_commit_needs_no_confirmation() -> None:
+    for command in (
+        "git commit -m 'msg' </dev/null",
+        "git commit -m 'fix; vi mode' </dev/null",
+        'git commit -m "echo hi | less" </dev/null',
+        "git --git-dir /repo/.git commit -m msg </dev/null",
+        "(git commit) </dev/null",
+        "git --git-dir /repo/.git commit -m msg </dev/null",
+        "rtk git commit -m 'msg' </dev/null",
+    ):
+        proc = run_hook({"toolCall": {"name": "run_command", "args": {"CommandLine": command}}})
+        assert proc.returncode == 0, command
+        assert proc.stdout.strip() == "", command
 
 
 @pytest.mark.parametrize(
@@ -396,7 +408,7 @@ def test_file_argument_exempts_stdin_redirect(tmp_path: Path) -> None:
 def test_compound_syntax_and_open_heredoc_are_not_bypassed() -> None:
     for command, expected in (
         ("(rm -rf /x) </dev/null", "force_ask"),
-        ("(git commit -m 'x') </dev/null", "force_ask"),
+        ("(rtk git push) </dev/null", "force_ask"),
         ("{ rm -rf /x </dev/null; }", "force_ask"),
         ("! git push </dev/null", "force_ask"),
         ("echo <(rm -rf /x)", "force_ask"),
@@ -448,7 +460,7 @@ def test_git_commit_message_is_not_treated_as_pathspec(tmp_path: Path) -> None:
         plain = run_hook(
             {"cwd": str(tmp_path), "toolCall": {"name": "run_command", "args": {"CommandLine": command}}}
         )
-        assert json.loads(plain.stdout)["decision"] == "force_ask", command
+        assert plain.stdout.strip() == "", command
 
     # `-a` really does commit the worktree, so it must still be scanned.
     staged = run_hook(
