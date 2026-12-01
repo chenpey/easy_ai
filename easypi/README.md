@@ -37,7 +37,7 @@ ln -sfn "$PWD/easypi" "$HOME/.gemini/config/skills/easypi"
 
 同一 `--session-id` 返工续接须显式传入开工锁定的 `--model`/`--thinking`：`run_pi.sh` 无状态，省略会按返工当时的北京时间重解析窗口。`full` 协同分支仍由 `agy` 按 `developer`/`reviewer` 核实值显式传 `--model`/`--thinking`，解析为 `inherit` 或不可用时按 [full.md](references/full.md) 暂停交用户指定，不静默省略或猜模型。
 
-独立运行的 `pi`（交互或直接 `pi -p`）由 [agent-hooks/pi/apply-model-windows.ts](../agent-hooks/pi/apply-model-windows.ts) 扩展遵循同一 `windows`：仅在 `session_start` 的 `startup`/`new` 生效（`resume`/`fork`/`reload` 保留会话锁定模型），命令行已传 `--model`/`-m` 时不覆盖。扩展只做软链/大小/JSON/基础结构校验，格式错误的 `windows` 键静默跳过（`models.py` 则整体拒绝），该诊断差异属预期。扩展与 `scripts/models.py` 随 `scripts/sync-agent-rules.sh` / `sync-agent-rules.ps1` 同步到 `~/.pi/agent/extensions/` 与 `~/.config/agent-hooks/`。
+独立运行的 `pi`（交互或直接 `pi -p`）由 [agent-hooks/pi/apply-model-windows.ts](../agent-hooks/pi/apply-model-windows.ts) 扩展遵循同一 `windows`：仅在 `session_start` 的 `startup`/`new` 生效（`resume`/`fork`/`reload` 保留会话锁定模型），命令行已传 `--model`/`-m` 时不覆盖。扩展只做软链/大小/JSON/基础结构校验，格式错误的 `windows` 键静默跳过（`models.py` 则整体拒绝），该诊断差异属预期。`developer.model` 按 pi 模型注册表解析：provider 与模型 ID 都可能含 `/`（如 `magpie` 下的 `opendesign/deepseek-v4.1-flash`），顺序与 `pi --model` 一致（先按最长的已注册 provider 拼 `provider/id`，再退化为整串即某个模型 ID）；命中不唯一或未注册时保留原模型并告警。扩展与 `scripts/models.py` 随 `scripts/sync-agent-rules.sh` / `sync-agent-rules.ps1` 同步到 `~/.pi/agent/extensions/` 与 `~/.config/agent-hooks/`。
 
 ```bash
 bash "$HOME/.gemini/config/skills/easypi/scripts/run_pi.sh" "<session-id>" "<prompt-file>" </dev/null
