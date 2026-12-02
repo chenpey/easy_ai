@@ -25,4 +25,4 @@ tests/
     └── models-config/        # scripts/models.py 配置解析与 schema 校验
 ```
 
-其余仓库级门禁（格式、版本一致性、链接与锚点、规则总量棘轮、`run_pi.sh` 与 hook 单测）由根目录 `bash scripts/check.sh` 与 `bash scripts/smoke-install.sh` 覆盖。版本历史见 [CHANGELOG](../CHANGELOG.md)。
+其余仓库级门禁（格式、版本一致性、链接与锚点、清单与生成规则一致性、规则总量棘轮、`ledger` / `install` / hook 的 pytest 与安装冒烟测试）由根目录 `bash scripts/check.sh` 与 `bash scripts/smoke-install.sh` 覆盖。版本历史见 [CHANGELOG](../CHANGELOG.md)。

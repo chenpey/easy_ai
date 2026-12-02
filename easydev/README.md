@@ -1,6 +1,6 @@
 # EasyDev
 
-当前版本：`2.17.0`
+当前版本：`2.18.0`
 
 EasyDev 按实际风险组织编码、设计、排障与审查。入口轻量（≤5000 字节），普通 quick 不加载完整编排，详细规则按需读取；主代理默认单写，full 依据配置委派。
 
@@ -21,7 +21,7 @@ EasyDev 按实际风险组织编码、设计、排障与审查。入口轻量（
 | quick | 局部明确、低风险：实现、验证、自查 |
 | normal | 影响有界且具第二视角信号：实现、验证、独立定向审查（允许至多一次局部 P2 修复与复审），无 full 账本 |
 | full | 高风险、重大外部契约/持久数据影响或关键影响未明：门控设计、独立审查、有限修复与复审 |
-| gate | 外部编排方（如 `easypi`）传入已完成设计：先审设计，无分歧后开发并自验，跳过内部 `r/5` 交外部非实现者终审；高风险或重大外部契约/持久数据影响走 full |
+| gate | 外部编排方传入已完成设计：先审设计，无分歧后开发并自验，跳过内部 `r/5` 交外部非实现者终审；高风险或重大外部契约/持久数据影响走 full |
 | design / plan | 设计权衡或实施计划，按请求范围交付 |
 | debug | 先定位根因；授权修复后按实际风险选档 |
 | review / audit | 单次只读审查或大仓分片审计 |
@@ -39,12 +39,14 @@ normal 审查任务 diff、直接调用方与相关测试；首轮仅局部 P2 �
 请安装或更新 EasyDev：
 https://github.com/chenpey/easy_ai/tree/main/easydev
 
-识别当前操作系统和 Agent，将 main 分支的 SKILL.md、references/ 和可选展示元数据 agents/ 安装到用户主目录下的 ~/.agents/skills/easydev，保持相对位置。不要安装测试或其他技能，不改动用户模型配置。
+识别当前操作系统和 Agent，将 main 分支的 SKILL.md、references/、scripts/ 和可选展示元数据 agents/ 安装到用户主目录下的 ~/.agents/skills/easydev，保持相对位置。不要安装测试或其他技能，不改动用户模型配置。
 
 若宿主不识别该目录，在其实际用户级技能目录中创建链接；不支持链接时采用受支持的目录联接或复制。更新前检查已有文件，保留本地修改及自建文件，只替换未被本地修改的旧版文件；处理新版已移除文件时也遵守此限制，冲突先说明。
 
 检查技能和引用文件完整性、链接有效性，报告路径、版本和生效步骤；未验证宿主实际加载时明确说明。优先使用已有工具，避免安装不必要的依赖。
 ```
+
+仓库内也可用 `python3 scripts/install.py --skills --apply` 完成同一文件集安装（带备份与 `--rollback`）。
 
 模型、沙箱与子代理能力由宿主提供。适配要求与降级见 [环境与能力适配](references/environment.md#宿主适配与能力降级)。
 
@@ -59,7 +61,7 @@ EasyDev 的设计围绕三个核心问题展开：**如何让低风险任务零�
 - **L0 入口常驻层（[SKILL.md](SKILL.md)，≤ 5000 B）**：包含角色边界声明、四问快速分流表、开工调查底线、`quick` 完整执行核心（最小改动、端到端测试、项目脚本验证、3 次修复预算与交付自查）以及模块路由表。**普通 `quick` 任务仅凭 `SKILL.md` 即可闭环，默认零额外引用加载。**
 - **L1 编排与环境层（进入非 `quick` 路径或分派子代理时加载）**：
   - [environment.md](references/environment.md)：读取 `~/.config/easydev/models.json`（或本地覆盖），核实 `developer` / `reviewer` / `designer` 角色配置、工作区脏改动快照与宿主委派能力。
-  - [workflow.md](references/workflow.md)：定义 `normal`、`full` 与 `gate` 编排、三态风险分类、两本账（`d/3`、`r/5`）与尝试预算及任务账本 `ledger.md`。
+  - [workflow.md](references/workflow.md)：定义 `normal`、`full` 与 `gate` 编排、三态风险分类、两本账（`d/3`、`r/5`）与尝试预算及任务账本 `ledger.json`（由 `scripts/ledger.py` 维护）。
   - [roles.md](references/roles.md)：子代理的唯一直达入口。被委派的 `developer`、`reviewer`、`designer` 子代理无需通读主控编排，直接跳转到各自章节履职。
 - **L2 专项细则层（按当前动作与高风险触发条件加载）**：
   - [parallel.md](references/parallel.md)：1–6 片并行分片门控、独立性与隔离条件、审查流水线与集成预算。
@@ -73,7 +75,7 @@ EasyDev 的设计围绕三个核心问题展开：**如何让低风险任务零�
 | --- | --- | --- | --- | --- |
 | **主代理 · `quick`** | 必读 | 默认不读（仅入口自问句成立时才读 `workflow.md`） | 默认不读（仅涉及性能声明或未知外部验证能力时按锚点定向补读 `engineering.md`） | 极速闭环，零编排税 |
 | **主代理 · `normal`** | 必读 | 读 `environment.md`（核实模型）+ `workflow.md`（分流与 `normal` 编排） | 按需读 `engineering.md`（主代理自写时） | 轻量引入独立第二视角，不建重型账本 |
-| **主代理 · `full`** | 必读 | 读 `environment.md` + `workflow.md`（建 `ledger.md` 账本） | 读 `design.md#启用门控`；需并行分片时读 `parallel.md`；主代理自任开发时读 `engineering.md` | 完整门控闭环与预算强约束 |
+| **主代理 · `full`** | 必读 | 读 `environment.md` + `workflow.md`（用 `scripts/ledger.py` 建 `ledger.json` 账本） | 读 `design.md#启用门控`；需并行分片时读 `parallel.md`；主代理自任开发时读 `engineering.md` | 完整门控闭环与预算强约束 |
 | **主代理 · `gate`** | 必读 | 读 `workflow.md#gate-模式`（设计审查闸与待终审态）；不按 `models.json` 委派角色 | 读 `design.md#设计审查与建议通道` | 外部设计交接：先审设计再开发自验，不建内部 `r/5` |
 | **主代理 · 只读/实验路径**（只读 `design` / `plan` / `debug` / `review` / `audit`；实验 `demo`） | 必读 | `audit` 与涉候选委派的 `design` 必读 `environment.md`；单次只读 `review` 与无委派路径免读 | 只读对应专项模块（如 `design.md`、`engineering.md#根因排障` 或 `review.md`） | 只交付请求产物，不改业务代码、不跑全量测试（`demo` 仅写标 `throwaway` 的实验代码） |
 | **子代理 · `designer`** | 不必重读 | 直达 `roles.md#设计角色` | 读 `design.md` | 专注方案探索、接口契约与回滚设计 |
@@ -106,14 +108,14 @@ EasyDev 以**主代理单写控盘**为轴，按实际风险动态升降档。�
 
 - **控制权硬隔离**：主代理独占分流、账本、预算与完成宣布；子代理按 `角色：developer | reviewer | designer` 与 [roles.md](references/roles.md) 对应章节履职，不重做分流、不重置预算，严格执行审改分离。
 - **交接要素**：角色与入口、原始目标与验收、冻结契约与写入边界、基线与当前版本、已完成事项与证据路径（已知切入点附符号或行号区间）、未决问题 ID 与剩余预算，模板见 [账本与交接](references/workflow.md#账本与交接)。
-- **产物即事实源**：`ledger.md`（9 行账本）、`design.md`/`design.vN.md`、`baseline/`、`findings.md`、`review_pack.md` 均落盘；`baseline/` 中敏感快照存权限受控私有目录（`0700`/`0600`），不写入公开或同步目录，详见 [任务目录与恢复](references/environment.md#任务目录与恢复) 与 [基线与敏感快照](references/environment.md#基线与敏感快照)。
+- **产物即事实源**：`ledger.json`（`scripts/ledger.py init/bump/status` 推进并校验上限）、`design.md`/`design.vN.md`、`baseline/`、`findings.md`、`review_pack.md` 均落盘；`baseline/` 中敏感快照存权限受控私有目录（`0700`/`0600`），不写入公开或同步目录，详见 [任务目录与恢复](references/environment.md#任务目录与恢复) 与 [基线与敏感快照](references/environment.md#基线与敏感快照)。
 - **按阶段裁剪**：设计→开发传冻结设计与写集；开发→初审传相对基线的完整 diff 与验证证据；修复→复审传增量 diff 与未决问题 ID；终审两阶段见 [审查规程](references/review.md#终审两阶段)；作者争议须附可复核证据，经独立复核后才可关闭。
 
 ---
 
 ## 架构与运作全景脑图
 
-![EasyDev 2.17.0 架构与上下文交接全景：渐进式披露、风险分流、三角色隔离、两本账预算与无损上下文交接](assets/easydev-mindmap.svg)
+![EasyDev 2.18.0 架构与上下文交接全景：渐进式披露、风险分流、三角色隔离、两本账预算与无损上下文交接](assets/easydev-mindmap.svg)
 
 ## 模型配置
 
@@ -161,6 +163,7 @@ cat ~/.config/easydev/models.json
 | 测试与验证 | 复用既有检查，仅补覆盖缺口的端到端测试；项目脚本驱动；无 CI/旧记录时纯重构可单次对照；纯文档免跑代码检查 | [验证调度与证据](references/engineering.md#验证调度与证据)、[测试硬约束与选择](references/engineering.md#测试硬约束与选择) |
 | 交付闭环 | `quick` 自查；`normal` 定向审查；`full` 门控闭环；`gate` 停待终审 | [完成边界](references/engineering.md#完成边界) |
 | 文档校准 | 对外行为或契约变化时，在项目既有位置就地校准并单列状态 | [完成边界](references/engineering.md#完成边界) |
+| 经验沉淀 | `full`/`debug` 结案可选：经用户确认后把 1–3 行结论追加到目标仓库 `AGENTS.md` 或 `.easydev/notes.md` | [完成边界](references/engineering.md#完成边界) |
 | 能力受阻 | 缺独立委派能力时先暂停报备；授权自查须交审查包并标明缺口 | [能力降级与审查包](references/environment.md#能力降级与审查包) |
 | 分片审计 | 按信任边界分片，正文最多 30 条，全量清单落盘 `findings.md` | [报告规则](references/review.md#6-报告规则) |
 | 安全与权限 | 代码执行与凭证隔离遵审查规程；保留用户改动，对外动作须授权 | [不可信代码执行](references/review.md#不可信代码执行) |
@@ -176,6 +179,7 @@ cat ~/.config/easydev/models.json
 - [设计与计划](references/design.md)：设计门控、施工闸、产物规范与多方案候选
 - [审查规程](references/review.md)：审查原则、强度分档与全仓审计规程
 - [环境与安全](references/environment.md)：模型配置、宿主能力降级、基线安全与工作区隔离
+- [账本 CLI](scripts/ledger.py)：`init`/`bump`/`status`/`extend` 维护 `ledger.json`，到 `d/3`、`r/5` 或同根因 3 次上限时以 `3` 退出
 - [维护检查](tests/README.md)、[版本历史](CHANGELOG.md)
 
 `tests/` 不随运行时安装。修改规则须同步更新引用与自动化检查。

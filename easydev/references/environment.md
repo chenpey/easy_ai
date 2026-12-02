@@ -37,7 +37,7 @@
 ## 任务目录与恢复
 
 - 非敏感记录优先宿主 scratch/产物目录，否则系统临时目录 `easydev/<repo-id>/<task-id>/`（Antigravity 禁写 `/tmp`）。
-- 产物：`ledger.md`、`plan.md`、`baseline/`、`design.md`/`design.vN.md`、`findings.md`、`review_pack.md`（均非 throwaway，未归档前保留）；`demo/` 标 `throwaway`。
+- 产物：`ledger.json`（`scripts/ledger.py` 维护）、`plan.md`、`baseline/`、`design.md`/`design.vN.md`、`findings.md`、`review_pack.md`（非 throwaway，归档前保留）；`demo/` 标 `throwaway`。
 - **分节落盘**：长产物每完成一节即追加写入，禁攒完整篇再写；中断或超时凭已落盘内容续写，已完成节不重写，未写完不得送审。
 - 恢复须凭账本与 `findings.md` 路径；临时目录缺失或无法核基线/预算时暂停报受阻，不默认新任务。
 

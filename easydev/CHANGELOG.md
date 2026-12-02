@@ -2,6 +2,18 @@
 
 版本变更记录。最近一次更新见 [README](README.md)。
 
+## 2.18.0 更新说明（2026-12-02）
+
+把预算从提示词记账改为脚本落盘校验，拆开全局底线与工程风格，并移除 EasyPi；规则正文总量 47000 字节上限（`SKILL.md` + `references/*.md`，`MAX_TOTAL` 由 45000 上调，为后续能力预留缓冲）。
+
+- **任务账本 CLI**：新增 `scripts/ledger.py`，在任务目录维护 `ledger.json`（`init`/`bump d|r|attempt`/`status`/`extend`），文件锁内读改写并原子替换；`d/3`、`r/5` 与同根因 3 次到顶时以 `3` 退出，`extend` 经用户授权上调上限，`status` 输出阶段增量审查余量。`references/workflow.md`、`environment.md`、`SKILL.md` 改为调命令推进阶段，不再要求主代理手写计数。
+- **项目经验沉淀**：`full`/`debug` 结案报告末增加可选邀请，经用户确认后把 1–3 行高价值结论追加到目标仓库 `AGENTS.md` 或 `.easydev/notes.md`（`references/engineering.md#完成边界`、`workflow.md#报告`）。
+- **移除 EasyPi**：删除 `easypi/` 目录及 README、门禁、冒烟测试中的引用；`scripts/models.py` 保留为仓库内配置校验器，不再随规则同步部署。
+- **声明式安装器与 AGENTS 拆分**：`scripts/sync-manifest.json` 声明宿主与文件，`scripts/install.py` 支持 `--rules/--skills/--all`、`--check/--apply/--rollback`、`--hosts`、`--profile`；默认只同步已安装宿主，写入前备份到 `~/.config/agent-rules/.backups/<timestamp>/`，技能目录按 `.install-state.json` 合并安装（保留本地修改与自建文件，同名未托管文件报 `CONFLICT` 保留），入口/技能目录为软链或非预期类型时拒绝覆盖，回滚前校验备份完整性与目标父目录 realpath 在 HOME 内，快照按时间戳隔离。`agent-rules/base.md`（底线）+ `profiles/default.md`（工程风格）合成根 `AGENTS.md`，由门禁校验一致。
+- **规则与安全守卫**：`agent-hooks/check_command.py` 增加 `.env*` 读取（含 `grep`/`rg` 等搜索工具与 `-e`/`-f` 模式选项）、`.env` 写入、`printenv`/孤立 `env`（含 `sudo`/`timeout`/`command` 前缀与分隔重定向）的 `force_ask`，补充数据库连接串、JWT、Bearer 与高熵令牌扫描，以及 `npm publish`、`twine upload`、`docker push/prune`、`terraform destroy`、`kubectl delete`、`aws` 销毁类命令确认（跳过选项取值与真实 `--dry-run`）；`rm -r` 不再要求 `-f`，并覆盖 `find -delete`/`-exec rm`。JSON 输出新增机器可读 `rule_id`/`category`。解释器间接执行明确列为静态守卫边界，由 OS 沙箱兜底。
+- **Pi 适配器预筛**：`agent-hooks/pi/enforce-noninteractive.ts` 对普通 `write`/`edit` 先查敏感路径与密钥标记，未命中时不再冷启动 python；新增密钥模式须同步补标记。
+- **测试**：新增 `scripts/test_ledger.py`（上限、扩预算、分问题尝试、并发递增、拒绝覆盖）与 `scripts/test_install.py`（宿主选择、备份/回滚、本地修改保留、清单一致、远程引导）；`agent-hooks/test_check_command.py` 覆盖新规则、绕过路径与 `rule_id`。
+
 ## 2.17.0 更新说明（2026-12-02）
 
 移除 `models.json` 的 `windows` 时段覆盖，并补上按任务选推理深度与大产物分节落盘两条规则；规则正文总量 44975 字节（`SKILL.md` + `references/*.md` 合计不得超过 45000 字节，`MAX_TOTAL` 不变）。

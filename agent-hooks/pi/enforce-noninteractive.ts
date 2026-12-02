@@ -28,10 +28,110 @@ interface ExtensionAPI {
 const CHECK_SCRIPT = join(homedir(), ".config", "agent-hooks", "check_command.py");
 const GUARDED_TOOLS = new Set(["bash", "write", "edit"]);
 
+// 与 check_command.py 的 SENSITIVE_DIR_RE 保持一致。
+const SENSITIVE_PATH_RE =
+  /(?:^|[\\/])\.(?:ssh|aws|gnupg|netrc|docker|kube|config[\\/]gh)(?:[\\/]|$)/;
+const ENV_PATH_RE = /(?:^|[\\/])\.env(?:\.(?!example$|sample$|template$|dist$)[\w.-]+)?$/;
+
+// 快速预筛：这些标记是 check_command.py SECRET_PATTERNS 的必备子串。
+// 新增密钥模式时必须同步补标记，否则预筛会放行本该冷启动扫描的写入。
+const SECRET_MARKERS: Array<{ text: string; ci?: boolean }> = [
+  { text: "PRIVATE KEY" },
+  { text: "AKIA" },
+  { text: "ghp_" },
+  { text: "gho_" },
+  { text: "ghu_" },
+  { text: "ghs_" },
+  { text: "ghr_" },
+  { text: "github_pat_" },
+  { text: "sk_live_" },
+  { text: "sk_test_" },
+  { text: "sk-" },
+  { text: "xoxb-" },
+  { text: "xoxp-" },
+  { text: "AIza" },
+  { text: "postgres://" },
+  { text: "postgresql://" },
+  { text: "mysql://" },
+  { text: "mariadb://" },
+  { text: "mongodb://" },
+  { text: "mongodb+srv://" },
+  { text: "redis://" },
+  { text: "amqp://" },
+  { text: "mssql://" },
+  { text: "eyJ" },
+  { text: "bearer", ci: true },
+  { text: "password", ci: true },
+  { text: "passwd", ci: true },
+  { text: "secret", ci: true },
+  { text: "token", ci: true },
+  { text: "api_key", ci: true },
+  { text: "api-key", ci: true },
+  { text: "apikey", ci: true },
+  { text: "access_key", ci: true },
+  { text: "access-key", ci: true },
+  { text: "accesskey", ci: true },
+  { text: "private_key", ci: true },
+  { text: "private-key", ci: true },
+  { text: "privatekey", ci: true },
+];
+
+function writeTexts(input: Record<string, unknown>): { path: string; texts: string[] } {
+  const path = String(input.path ?? input.Path ?? input.TargetFile ?? "");
+  const texts: string[] = [];
+  for (const key of ["content", "Content", "newText", "ReplacementContent", "Replacement", "CodeContent"]) {
+    const value = input[key];
+    if (typeof value === "string") {
+      texts.push(value);
+    }
+  }
+  for (const key of ["edits", "ReplacementChunks"]) {
+    const chunks = input[key];
+    if (!Array.isArray(chunks)) {
+      continue;
+    }
+    for (const item of chunks) {
+      if (!item || typeof item !== "object") {
+        continue;
+      }
+      const record = item as Record<string, unknown>;
+      for (const subKey of ["newText", "ReplacementContent"]) {
+        if (typeof record[subKey] === "string") {
+          texts.push(record[subKey] as string);
+        }
+      }
+    }
+  }
+  return { path, texts };
+}
+
+function canSkipPython(path: string, texts: string[]): boolean {
+  if (SENSITIVE_PATH_RE.test(path) || ENV_PATH_RE.test(path)) {
+    return false;
+  }
+  for (const text of texts) {
+    const lower = text.toLowerCase();
+    for (const marker of SECRET_MARKERS) {
+      if ((marker.ci ? lower : text).includes(marker.ci ? marker.text.toLowerCase() : marker.text)) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 export default function (pi: ExtensionAPI) {
   pi.on("tool_call", async (event, ctx) => {
     if (!event.toolName || !GUARDED_TOOLS.has(event.toolName)) {
       return;
+    }
+
+    // 普通写/改且无密钥标记时不冷启动 python；命中敏感路径或标记才交给共享守卫。
+    if (event.toolName === "write" || event.toolName === "edit") {
+      const { path, texts } = writeTexts(event.input ?? {});
+      if (canSkipPython(path, texts)) {
+        return;
+      }
     }
 
     let rawOut = "";

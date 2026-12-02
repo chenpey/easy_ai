@@ -4,16 +4,24 @@
 Enforces deterministic rules from AGENTS.md / antigravity.md:
 - Non-interactive stdin closure (`</dev/null`) & blocking interactive command denial
 - High-impact Git / destructive `rm -rf` confirmation (`force_ask`)
-- Secret / credential scanning on writes, commands, and `git commit` staged diffs (`deny`)
+- Secret / credential scanning on writes, commands, `.env` reads and `git commit` staged diffs (`deny` / `force_ask`)
+- Publish / cloud destroy confirmation (`force_ask`)
 - Hard timeout enforcement on network / probe commands (`deny`)
 - Shell `sleep` prohibition on Antigravity (`deny`)
 - Sensitive credential directory access confirmation (`force_ask`)
+
+Boundary: this is a static command guard, not a bash interpreter. Interpreter-mediated
+effects (`python3 -c "import shutil; ..."`, a freshly written script) cannot be
+enumerated by regex; OS-level sandboxing is the backstop for those (see README).
+Each decision carries a machine-readable `rule_id` and `category` for routing and
+false-positive statistics.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import shlex
@@ -21,7 +29,23 @@ import stat
 import subprocess
 import sys
 import tempfile
-from typing import Iterable, List, Optional, Tuple
+from typing import Iterable, List, NamedTuple, Optional, Tuple
+
+
+class Decision(NamedTuple):
+    decision: str
+    reason: str
+    rule_id: str
+    category: str
+
+
+def _deny(reason: str, rule_id: str, category: str) -> Decision:
+    return Decision("deny", reason, rule_id, category)
+
+
+def _ask(reason: str, rule_id: str, category: str) -> Decision:
+    return Decision("force_ask", reason, rule_id, category)
+
 
 # Order matters: longer/specific tokens first.
 QUOTED_STR_RE = re.compile(r"'[^']*'|\"(?:\\.|[^\"])*\"")
@@ -35,6 +59,31 @@ SECRET_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
     ("API Secret Key", re.compile(r"\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,}\b")),
     ("Slack Token", re.compile(r"\bxox[bp]-[A-Za-z0-9-]{10,}\b")),
     ("Google API Key", re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b")),
+    (
+        "数据库连接串",
+        re.compile(
+            r"\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|amqp|mssql)"
+            r"://[^\s:/@\"']+:[^\s@/\"']+@[^\s\"']+"
+        ),
+    ),
+    ("JWT", re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b")),
+    ("Bearer Token", re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]{20,}", re.IGNORECASE)),
+    (
+        "高熵令牌",
+        re.compile(
+            r"(?i)\b(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)"
+            r"\b\s*[:=]\s*[\"']([A-Za-z0-9+/=_-]{24,})[\"']"
+        ),
+    ),
+)
+
+# 高熵模式先按占位词与香农熵过滤，避免把示例值当凭据。
+ENTROPY_LABELS = {"高熵令牌"}
+PLACEHOLDER_VALUE_RE = re.compile(
+    r"(?i)^(?:your[-_]?|example|changeme|placeholder|dummy|sample|xxx|\*+)"
+)
+ENV_FILE_RE = re.compile(
+    r"(?:^|/)\.env(?:\.(?!example$|sample$|template$|dist$)[A-Za-z0-9_.-]+)?$"
 )
 
 SECRET_PLACEHOLDERS = {
@@ -135,6 +184,11 @@ FILE_OPERAND_CMDS = {
     "fold",
     "file",
 }
+
+# 读取这些命令的文件参数等同于读取文件内容，`.env` 因此需要确认。
+ENV_READ_CMDS = FILE_OPERAND_CMDS | {"source", "."}
+# 带模式/脚本参数的工具：跳过首个位置参数后，其余路径参数同样按文件读取对待。
+ENV_SEARCH_CMDS = {"grep", "egrep", "fgrep", "rg", "sed", "awk", "jq"}
 
 # `rtk` 是原生命令的代理：`rtk git commit` 实际执行 `git commit`，必须解包后按真实命令判定。
 PREFIX_WRAPPERS = {"sudo", "env", "command", "exec", "nohup", "nice", "time", "xargs", "rtk"}
@@ -605,10 +659,11 @@ def _unwrap_group(text: str) -> str:
     return text
 
 
-def _unwrap_prefixes(tokens: List[str]) -> Tuple[str, List[str], bool]:
-    """Strip env assignments and wrapper commands; return (base_cmd, args, has_timeout_wrapper)."""
+def _unwrap_prefixes(tokens: List[str]) -> Tuple[str, List[str], bool, bool]:
+    """Strip env assignments and wrappers; also report bare `env` (environment dump)."""
     i = 0
     has_timeout = False
+    env_from = None
     while i < len(tokens):
         tok = tokens[i]
         # 子 shell `(cmd ...)`、花括号组 `{ cmd; }` 与取反 `! cmd` 的记号前缀不是命令名。
@@ -618,6 +673,13 @@ def _unwrap_prefixes(tokens: List[str]) -> Tuple[str, List[str], bool]:
                 i += 1
                 continue
             tokens[i] = tok = stripped
+        if re.fullmatch(r"\d*[<>]+", tok):
+            # 独立的重定向符：紧跟其后的 token 是重定向目标，不是命令。
+            i += 2 if i + 1 < len(tokens) else 1
+            continue
+        if re.match(r"^\d*[<>]", tok):
+            i += 1
+            continue
         if "=" in tok and not tok.startswith("-") and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tok):
             i += 1
             continue
@@ -648,16 +710,45 @@ def _unwrap_prefixes(tokens: List[str]) -> Tuple[str, List[str], bool]:
                     i += 1 if "=" in tokens[i] or i + 1 >= len(tokens) else 2
                 else:
                     i += 1
+            if base == "env":
+                env_from = i
             continue
         if base in ("do", "then", "else", "elif"):
             # 控制流关键字不是命令，真实命令在它后面。
             i += 1
             continue
-        return base, tokens[i + 1 :], has_timeout
-    return "", [], has_timeout
+        return base, tokens[i + 1 :], has_timeout, False
+    env_dump = False
+    if env_from is not None:
+        rest = tokens[env_from:]
+        env_dump = not any(token in ("--help", "-h", "--version") for token in rest)
+        index = 0
+        while index < len(rest):
+            token = rest[index]
+            if re.fullmatch(r"\d*[<>]+", token):
+                index += 2
+                continue
+            if re.match(r"^\d*[<>]", token) or token.startswith("-"):
+                index += 1
+                continue
+            if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", token):
+                index += 1
+                continue
+            env_dump = False
+            break
+    return "", [], has_timeout, env_dump
 
 
-def scan_secrets(texts: Iterable[str], location: str) -> Optional[str]:
+def _shannon_entropy(value: str) -> float:
+    """Shannon entropy in bits per character; used to skip low-randomness placeholders."""
+    counts: dict = {}
+    for char in value:
+        counts[char] = counts.get(char, 0) + 1
+    length = len(value)
+    return -sum((n / length) * math.log2(n / length) for n in counts.values())
+
+
+def scan_secrets(texts: Iterable[str], location: str, rule_id: str, category: str) -> Optional[Decision]:
     """Scan texts for high-confidence secret patterns without echoing matched secret."""
     for text in texts:
         if not text:
@@ -666,7 +757,16 @@ def scan_secrets(texts: Iterable[str], location: str) -> Optional[str]:
             for m in pattern.finditer(text):
                 if m.group(0) in SECRET_PLACEHOLDERS:
                     continue
-                return f"检测到疑似敏感凭据（{label}）位于 {location}，已阻断以防泄露（§4）。"
+                if label in ENTROPY_LABELS:
+                    value = m.group(1)
+                    if PLACEHOLDER_VALUE_RE.match(value) or _shannon_entropy(value) < 3.5:
+                        continue
+                return Decision(
+                    "deny",
+                    f"检测到疑似敏感凭据（{label}）位于 {location}，已阻断以防泄露（§4）。",
+                    rule_id,
+                    category,
+                )
     return None
 
 
@@ -696,7 +796,7 @@ def _has_force_flag(args: List[str]) -> bool:
     return any(a == "--force" or (a.startswith("-") and not a.startswith("--") and "f" in a) for a in args)
 
 
-def _scan_git_commit_diff(cwd: str, args: List[str]) -> Optional[str]:
+def _scan_git_commit_diff(cwd: str, args: List[str]) -> Optional[Decision]:
     """Scan staged (and `-a` / path-specified) diffs before `git commit`."""
     target_cwd, i = _split_git_global_args(cwd, args)
 
@@ -742,7 +842,7 @@ def _scan_git_commit_diff(cwd: str, args: List[str]) -> Optional[str]:
                 for line in proc.stdout.splitlines()
                 if line.startswith("+") and not line.startswith("+++")
             )
-            hit = scan_secrets([added], "git 待提交变更")
+            hit = scan_secrets([added], "git 待提交变更", "secret.commit_diff", "secret")
             if hit:
                 return hit
     return None
@@ -778,27 +878,24 @@ def _git_whole_tree_path(sub_args: List[str]) -> bool:
     )
 
 
-def _check_git_action(args: List[str], cwd: str) -> Tuple[Optional[str], Optional[str]]:
-    """Return (decision, reason) for git subcommands."""
+def _check_git_action(args: List[str], cwd: str) -> Optional[Decision]:
+    """Return a Decision for git subcommands, or None when no rule applies."""
     _, i = _split_git_global_args(cwd, args)
     if i >= len(args):
-        return None, None
+        return None
 
     sub = args[i]
     sub_args = args[i + 1 :]
 
     # commit 只落本地、不影响远端，不触发确认；仅保留提交前的密钥扫描。
     if sub == "commit":
-        secret_hit = _scan_git_commit_diff(cwd, args)
-        if secret_hit:
-            return "deny", secret_hit
-        return None, None
+        return _scan_git_commit_diff(cwd, args)
 
     if sub == "push":
-        return "force_ask", "执行 `git push` 须经用户明确要求或确认（§7）。"
+        return _ask("执行 `git push` 须经用户明确要求或确认（§7）。", "git.push", "git")
 
     if sub == "reset" and "--hard" in sub_args:
-        return "force_ask", "执行 `git reset --hard` 会丢弃未提交改动，请确认（§1）。"
+        return _ask("执行 `git reset --hard` 会丢弃未提交改动，请确认（§1）。", "git.reset_hard", "git")
 
     if sub == "clean":
         has_force = _has_force_flag(sub_args)
@@ -807,19 +904,21 @@ def _check_git_action(args: List[str], cwd: str) -> Tuple[Optional[str], Optiona
             for a in sub_args
         )
         if has_force and not has_dry:
-            return "force_ask", "执行 `git clean -f` 会永久删除未跟踪文件，请确认（§1）。"
+            return _ask("执行 `git clean -f` 会永久删除未跟踪文件，请确认（§1）。", "git.clean_force", "git")
 
     # 单文件丢弃与切分支可逆，只有整仓级丢弃（`.`/`./`/`:/`/`-f`）才需确认。
     if sub in ("checkout", "restore") and _git_wide_discard(sub, sub_args):
-        return "force_ask", f"执行 `git {sub}` 整仓丢弃工作区修改不可逆，请确认（§1）。"
+        return _ask(
+            f"执行 `git {sub}` 整仓丢弃工作区修改不可逆，请确认（§1）。", "git.discard_wide", "git"
+        )
 
     if sub == "stash" and any(a in ("drop", "clear") for a in sub_args):
-        return "force_ask", "执行 `git stash drop/clear` 不可逆，请确认（§1）。"
+        return _ask("执行 `git stash drop/clear` 不可逆，请确认（§1）。", "git.stash_drop", "git")
 
     if sub == "branch" and "-D" in sub_args:
-        return "force_ask", "执行 `git branch -D` 会强制删除分支，请确认（§1）。"
+        return _ask("执行 `git branch -D` 会强制删除分支，请确认（§1）。", "git.branch_delete", "git")
 
-    return None, None
+    return None
 
 
 def _rel_subpath(path: str, root: str) -> Optional[str]:
@@ -967,9 +1066,10 @@ def _rm_target_is_disposable(target: str, cwd: str) -> bool:
     return _is_git_safe_rm_target(target_real, exists=exists, is_dir=is_dir)
 
 
-def _check_rm_force(args: List[str], cwd: str) -> Optional[str]:
+def _check_rm_force(args: List[str], cwd: str) -> Optional[Decision]:
+    # `-r`/`-R` 本身就是递归删除；`-f` 只关掉交互提示，不能作为放行依据。
     has_r = any(a == "--recursive" or (a.startswith("-") and not a.startswith("--") and ("r" in a or "R" in a)) for a in args)
-    if not (has_r and _has_force_flag(args)):
+    if not has_r:
         return None
 
     targets: List[str] = []
@@ -992,81 +1092,237 @@ def _check_rm_force(args: List[str], cwd: str) -> Optional[str]:
     # 全部目标都是可控安全路径才放行，防止 `rm -rf .tmp-a /etc` 夹带。
     if targets and all(_rm_target_is_disposable(t, cwd) for t in targets):
         return None
-    return "执行递归强制删除 `rm -rf` 属于不可逆高危操作，请确认（§1）。"
+    return _ask(
+        "执行递归删除 `rm -r`/`rm -rf` 属于不可逆高危操作，请确认（§1）。",
+        "destructive.rm_rf",
+        "destructive",
+    )
 
 
-def _check_network_timeout(cmd: str, args: List[str], has_timeout_wrapper: bool) -> Optional[str]:
+def _check_find_delete(args: List[str]) -> Optional[Decision]:
+    """`find -delete` 与 `-exec rm` 等同批量删除，不能因不写 rm 就放行。"""
+    for index, arg in enumerate(args):
+        if arg == "-delete" or (arg in ("-exec", "-execdir") and index + 1 < len(args)):
+            follow = os.path.basename(args[index + 1]) if arg != "-delete" else ""
+            if arg == "-delete" or follow in ("rm", "rmdir", "shred"):
+                return _ask(
+                    "`find -delete` / `-exec rm` 会批量删除文件，请确认（§1）。",
+                    "destructive.find_delete",
+                    "destructive",
+                )
+    return None
+
+
+def _check_network_timeout(cmd: str, args: List[str], has_timeout_wrapper: bool) -> Optional[Decision]:
     if has_timeout_wrapper:
         return None
     if cmd == "curl":
         if any(a == "-m" or a.startswith("-m") and a[2:].isdigit() or a == "--max-time" or a.startswith("--max-time=") for a in args):
             return None
-        return "网络命令 `curl` 必须显式设置全流程硬超时（如 `-m 10` / `--max-time 10` 或外层 `timeout`/`gtimeout`）（§2）。"
+        return _deny(
+            "网络命令 `curl` 必须显式设置全流程硬超时（如 `-m 10` / `--max-time 10` 或外层 `timeout`/`gtimeout`）（§2）。",
+            "network.timeout",
+            "network",
+        )
     if cmd == "wget":
         if any(a in ("-T", "--timeout") or a.startswith("--timeout=") for a in args):
             return None
-        return "网络命令 `wget` 必须显式设置硬超时（如 `-T 10` 或外层 `timeout`/`gtimeout`）（§2）。"
+        return _deny(
+            "网络命令 `wget` 必须显式设置硬超时（如 `-T 10` 或外层 `timeout`/`gtimeout`）（§2）。",
+            "network.timeout",
+            "network",
+        )
     if cmd in ("ssh", "scp"):
-        return f"远程命令 `{cmd}` 必须在外层加硬超时（如 `gtimeout` 或 `timeout`）（§2）。"
+        return _deny(
+            f"远程命令 `{cmd}` 必须在外层加硬超时（如 `gtimeout` 或 `timeout`）（§2）。",
+            "network.timeout",
+            "network",
+        )
     if cmd == "nc":
         if any(a in ("-w", "-G") for a in args):
             return None
-        return "网络探测 `nc` 必须设置超时（`-w <秒>` 或外层 `timeout`/`gtimeout`）（§2）。"
+        return _deny(
+            "网络探测 `nc` 必须设置超时（`-w <秒>` 或外层 `timeout`/`gtimeout`）（§2）。",
+            "network.timeout",
+            "network",
+        )
     if cmd == "ping":
         if any(a == "-c" or a.startswith("-c") and a[2:].isdigit() for a in args):
             return None
-        return "`ping` 必须指定 `-c <次数>` 或外层 `timeout`/`gtimeout`，否则会无限阻塞（§2）。"
+        return _deny(
+            "`ping` 必须指定 `-c <次数>` 或外层 `timeout`/`gtimeout`，否则会无限阻塞（§2）。",
+            "network.timeout",
+            "network",
+        )
     return None
 
 
-def evaluate_command(cmd: str, cwd: str, host: str, check_stdin: bool = True) -> Tuple[Optional[str], Optional[str]]:
-    """Evaluate shell command; returns (decision, reason) where decision is deny | force_ask | None.
+RELEASE_VALUE_FLAGS = {
+    "kubectl": {
+        "-n", "--namespace", "--context", "--kubeconfig", "-f", "--filename",
+        "-l", "--selector", "--field-selector", "--server",
+    },
+    "helm": {"-n", "--namespace", "--kube-context", "--kubeconfig"},
+    "aws": {"--profile", "--region", "--output", "--query", "--endpoint-url"},
+    "docker": {"-H", "--host", "--context", "--config"},
+    "terraform": {"-chdir", "-var", "-var-file", "-target", "-lock-timeout", "-parallelism"},
+    "npm": {"--registry", "--tag", "--access", "--otp", "--userconfig"},
+    "yarn": {"--registry", "--tag", "--access", "--otp"},
+    "pnpm": {"--registry", "--tag", "--access", "--otp"},
+}
+
+
+def _positionals(args: List[str], value_flags: set) -> List[str]:
+    """忽略选项及其取值，返回位置参数（如 `kubectl -n prod delete` 中的 `delete`）。"""
+    out: List[str] = []
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--":
+            out.extend(item for item in args[i + 1 :] if not item.startswith("-"))
+            break
+        if arg in value_flags and i + 1 < len(args):
+            i += 2
+            continue
+        if arg.startswith("-"):
+            i += 1
+            continue
+        out.append(arg)
+        i += 1
+    return out
+
+
+def _is_dry_run(args: List[str]) -> bool:
+    """`--dry-run=none` 会真正执行，只有裸开关与 client/server/true 才免确认。"""
+    return any(
+        arg == "--dry-run" or arg in ("--dry-run=client", "--dry-run=server", "--dry-run=true")
+        for arg in args
+    )
+
+
+def _check_release_action(base: str, args: List[str]) -> Optional[Decision]:
+    """发布、镜像推送与云资源销毁属不可逆对外操作，须确认。"""
+    if _is_dry_run(args):
+        return None
+    positional = _positionals(args, RELEASE_VALUE_FLAGS.get(base, set()))
+    if base == "docker" and positional[:2] in (
+        ["system", "prune"],
+        ["volume", "prune"],
+        ["image", "prune"],
+        ["builder", "prune"],
+    ):
+        return _ask(
+            f"`docker {' '.join(positional[:2])}` 会批量删除本地镜像/卷，请确认（§1）。",
+            "infra.prune",
+            "infra",
+        )
+
+    publish = base in ("npm", "yarn", "pnpm", "cargo") and positional[:1] == ["publish"]
+    publish = publish or (base == "twine" and positional[:1] == ["upload"])
+    publish = publish or (base == "gem" and positional[:1] == ["push"])
+    publish = publish or (base == "docker" and positional[:1] == ["push"])
+    if publish:
+        return _ask(
+            f"`{base} {' '.join(positional[:2])}` 属不可逆对外操作，请确认（§1/§7）。",
+            "publish.registry",
+            "publish",
+        )
+
+    destroy = base in ("terraform", "kubectl", "helm") and positional[:1] in (["destroy"], ["delete"], ["uninstall"])
+    destroy = destroy or (base == "aws" and positional[:2] in (
+        ["ec2", "terminate-instances"], ["rds", "delete-db-instance"], ["s3", "rb"], ["cloudformation", "delete-stack"],
+    ))
+    if destroy:
+        return _ask(
+            f"`{base} {' '.join(positional[:2])}` 会销毁基础设施资源，请确认（§1）。",
+            "infra.destroy",
+            "infra",
+        )
+    return None
+
+
+PATTERN_VALUE_OPTS = {"-e", "--regexp", "-f", "--file", "--expression"}
+
+
+def _env_file_arg(base: str, args: List[str]) -> Optional[str]:
+    """Return the first `.env*` path argument, skipping explicit pattern/script options."""
+    if base not in ENV_SEARCH_CMDS:
+        return next((arg for arg in args if ENV_FILE_RE.search(arg)), None)
+    candidates: List[str] = []
+    pattern_given = False
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if arg in PATTERN_VALUE_OPTS:
+            pattern_given = True
+            index += 2  # 选项与其后的模式/脚本值都不是路径
+            continue
+        if re.match(r"^-[ef].+", arg) or re.match(r"^--(?:regexp|file|expression)=", arg):
+            pattern_given = True
+            index += 1
+            continue
+        candidates.append(arg)
+        index += 1
+    if not pattern_given:
+        for position, arg in enumerate(candidates):
+            if not arg.startswith("-") and not re.match(r"^\d*[<>]", arg):
+                del candidates[position]  # 首个位置参数是模式/脚本，不是文件
+                break
+    return next((arg for arg in candidates if ENV_FILE_RE.search(arg)), None)
+
+
+def _printenv_dumps(args: List[str]) -> bool:
+    names = [arg for arg in args if not arg.startswith("-") and not re.match(r"^\d*[<>]", arg)]
+    if any(arg in ("--help", "-h", "--version") for arg in args):
+        return False
+    return not names
+
+
+def evaluate_command(cmd: str, cwd: str, host: str, check_stdin: bool = True) -> Optional[Decision]:
+    """Evaluate a shell command; returns a Decision (deny | force_ask) or None.
 
     `check_stdin=False` is used for commands whose stdin is the shell's own (command substitution),
     where the outer `</dev/null` does not apply; only deny / force_ask rules are enforced there.
     """
     stripped = cmd.strip()
     if not stripped:
-        return None, None
+        return None
 
     # 子 shell / 花括号组先剥外壳：否则 `(git push)` 的子命令会被解析成 `push)`。
     group_inner = _unwrap_group(stripped)
     if group_inner != stripped:
         return evaluate_command(group_inner, cwd=cwd, host=host, check_stdin=check_stdin)
 
-    secret_hit = scan_secrets([stripped], "命令行参数")
+    secret_hit = scan_secrets([stripped], "命令行参数", "secret.command", "secret")
     if secret_hit:
-        return "deny", secret_hit
+        return secret_hit
 
     body_stripped, unquoted_heredoc_bodies = _strip_heredoc_bodies(stripped)
     statements = _split_outside_quotes(body_stripped, ("&&", "||", "&", ";", "\n"))
 
-    best_decision: Optional[str] = None
-    best_reason: Optional[str] = None
+    best: Optional[Decision] = None
 
-    def record(dec: Optional[str], reason: Optional[str]) -> None:
-        nonlocal best_decision, best_reason
-        if dec == "deny":
-            best_decision, best_reason = "deny", reason
-        elif dec == "force_ask" and best_decision is None:
-            best_decision, best_reason = "force_ask", reason
+    def record(decision: Optional[Decision]) -> None:
+        nonlocal best
+        if decision is None:
+            return
+        if decision.decision == "deny" or best is None:
+            best = decision
 
     # 未加引号定界符的 heredoc 正文仍是数据，只有其中的替换会被执行。
     for heredoc_body in unquoted_heredoc_bodies:
         for inner in _iter_substitutions(heredoc_body):
-            sub_dec, sub_reason = evaluate_command(inner, cwd=cwd, host=host, check_stdin=False)
-            record(sub_dec, sub_reason)
-            if best_decision == "deny":
-                return best_decision, best_reason
+            record(evaluate_command(inner, cwd=cwd, host=host, check_stdin=False))
+            if best is not None and best.decision == "deny":
+                return best
 
     for stmt in statements:
         # 链条后段的组（`cd x && (git push)`）先剥外壳再递归，组内多语句与多层括号一并覆盖。
         unwrapped = _unwrap_group(stmt)
         if unwrapped != stmt:
-            sub_dec, sub_reason = evaluate_command(unwrapped, cwd=cwd, host=host, check_stdin=check_stdin)
-            record(sub_dec, sub_reason)
-            if best_decision == "deny":
-                return best_decision, best_reason
+            record(evaluate_command(unwrapped, cwd=cwd, host=host, check_stdin=check_stdin))
+            if best is not None and best.decision == "deny":
+                return best
             continue
         stmt_unquoted = _strip_comments_and_quotes(stmt).strip()
         if not stmt_unquoted:
@@ -1075,16 +1331,23 @@ def evaluate_command(cmd: str, cwd: str, host: str, check_stdin: bool = True) ->
         # Hidden commands: `$(...)`、反引号与进程替换先于外层命令执行。
         probe = _strip_single_quotes(_strip_comments(stmt))
         for inner in _iter_substitutions(probe) + _iter_process_substitutions(probe):
-            sub_dec, sub_reason = evaluate_command(inner, cwd=cwd, host=host, check_stdin=False)
-            record(sub_dec, sub_reason)
-            if best_decision == "deny":
-                return best_decision, best_reason
+            record(evaluate_command(inner, cwd=cwd, host=host, check_stdin=False))
+            if best is not None and best.decision == "deny":
+                return best
 
         pipe_segments = _split_outside_quotes(stmt, ("|",))
 
         for seg_idx, seg in enumerate(pipe_segments):
             tokens = _tokenize(seg)
-            base, args, has_timeout = _unwrap_prefixes(tokens)
+            base, args, has_timeout, env_dump = _unwrap_prefixes(tokens)
+            if env_dump or (base == "printenv" and _printenv_dumps(args)):
+                record(
+                    _ask(
+                        "打印全部环境变量（可能含凭据），请确认（§4）。",
+                        "credential.env_dump",
+                        "credential",
+                    )
+                )
             if not base:
                 continue
             seg_has_stdin = bool(STDIN_REDIRECTION_RE.search(_mask_quotes(seg)))
@@ -1099,61 +1362,95 @@ def evaluate_command(cmd: str, cwd: str, host: str, check_stdin: bool = True) ->
                     script = args[c_idx + 1]
                     if script == "--" and c_idx + 2 < len(args):
                         script = args[c_idx + 2]
-                    sub_dec, sub_reason = evaluate_command(
-                        script,
-                        cwd=cwd,
-                        host=host,
-                        check_stdin=check_stdin and not seg_has_stdin and seg_idx == 0,
+                    record(
+                        evaluate_command(
+                            script,
+                            cwd=cwd,
+                            host=host,
+                            check_stdin=check_stdin and not seg_has_stdin and seg_idx == 0,
+                        )
                     )
-                    record(sub_dec, sub_reason)
-                    if best_decision == "deny":
-                        return best_decision, best_reason
+                    if best is not None and best.decision == "deny":
+                        return best
 
             if base in INTERACTIVE_CMDS:
-                return "deny", f"禁止执行可能阻塞的交互式命令 `{base}`。请改用非交互替代命令。"
+                return _deny(
+                    f"禁止执行可能阻塞的交互式命令 `{base}`。请改用非交互替代命令。",
+                    "interactive.blocked",
+                    "interactive",
+                )
 
             if base == "top" and not any(a == "-l" or a.startswith("-l") for a in args):
-                return "deny", "禁止无批处理参数执行交互式 `top`（请用 `top -l 1`）。"
+                return _deny(
+                    "禁止无批处理参数执行交互式 `top`（请用 `top -l 1`）。",
+                    "interactive.top",
+                    "interactive",
+                )
 
             if base == "sleep" and host == "antigravity":
-                return "deny", "禁止使用 shell `sleep` 作为定时器或轮询，请改用 `schedule` 或响应式等待。"
+                return _deny(
+                    "禁止使用 shell `sleep` 作为定时器或轮询，请改用 `schedule` 或响应式等待。",
+                    "interactive.sleep",
+                    "interactive",
+                )
 
             timeout_err = _check_network_timeout(base, args, has_timeout)
             if timeout_err:
-                return "deny", timeout_err
+                return timeout_err
+
+            # 读取 `.env*`（示例/模板文件除外）可能暴露凭据，需确认。
+            if base in ENV_READ_CMDS or base in ENV_SEARCH_CMDS:
+                env_arg = _env_file_arg(base, args)
+                if env_arg:
+                    record(
+                        _ask(
+                            f"读取环境变量文件 `{env_arg}` 可能暴露凭据，请确认（§4）。",
+                            "credential.env_file",
+                            "credential",
+                        )
+                    )
 
             # Stdin check applies only to the head of each pipeline, using that segment's own redirects.
             if check_stdin and seg_idx == 0 and base not in NO_STDIN_CMDS:
                 if not seg_has_stdin and not (
                     base in FILE_OPERAND_CMDS and _has_path_arg(args, cwd)
                 ):
-                    return (
-                        "deny",
+                    return _deny(
                         "无前置数据输入的命令必须显式封闭 stdin（例如在命令末尾加 `</dev/null`），"
                         "严禁悬空 stdin 等待输入。请重写命令后重试。",
+                        "stdin.missing",
+                        "stdin",
                     )
 
             # Sensitive credential directory check (allow `ssh -i` / `scp -i` / `ssh-add` / `ssh-keygen`).
             key_command = (base in ("ssh", "scp") and "-i" in args) or base in ("ssh-add", "ssh-keygen")
             if SENSITIVE_DIR_RE.search(seg) and not key_command:
-                record("force_ask", "命令涉及敏感凭据目录（如 `.ssh`/`.aws`/`.gnupg`），须由用户明确授权（§3）。")
+                record(
+                    _ask(
+                        "命令涉及敏感凭据目录（如 `.ssh`/`.aws`/`.gnupg`），须由用户明确授权（§3）。",
+                        "credential.dir",
+                        "credential",
+                    )
+                )
 
             if base == "git":
-                g_dec, g_reason = _check_git_action(args, cwd)
-                record(g_dec, g_reason)
-                if best_decision == "deny":
-                    return best_decision, best_reason
+                record(_check_git_action(args, cwd))
+                if best is not None and best.decision == "deny":
+                    return best
 
             if base == "rm":
-                rm_reason = _check_rm_force(args, cwd)
-                if rm_reason:
-                    record("force_ask", rm_reason)
+                record(_check_rm_force(args, cwd))
+
+            if base == "find":
+                record(_check_find_delete(args))
+
+            record(_check_release_action(base, args))
 
             # Track `cd <dir>` within the same statement chain for later `git commit`.
             if base == "cd" and args and not args[0].startswith("-"):
                 cwd = os.path.join(cwd, args[0]) if not os.path.isabs(args[0]) else args[0]
 
-    return best_decision, best_reason
+    return best
 
 
 def _extract_write_texts(payload: dict) -> Tuple[str, List[str]]:
@@ -1196,7 +1493,7 @@ def _extract_command(payload: dict) -> str:
     return ""
 
 
-def evaluate_payload(payload: dict, host: str) -> Tuple[Optional[str], Optional[str]]:
+def evaluate_payload(payload: dict, host: str) -> Optional[Decision]:
     tool_name = str(
         (payload.get("toolCall") or {}).get("name")
         or payload.get("toolName")
@@ -1214,25 +1511,45 @@ def evaluate_payload(payload: dict, host: str) -> Tuple[Optional[str], Optional[
         "edit",
     ):
         path, texts = _extract_write_texts(payload)
-        hit = scan_secrets(texts, f"写入内容（{os.path.basename(path)}）")
+        hit = scan_secrets(texts, f"写入内容（{os.path.basename(path)}）", "secret.write_content", "secret")
         if hit:
-            return "deny", hit
+            return hit
         if SENSITIVE_DIR_RE.search(path):
-            return "force_ask", "写入涉及敏感凭据目录（如 `.ssh`/`.aws`/`.gnupg`），须由用户明确授权（§3）。"
-        return None, None
+            return _ask(
+                "写入涉及敏感凭据目录（如 `.ssh`/`.aws`/`.gnupg`），须由用户明确授权（§3）。",
+                "credential.dir",
+                "credential",
+            )
+        if ENV_FILE_RE.search(path):
+            return _ask(
+                "写入环境变量文件可能落入凭据，请确认（§4）。",
+                "credential.env_write",
+                "credential",
+            )
+        return None
 
     cmd = _extract_command(payload)
     return evaluate_command(cmd, cwd=cwd, host=host)
 
 
-def _emit(mode: str, decision: Optional[str], reason: Optional[str]) -> int:
+def _emit(mode: str, decision: Optional[Decision]) -> int:
     if mode == "json":
-        if decision in ("deny", "force_ask"):
-            print(json.dumps({"decision": decision, "reason": reason or ""}, ensure_ascii=False))
+        if decision is not None:
+            print(
+                json.dumps(
+                    {
+                        "decision": decision.decision,
+                        "reason": decision.reason,
+                        "rule_id": decision.rule_id,
+                        "category": decision.category,
+                    },
+                    ensure_ascii=False,
+                )
+            )
         return 0
 
-    if decision in ("deny", "force_ask"):
-        print(reason or "命令被 Hook 策略拦截。", file=sys.stderr)
+    if decision is not None:
+        print(decision.reason or "命令被 Hook 策略拦截。", file=sys.stderr)
         return 2
     return 0
 
@@ -1247,11 +1564,10 @@ def main() -> int:
         raw = sys.stdin.read()
         payload = json.loads(raw) if raw.strip() else {}
         if not isinstance(payload, dict):
-            return _emit(args.mode, "deny", "Hook 输入必须是 JSON 对象（fail-closed）。")
-        decision, reason = evaluate_payload(payload, host=args.host)
-        return _emit(args.mode, decision, reason)
+            return _emit(args.mode, _deny("Hook 输入必须是 JSON 对象（fail-closed）。", "hook.invalid_payload", "hook"))
+        return _emit(args.mode, evaluate_payload(payload, host=args.host))
     except Exception as exc:
-        return _emit(args.mode, "deny", f"Hook 执行异常（fail-closed）：{exc}")
+        return _emit(args.mode, _deny(f"Hook 执行异常（fail-closed）：{exc}", "hook.error", "hook"))
 
 
 if __name__ == "__main__":

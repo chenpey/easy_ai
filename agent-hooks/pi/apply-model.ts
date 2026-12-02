@@ -5,7 +5,7 @@ import { join } from "node:path";
 // 让独立运行的 pi 遵循 easydev 用户级 models.json 的 developer 角色（模型与思考深度）。
 // 只在 reason 为 startup/new 时生效：resume/fork/reload 沿用会话已锁定的模型；命令行显式
 // --model/-m 与 --thinking 一律不覆盖。校验范围小于 scripts/models.py（只做软链/大小/JSON/
-// 基础结构），差异见 easypi/README.md。
+// 基础结构），结构不符时静默跳过；scripts/models.py 则整体拒绝。
 // model 值按 pi 注册表解析（provider 与 model id 都可能自带 "/"），解析不唯一时不猜、保留原模型。
 const MAX_CONFIG_BYTES = 512 * 1024;
 const THINKING_LEVELS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);

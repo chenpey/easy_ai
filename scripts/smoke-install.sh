@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 安装契约冒烟测试：按 README 远程安装提示词规范校验运行时文件集落盘契约，
-# 覆盖运行时文件集完整性、维护文件隔离边界、版本一致性、备份隔离、专用目录软链与 easypi 整目录软链契约。
+# 覆盖运行时文件集完整性（含 scripts/ 账本 CLI）、维护文件隔离边界、版本一致性、备份隔离与专用目录软链契约。
 # 用法：bash scripts/smoke-install.sh
 #   SMOKE_TMP=<一次性目录>  指定测试用 HOME；脚本不会删除调用方指定的目录，需自行清理。
 set -euo pipefail
@@ -76,9 +76,10 @@ install_runtime_fileset() {
   cp "$src_dir/SKILL.md" "$dest_dir/SKILL.md"
   cp -R "$src_dir/references" "$dest_dir/references"
   cp -R "$src_dir/agents" "$dest_dir/agents"
+  cp -R "$src_dir/scripts" "$dest_dir/scripts"
 }
 
-echo "=== 场景 1：easydev 运行时文件集安装契约（SKILL.md + references/ + agents/） ==="
+echo "=== 场景 1：easydev 运行时文件集安装契约（SKILL.md + references/ + agents/ + scripts/） ==="
 DEV_SRC="$ROOT_DIR/easydev"
 DEV_DEST="$TMP_HOME/.agents/skills/easydev"
 install_runtime_fileset "easydev"
@@ -86,6 +87,7 @@ install_runtime_fileset "easydev"
 [ -f "$DEV_DEST/SKILL.md" ] || fail "easydev 未安装 SKILL.md"
 [ -d "$DEV_DEST/references" ] || fail "easydev 未安装 references/"
 [ -d "$DEV_DEST/agents" ] || fail "easydev 未安装 agents/"
+[ -f "$DEV_DEST/scripts/ledger.py" ] || fail "easydev 未安装 scripts/ledger.py"
 [ ! -e "$DEV_DEST/tests" ] && [ ! -e "$DEV_DEST/CHANGELOG.md" ] && [ ! -e "$DEV_DEST/README.md" ] || fail "easydev 安装了运行时不需要的维护文件"
 
 DEV_SRC_REFS=$(ls "$DEV_SRC/references"/*.md | wc -l | tr -d ' ')
@@ -133,16 +135,14 @@ grep -q "https://github.com/chenpey/easy_ai/tree/main/easydev" "$readme" || fail
 grep -q "~/.agents/skills/easydev" "$readme" || fail "$readme 缺少标准安装路径"
 pass "easydev README 远程安装提示词契约完整"
 
-echo "=== 场景 6：easypi 整目录软链安装契约 ==="
-# easypi 依赖仓内 scripts/run_pi.sh 且只在 Antigravity 宿主使用，按 README 用整目录软链安装。
-EASYPI_SRC="$ROOT_DIR/easypi"
-EASYPI_LINK="$TMP_HOME/.gemini/config/skills/easypi"
-mkdir -p "$(dirname "$EASYPI_LINK")"
-ln -sfn "$EASYPI_SRC" "$EASYPI_LINK"
-[ -L "$EASYPI_LINK" ] || fail "easypi 软链创建失败: $EASYPI_LINK"
-[ "$(cd "$EASYPI_LINK" && pwd -P)" = "$(cd "$EASYPI_SRC" && pwd -P)" ] || fail "easypi 软链未指向仓内整目录"
-[ -f "$EASYPI_LINK/SKILL.md" ] || fail "easypi 软链后 SKILL.md 不可达"
-[ -f "$EASYPI_LINK/scripts/run_pi.sh" ] || fail "easypi 软链后 scripts/run_pi.sh 不可达"
-pass "easypi 整目录软链安装契约与关键文件可达"
+echo "=== 场景 6：安装器 --skills 契约（声明式清单、备份与核对） ==="
+INSTALL_HOME="$TMP_HOME/install-home"
+mkdir -p "$INSTALL_HOME/.pi"
+HOME="$INSTALL_HOME" "$PYTHON_BIN" "$ROOT_DIR/scripts/install.py" --skills --apply >"$TMP_HOME/install.log" 2>&1 || fail "安装器 --skills 失败：$(cat "$TMP_HOME/install.log")"
+[ -f "$INSTALL_HOME/.agents/skills/easydev/scripts/ledger.py" ] || fail "安装器未落盘 easydev/scripts/ledger.py"
+[ -L "$INSTALL_HOME/.pi/agent/skills/easydev" ] || fail "安装器未创建 pi 技能软链"
+HOME="$INSTALL_HOME" "$PYTHON_BIN" "$ROOT_DIR/scripts/install.py" --skills --check >"$TMP_HOME/install-check.log" 2>&1 || fail "安装器 --check 未通过：$(cat "$TMP_HOME/install-check.log")"
+[ -d "$INSTALL_HOME/.config/agent-rules/.backups" ] || fail "安装器未创建备份目录"
+pass "安装器 --skills 落盘、软链与 --check 核对通过"
 
 echo "=== 安装契约冒烟测试全部通过 ==="

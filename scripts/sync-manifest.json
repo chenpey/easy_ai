@@ -1,0 +1,58 @@
+{
+  "version": 1,
+  "rules": {
+    "compose": {
+      "base": "agent-rules/base.md",
+      "target": "~/.config/agent-rules/AGENTS.md"
+    },
+    "shared": [
+      {
+        "source": "agent-hooks/check_command.py",
+        "target": "~/.config/agent-hooks/check_command.py"
+      }
+    ],
+    "hosts": {
+      "pi": {
+        "entry": "~/.pi/agent/AGENTS.md",
+        "files": [
+          {
+            "source": "agent-hooks/pi/enforce-noninteractive.ts",
+            "target": "~/.pi/agent/extensions/enforce-noninteractive.ts"
+          },
+          {
+            "source": "agent-hooks/pi/apply-model.ts",
+            "target": "~/.pi/agent/extensions/apply-model.ts"
+          }
+        ]
+      },
+      "codex": {
+        "entry": "~/.codex/AGENTS.md",
+        "files": []
+      },
+      "antigravity": {
+        "entry": "~/.gemini/config/AGENTS.md",
+        "files": [
+          {
+            "source": "agent-rules/antigravity.md",
+            "target": "~/.gemini/config/rules/antigravity.md"
+          }
+        ],
+        "hooks": {
+          "source": "agent-hooks/antigravity/hooks.json",
+          "target": "~/.gemini/config/hooks.json"
+        }
+      }
+    }
+  },
+  "skills": {
+    "easydev": {
+      "source": "easydev",
+      "include": ["SKILL.md", "references", "agents", "scripts"],
+      "target": "~/.agents/skills/easydev",
+      "links": {
+        "pi": "~/.pi/agent/skills/easydev",
+        "antigravity": "~/.gemini/config/skills/easydev"
+      }
+    }
+  }
+}

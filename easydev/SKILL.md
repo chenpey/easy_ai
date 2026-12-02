@@ -3,7 +3,7 @@ name: easydev
 description: >-
   编码、修复、重构、设计、计划、排障与审查；按风险选择 quick / normal / full / gate。适用于 coding 或显式调用；纯解释及非编码请求不启动开发流程。
 metadata:
-  version: "2.17.0"
+  version: "2.18.0"
 ---
 
 # easydev
@@ -54,3 +54,4 @@ quick 默认只读本页；涉性能声明或未知外部验证时定向补读 [
 - 授权跨阶段有效；提交、推送、发布、部署与外发须明确授权；仅主代理控流程。
 - 非 `quick`/`gate`/无委派只读路径，开工先按 [模型配置](references/environment.md#模型配置) 核实角色模型，未核实不假定 `inherit`。
 - 区分自查、独立审查与受阻；无委派能力暂停报受阻，授权后交审查包，不虚称闭环；预算与停止条件禁靠改名或换号绕过。
+- `full` 账本用 skill 内 `scripts/ledger.py` 维护（`init`/`bump`/`status`）；命令到上限以 `3` 退出，立即停并报用户。

@@ -650,3 +650,370 @@ def test_rm_cwd_empty_dir_symlink_and_git_awareness() -> None:
             assert json.loads(proc.stdout)["decision"] == "force_ask", blocked_cmd
     finally:
         shutil.rmtree(repo, ignore_errors=True)
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "printenv HOME </dev/null",
+        "env -u FOO ls </dev/null",
+        "npm test </dev/null",
+        "terraform plan </dev/null",
+        "kubectl get pods </dev/null",
+        "docker ps </dev/null",
+    ],
+)
+def test_new_guards_allow_ordinary_commands(cmd: str) -> None:
+    proc = run_hook({"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}})
+    assert proc.stdout.strip() == "", cmd
+
+
+@pytest.mark.parametrize(
+    "cmd, rule_id, category",
+    [
+        ("cat .env </dev/null", "credential.env_file", "credential"),
+        ("head .env.local </dev/null", "credential.env_file", "credential"),
+        ("source .env </dev/null", "credential.env_file", "credential"),
+        ("printenv </dev/null", "credential.env_dump", "credential"),
+        ("env </dev/null", "credential.env_dump", "credential"),
+        ("env FOO=1 </dev/null", "credential.env_dump", "credential"),
+        ("npm publish </dev/null", "publish.registry", "publish"),
+        ("twine upload dist/app.whl </dev/null", "publish.registry", "publish"),
+        ("docker push repo/app:1 </dev/null", "publish.registry", "publish"),
+        ("docker system prune </dev/null", "infra.prune", "infra"),
+        ("terraform destroy </dev/null", "infra.destroy", "infra"),
+        ("kubectl delete pod app </dev/null", "infra.destroy", "infra"),
+        ("aws ec2 terminate-instances --instance-ids i-1 </dev/null", "infra.destroy", "infra"),
+    ],
+)
+def test_env_and_release_guards_force_ask(tmp_path: Path, cmd: str, rule_id: str, category: str) -> None:
+    for name in (".env", ".env.local", ".env.example"):
+        (tmp_path / name).write_text("TOKEN=demo\n", encoding="utf-8")
+    proc = run_hook(
+        {"cwd": str(tmp_path), "toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}}
+    )
+    data = json.loads(proc.stdout)
+    assert data["decision"] == "force_ask", cmd
+    assert data["rule_id"] == rule_id, cmd
+    assert data["category"] == category, cmd
+
+
+def test_env_example_file_is_not_treated_as_secret_source(tmp_path: Path) -> None:
+    (tmp_path / ".env.example").write_text("TOKEN=demo\n", encoding="utf-8")
+    proc = run_hook(
+        {
+            "cwd": str(tmp_path),
+            "toolCall": {"name": "run_command", "args": {"CommandLine": "cat .env.example </dev/null"}},
+        }
+    )
+    assert proc.stdout.strip() == ""
+
+
+demo_value = "Zx8Qw3Lp7Rt2Yb6Nc4Vf9Hj1"
+
+
+def demo_db_url() -> str:
+    return "postgres://user:" + demo_value + "@db.example.com/app"
+
+
+def demo_jwt() -> str:
+    return "eyJhbGciOiJIUzI1NiJ9" + "." + "eyJzdWIiOiIxIn0" + "." + "abcdefghijk"
+
+
+def demo_bearer() -> str:
+    return "Bearer " + "abcdefghijklmnopqrstuvwxyz123456"
+
+
+@pytest.mark.parametrize(
+    "text, rule_id",
+    [
+        (demo_db_url(), "secret.command"),
+        ("token=\"" + demo_value + "\"", "secret.command"),
+        (demo_jwt(), "secret.command"),
+        ("curl -H 'Authorization: " + demo_bearer() + "' -m 5 https://x.test", "secret.command"),
+        ("export API_KEY=\"" + demo_value + "\"", "secret.command"),
+    ],
+)
+def test_new_secret_patterns_deny_commands(text: str, rule_id: str) -> None:
+    proc = run_hook({"toolCall": {"name": "run_command", "args": {"CommandLine": text + " </dev/null"}}})
+    data = json.loads(proc.stdout)
+    assert data["decision"] == "deny", text
+    assert data["rule_id"] == rule_id
+    assert data["category"] == "secret"
+
+
+def test_write_with_database_url_denies_with_rule_id() -> None:
+    proc = run_hook(
+        {
+            "toolCall": {
+                "name": "write_file",
+                "args": {
+                    "Path": "config.py",
+                    "Content": "DB = '" + demo_db_url() + "'\n",
+                },
+            }
+        }
+    )
+    data = json.loads(proc.stdout)
+    assert data["decision"] == "deny"
+    assert data["rule_id"] == "secret.write_content"
+    assert demo_value not in data["reason"]
+
+
+def test_low_entropy_placeholder_token_is_not_flagged() -> None:
+    for content in (
+        "password = 'your-password-goes-here-123456'\n",
+        "token = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'\n",
+    ):
+        proc = run_hook(
+            {"toolCall": {"name": "write_file", "args": {"Path": "settings.py", "Content": content}}}
+        )
+        assert proc.stdout.strip() == "", content
+
+
+def test_rule_ids_are_emitted_for_existing_rules() -> None:
+    for cmd, rule_id, category in (
+        ("npm test", "stdin.missing", "stdin"),
+        ("vim </dev/null", "interactive.blocked", "interactive"),
+        ("git push origin main </dev/null", "git.push", "git"),
+        ("rm -rf ./src </dev/null", "destructive.rm_rf", "destructive"),
+        ("curl https://example.com </dev/null", "network.timeout", "network"),
+    ):
+        data = json.loads(
+            run_hook({"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}}).stdout
+        )
+        assert (data["rule_id"], data["category"]) == (rule_id, category), cmd
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "npm publish --dry-run </dev/null",
+        "cargo publish --dry-run </dev/null",
+        "twine upload --dry-run dist/app.whl </dev/null",
+        "kubectl delete --dry-run=client pod app </dev/null",
+    ],
+)
+def test_release_dry_run_needs_no_confirmation(cmd: str) -> None:
+    proc = run_hook({"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}})
+    assert proc.stdout.strip() == "", cmd
+
+
+def test_pi_prefilter_markers_cover_high_entropy_keywords() -> None:
+    # 预筛漏标会让 write/edit 直接放行；这里锁住 Python 正则可选的拼写变体。
+    ts = (Path(__file__).resolve().parent / "pi" / "enforce-noninteractive.ts").read_text(
+        encoding="utf-8"
+    )
+    for word in (
+        "password",
+        "passwd",
+        "secret",
+        "token",
+        "api_key",
+        "api-key",
+        "apikey",
+        "access_key",
+        "access-key",
+        "accesskey",
+        "private_key",
+        "private-key",
+        "privatekey",
+    ):
+        assert f'"{word}"' in ts, word
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "grep KEY .env </dev/null",
+        "rg . .env </dev/null",
+        "sed -n 1p .env </dev/null",
+        "awk '{print}' .env </dev/null",
+        "jq . .env </dev/null",
+    ],
+)
+def test_search_tools_reading_env_require_confirmation(tmp_path: Path, cmd: str) -> None:
+    (tmp_path / ".env").write_text("KEY=demo\n", encoding="utf-8")
+    proc = run_hook(
+        {"cwd": str(tmp_path), "toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}}
+    )
+    data = json.loads(proc.stdout)
+    assert data["decision"] == "force_ask", cmd
+    assert data["rule_id"] == "credential.env_file"
+
+
+def test_grep_pattern_matching_env_name_is_not_a_file_read(tmp_path: Path) -> None:
+    (tmp_path / "app.py").write_text("x\n", encoding="utf-8")
+    proc = run_hook(
+        {
+            "cwd": str(tmp_path),
+            "toolCall": {"name": "run_command", "args": {"CommandLine": "grep .env app.py </dev/null"}},
+        }
+    )
+    assert proc.stdout.strip() == ""
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "command printenv </dev/null",
+        "sudo env </dev/null",
+        "timeout 5 printenv </dev/null",
+        "FOO=1 env </dev/null",
+    ],
+)
+def test_env_dump_cannot_be_reached_through_prefixes(cmd: str) -> None:
+    data = json.loads(
+        run_hook({"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}}).stdout
+    )
+    assert data["decision"] == "force_ask", cmd
+    assert data["rule_id"] == "credential.env_dump"
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "kubectl -n prod delete deployment web </dev/null",
+        "aws --profile prod s3 rb s3://bucket </dev/null",
+        "docker --context prod push repo/app:1 </dev/null",
+        "kubectl delete pod app --dry-run=none </dev/null",
+    ],
+)
+def test_release_guards_skip_option_values_but_not_fake_dry_run(cmd: str) -> None:
+    data = json.loads(
+        run_hook({"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}}).stdout
+    )
+    assert data["decision"] == "force_ask", cmd
+
+
+def test_write_to_env_file_requires_confirmation() -> None:
+    proc = run_hook(
+        {
+            "toolCall": {
+                "name": "write",
+                "args": {"path": ".env.local", "content": "APP_ENV=demo\n"},
+            }
+        }
+    )
+    data = json.loads(proc.stdout)
+    assert data["decision"] == "force_ask"
+    assert data["rule_id"] == "credential.env_write"
+
+    example = run_hook(
+        {"toolCall": {"name": "write", "args": {"path": ".env.example", "content": "APP_ENV=demo\n"}}}
+    )
+    assert example.stdout.strip() == ""
+
+
+def test_pi_prefilter_covers_env_paths_and_all_marker_prefixes() -> None:
+    ts = (Path(__file__).resolve().parent / "pi" / "enforce-noninteractive.ts").read_text(
+        encoding="utf-8"
+    )
+    assert "\\.env" in ts
+    for marker in (
+        "PRIVATE KEY",
+        "AKIA",
+        "ghp_",
+        "gho_",
+        "ghu_",
+        "ghs_",
+        "ghr_",
+        "github_pat_",
+        "sk_live_",
+        "sk_test_",
+        "sk-",
+        "xoxb-",
+        "xoxp-",
+        "AIza",
+        "postgres://",
+        "postgresql://",
+        "mysql://",
+        "mariadb://",
+        "mongodb://",
+        "mongodb+srv://",
+        "redis://",
+        "amqp://",
+        "mssql://",
+        "eyJ",
+    ):
+        assert f'"{marker}"' in ts, marker
+
+
+@pytest.mark.parametrize("cmd", ["env < /dev/null", "env </dev/null", "env 2>/dev/null"])
+def test_env_dump_with_separated_redirection_is_detected(cmd: str) -> None:
+    data = json.loads(
+        run_hook({"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}}).stdout
+    )
+    assert data["decision"] == "force_ask", cmd
+    assert data["rule_id"] == "credential.env_dump"
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "grep -eKEY .env </dev/null",
+        "grep --regexp=KEY .env </dev/null",
+        "grep -f patterns.txt .env </dev/null",
+        "sed -e'1p' .env </dev/null",
+        "sed --expression=1p .env </dev/null",
+    ],
+)
+def test_pattern_options_do_not_swallow_env_file_argument(tmp_path: Path, cmd: str) -> None:
+    for name in (".env", "patterns.txt"):
+        (tmp_path / name).write_text("KEY=demo\n", encoding="utf-8")
+    data = json.loads(
+        run_hook(
+            {"cwd": str(tmp_path), "toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}}
+        ).stdout
+    )
+    assert data["decision"] == "force_ask", cmd
+    assert data["rule_id"] == "credential.env_file"
+
+
+@pytest.mark.parametrize(
+    "cmd, decision",
+    [
+        ("rm -r ./src </dev/null", "force_ask"),
+        ("rm -r .tmp-x </dev/null", None),
+        ("rm -r node_modules </dev/null", None),
+        ("find . -name '*.pyc' -delete </dev/null", "force_ask"),
+        ("find . -exec rm {} ; </dev/null", "force_ask"),
+        ("find . -name '*.pyc' </dev/null", None),
+    ],
+)
+def test_recursive_and_find_deletions_are_classified(cmd: str, decision: str | None) -> None:
+    proc = run_hook({"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}})
+    if decision is None:
+        assert proc.stdout.strip() == "", cmd
+    else:
+        data = json.loads(proc.stdout)
+        assert data["decision"] == decision, cmd
+        assert data["category"] == "destructive"
+
+
+def test_pattern_option_value_is_not_treated_as_env_path(tmp_path: Path) -> None:
+    (tmp_path / "app.py").write_text("x\n", encoding="utf-8")
+    allowed = run_hook(
+        {
+            "cwd": str(tmp_path),
+            "toolCall": {"name": "run_command", "args": {"CommandLine": "grep -e .env app.py </dev/null"}},
+        }
+    )
+    assert allowed.stdout.strip() == ""
+
+    (tmp_path / ".env").write_text("KEY=demo\n", encoding="utf-8")
+    blocked = run_hook(
+        {
+            "cwd": str(tmp_path),
+            "toolCall": {"name": "run_command", "args": {"CommandLine": "grep -e KEY .env </dev/null"}},
+        }
+    )
+    assert json.loads(blocked.stdout)["rule_id"] == "credential.env_file"
+
+    sed = run_hook(
+        {
+            "cwd": str(tmp_path),
+            "toolCall": {"name": "run_command", "args": {"CommandLine": "sed -n 1p .env </dev/null"}},
+        }
+    )
+    assert json.loads(sed.stdout)["rule_id"] == "credential.env_file"

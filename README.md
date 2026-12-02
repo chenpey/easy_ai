@@ -6,8 +6,7 @@
 
 | 名称 | 版本 | 说明 |
 | --- | --- | --- |
-| [EasyDev](easydev/README.md) | 2.17.0 | 面向编码 Agent，按风险组织设计、实施、排障、验证与审查。 |
-| [EasyPi](easypi/README.md) | 0.10.0 | 由 Antigravity 设计与编排、分派 Pi 走 EasyDev `gate` 或 `full` 协同分支完成开发与独立审查的跨宿主工作流。 |
+| [EasyDev](easydev/README.md) | 2.18.0 | 面向编码 Agent，按风险组织设计、实施、排障、验证与审查。 |
 
 - 技能按标准 `SKILL.md` 分发，安装与使用见对应目录的 README。
 - `agents/openai.yaml` 仅作为 OpenAI/Codex 界面的可选展示元数据，其他宿主可忽略。
@@ -16,25 +15,38 @@
 
 规则以本仓库为唯一源头：
 
-- `AGENTS.md`：通用工作规则，发布至 `~/.config/agent-rules/AGENTS.md`（Pi、Codex、Antigravity 软链共享）。
-- `agent-rules/antigravity.md`：Antigravity 专有适配规则，发布至 `~/.gemini/config/rules/antigravity.md`。
-- `agent-hooks/check_command.py`：跨宿主共享的命令与写入硬守卫（非交互 stdin 封闭、高危 Git/删除确认、密钥防写入与防提交、网络命令硬超时、`sleep` 禁令（仅 Antigravity）及敏感凭据目录确认），发布至 `~/.config/agent-hooks/check_command.py`。
-- `agent-hooks/antigravity/hooks.json` 与 `agent-hooks/pi/enforce-noninteractive.ts`：Antigravity（`~/.gemini/config/hooks.json`，按命名键合并）与 Pi（`~/.pi/agent/extensions/enforce-noninteractive.ts`）的前置拦截适配器，随 `sync-agent-rules.sh` 一并同步。
-- `agent-hooks/pi/apply-model.ts` 与 `scripts/models.py`：Pi 会话启动时按用户级 `models.json` 的 `developer` 应用模型与思考档位的扩展（发布至 `~/.pi/agent/extensions/apply-model.ts`），以及供 `easypi/scripts/run_pi.sh` 使用的模型配置解析器（发布至 `~/.config/agent-hooks/models.py`；该扩展按同一语义独立实现，差异见 `easypi/README.md`；`model` 按 pi 模型注册表解析，provider 与模型 ID 都可能含 `/`，不按首个 `/` 切分），同样随上述同步脚本发布。
+- `agent-rules/base.md`：始终生效的底线（优先级、执行与确认、沙箱、安全、Git、沟通）。
+- `agent-rules/profiles/default.md`：工程风格 Profile（代码规范与测试口径），可按宿主或团队替换。
+- 根 `AGENTS.md` 是上述两者的**生成产物**（`scripts/install.py --compose`），安装器按同一份来源合成运行时文件；不手改。
+- `agent-rules/antigravity.md`：Antigravity 专有适配规则。
+- `agent-hooks/check_command.py`：跨宿主共享的命令与写入硬守卫（非交互 stdin 封闭、高危 Git/递归删除（`rm -r`、`find -delete`）确认、`.env` 读取与写入保护、密钥扫描、发布/云销毁确认、网络硬超时、`sleep` 禁令（仅 Antigravity）及敏感凭据目录确认）。JSON 决策带 `rule_id`/`category`；解释器间接执行与带模式的 `grep`/`rg` 读文件属静态守卫边界，由 OS 沙箱兜底。
+- `agent-hooks/antigravity/hooks.json` 与 `agent-hooks/pi/enforce-noninteractive.ts`：Antigravity 与 Pi 的前置拦截适配器。Pi 适配器对普通 `write`/`edit` 先做敏感路径与密钥标记预筛，未命中不再冷启动 python。
+- `agent-hooks/pi/apply-model.ts`：Pi 会话启动时按用户级 `models.json` 的 `developer` 应用模型与思考档位。
+- `scripts/models.py`：仓库内模型配置校验器（供测试与维护使用，不再随规则部署到用户目录）。
 
-### 规则同步
+### 安装与同步
 
-受沙箱权限限制，同步脚本须在宿主终端执行。无需 clone 本地，直接在终端执行即可部署或校验（macOS）：
+宿主、源文件、目标路径与技能布局全部由 [`scripts/sync-manifest.json`](scripts/sync-manifest.json) 声明；新增宿主只需加一条清单，不再改脚本下标。
 
-部署与更新：
+```bash
+# 规则 + 技能；默认只同步已安装宿主（~/.pi、~/.codex、~/.gemini）
+python3 scripts/install.py --all --apply
+
+# 只同步规则 / 只安装技能；显式选择宿主
+python3 scripts/install.py --rules --hosts antigravity,pi --apply
+python3 scripts/install.py --skills --apply
+
+# 只读核对；回滚到最近或指定备份
+python3 scripts/install.py --all --check
+python3 scripts/install.py --rollback [TIMESTAMP]
+```
+
+- `--apply` 先备份再写入：旧文件/目录/软链存到 `~/.config/agent-rules/.backups/<timestamp>/`；规则入口若已存在且不是软链会拒绝覆盖；技能目录按 `~/.agents/skills/<name>/.install-state.json` 合并安装（未改旧版覆盖、本地修改与自建文件保留）。`--rollback` 恢复该备份，并把回滚前状态存到同目录 `rollback-pre-<时间戳>/`；备份目标不在 HOME 内时拒绝回滚。
+- 支持 `--profile NAME` 选择 `agent-rules/profiles/<NAME>.md`；未安装的宿主不会被创建（默认按宿主根目录探测）。
+- 受沙箱权限限制，写入用户目录须在宿主终端执行。远程无 clone 时可用薄引导（下载安装器与清单后走同一逻辑）：
 
 ```bash
 curl -fsSL --max-time 30 https://raw.githubusercontent.com/chenpey/easy_ai/main/scripts/sync-agent-rules.sh | bash -s -- --apply
-```
-
-核对一致性：
-
-```bash
 curl -fsSL --max-time 30 https://raw.githubusercontent.com/chenpey/easy_ai/main/scripts/sync-agent-rules.sh | bash -s -- --check
 ```
 
@@ -43,11 +55,11 @@ curl -fsSL --max-time 30 https://raw.githubusercontent.com/chenpey/easy_ai/main/
 在已克隆的本地工作区中运行（门禁与测试优先使用仓库 `.venv/bin/python`，需已安装 `pyyaml` 与 `pytest`）：
 
 ```bash
-# 优先使用本地工作区规则进行同步或核对
-bash scripts/sync-agent-rules.sh --apply
-bash scripts/sync-agent-rules.sh --check
+# 从本地工作区部署或核对
+python3 scripts/install.py --all --apply
+python3 scripts/install.py --all --check
 
-# 运行核心静态门禁（格式、版本、链接、schema、一致性与 hook 单测；CI 矩阵见 `.github/workflows/checks.yml`）
+# 运行核心静态门禁（格式、版本、链接、清单与合成一致性、hook/账本/安装器测试；CI 矩阵见 .github/workflows/checks.yml）
 bash scripts/check.sh
 
 # 运行技能安装契约冒烟测试
