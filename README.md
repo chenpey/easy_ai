@@ -6,7 +6,7 @@
 
 | 名称 | 版本 | 说明 |
 | --- | --- | --- |
-| [EasyDev](easydev/README.md) | 2.19.0 | 面向编码 Agent，按风险组织设计、实施、排障、验证与审查。 |
+| [EasyDev](easydev/README.md) | 2.20.0 | 面向编码 Agent，按风险组织设计、实施、排障、验证与审查。 |
 
 - 技能按标准 `SKILL.md` 分发，安装与使用见对应目录的 README。
 - `agents/openai.yaml` 仅作为 OpenAI/Codex 界面的可选展示元数据，其他宿主可忽略。

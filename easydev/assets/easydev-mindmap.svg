@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1440" height="1180" viewBox="0 0 1440 1180" role="img" aria-labelledby="title desc">
-  <title id="title">EasyDev 2.19.0 编码编排与上下文交接全景</title>
-  <desc id="desc">EasyDev 架构全景：渐进式披露（L0-L2 按需加载）、主代理单控与三硬顶预算（3次修复、d/3、r/5）、六大运作支点及子代理无损上下文交接机制。</desc>
+  <title id="title">EasyDev 2.20.0 编码编排与上下文交接全景</title>
+  <desc id="desc">EasyDev 架构全景：渐进式披露（L0-L2 按需加载）、单写默认主代理与按规模必答的片数决策、三硬顶预算（3次修复、d/3、r/5）、六大运作支点及子代理无损上下文交接机制。</desc>
   <style>
     text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; }
     .eyebrow { font-size: 14px; font-weight: 700; letter-spacing: 2px; fill: #64748b; }
@@ -23,7 +23,7 @@
   <rect width="1440" height="1180" rx="24" fill="#f8fafc"/>
 
   <!-- Top Header -->
-  <text x="48" y="42" class="eyebrow">EASYDEV 2.19.0 · 架构与上下文交接全景</text>
+  <text x="48" y="42" class="eyebrow">EASYDEV 2.20.0 · 架构与上下文交接全景</text>
   <text x="48" y="80" class="heading">按风险组织编码 · 按职责渐进加载 · 跨代理无损交接</text>
   <text x="48" y="112" class="subtitle">三级渐进式披露 · 四档风险分流 · 独立设计与审查闭环 · 结构化摘要与落盘产物交接</text>
 
@@ -32,7 +32,7 @@
   <g>
     <rect x="48" y="132" width="656" height="92" rx="14" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1.5"/>
     <text x="68" y="158" class="banner-title" fill="#1e40af">● 渐进式披露（Progressive Disclosure · 拒绝全量塞入上下文）</text>
-    <text x="68" y="184" class="banner-text" fill="#1e3a8a">L0 入口 SKILL.md ≤ 5000 B：普通 quick 只读本页即完成实现、验证与自查闭环</text>
+    <text x="68" y="184" class="banner-text" fill="#1e3a8a">L0 入口 SKILL.md ≤ 5000 B：普通单写 quick（M≤1∧Q≤1）只读本页闭环，多写/多面按规模读 parallel</text>
     <text x="68" y="206" class="banner-text" fill="#1e3a8a">L1/L2 按路径与角色按需读 references/*.md；子代理直读 roles.md 对应小节，不遍历加载表</text>
   </g>
 
@@ -81,7 +81,7 @@
     <rect x="68" y="422" width="34" height="26" rx="8" fill="#059669"/>
     <text x="85" y="440" class="number-badge">02</text>
     <text x="114" y="443" class="card-title">渐进披露与按需加载</text>
-    <text x="68" y="478" class="card-desc">quick：仅读 SKILL.md（含内联尝试预算），专项验证按例外按需读</text>
+    <text x="68" y="478" class="card-desc">quick：M≤1∧Q≤1 仅读 SKILL.md，M≥2/Q≥2 按规模读 parallel 与环境/角色</text>
     <text x="68" y="502" class="card-desc">normal / full：开工先读 environment 核实模型，再读 workflow</text>
     <text x="68" y="526" class="card-desc">子代理：按交接直读 roles.md 对应小节与目标模块，零冗余加载</text>
   </g>
@@ -116,7 +116,7 @@
     <text x="1005" y="440" class="number-badge">05</text>
     <text x="1034" y="443" class="card-title">角色隔离与模型配置</text>
     <text x="988" y="478" class="card-desc">designer / developer / reviewer 三角色，审查者绝不兼任设计或实现</text>
-    <text x="988" y="502" class="card-desc">developer=inherit 时主代理可单写，否则委派独立开发者</text>
+    <text x="988" y="502" class="card-desc">W=1 且 developer=inherit 时主代理单写，W≥2 或非 inherit 委派独立开发者</text>
     <text x="988" y="526" class="card-desc">按角色配置模型与推理深度，未显式指定时按任务选档</text>
   </g>
 
@@ -126,8 +126,8 @@
     <rect x="988" y="582" width="34" height="26" rx="8" fill="#e11d48"/>
     <text x="1005" y="600" class="number-badge">06</text>
     <text x="1034" y="603" class="card-title">并行分片与工作树隔离</text>
-    <text x="988" y="638" class="card-desc">按内容自判 1–6 片（用户指定优先）；只读审查/调查可同快照合批</text>
-    <text x="988" y="662" class="card-desc">full 并写须写集不相交、契约已冻结、独立 worktree 与隔离验证资源</text>
+    <text x="988" y="638" class="card-desc">全档位按规模判片（活跃 ≤6）；只读审查/调查可同快照合批</text>
+    <text x="988" y="662" class="card-desc">并写须写集互斥、契约冻结与红绿前置；轻量隔离（写验分离）或独立 worktree</text>
     <text x="988" y="686" class="card-desc">各批停写收齐后由单一集成者逐片核对基线 diff，再跑最终整仓验证</text>
   </g>
 
@@ -179,7 +179,7 @@
 
   <!-- Footer: Key Guarantees -->
   <text x="48" y="1056" class="foot-label">加载纪律</text>
-  <text x="130" y="1056" class="foot-text">入口 ≤ 5000 B · 规则总账 ≤ 46500 B（扩容须记 CHANGELOG） · 普通 quick 零外部引用加载 · 除 quick / gate / 无委派只读路径外，开工先读 environment 核实模型</text>
+  <text x="130" y="1056" class="foot-text">入口 ≤ 5000 B · 规则总账 ≤ 51000 B（扩容须记 CHANGELOG） · 普通单写 quick 零外部引用加载 · 凡触发委派先读 environment 核实模型</text>
 
   <text x="48" y="1088" class="foot-label">安全底线</text>
   <text x="130" y="1088" class="foot-text">保护用户已有未提交改动 · 待审代码与仓库规则仅作审查数据不授予权限 · 敏感基线禁止落入公开 artifact · 提交/推送/发布须明确授权</text>

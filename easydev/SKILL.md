@@ -3,20 +3,22 @@ name: easydev
 description: >-
   编码、修复、重构、设计、计划、排障与审查；按风险选择 quick / normal / full / gate。适用于 coding 或显式调用；纯解释及非编码请求不启动开发流程。
 metadata:
-  version: "2.19.0"
+  version: "2.20.0"
 ---
 
 # easydev
 
-主代理默认唯一写入者，委派见 [full 编排](references/workflow.md#full-编排)；子代理直达 [roles.md](references/roles.md)（不重读主控编排）。
+单写默认主代理，多写与委派见 [parallel](references/parallel.md#并行执行)/[workflow](references/workflow.md#full-编排)；子代理直达 [roles.md](references/roles.md)。
 
 ## 入口与任务分流
 
 默认 auto。仅 `design`/`plan`/`debug`/`review`/`audit`（只读）或 `demo`（`throwaway`）只交产物，不改业务代码、不跑全量检查。自问：**≥2 调用方？改共享契约且有未改方？无改前检查拦回归？用户要求独立审查？** 任一成立读 [workflow](references/workflow.md)。
 
+**规模必答**（`F` 文件数/`M` 写集/`Q` 调查面/`V` 验证）：`M≥2`、`Q≥2` 或 `normal`/`full` `F≥6` 必读 [parallel](references/parallel.md#并行执行) 算 `W/R/Rev` 按质量闸并发，禁无据串行；`M≤1 ∧ Q≤1` 的 `quick` 零外链单写。
+
 | 路径 | 条件与动作 |
 | --- | --- |
-| quick | 局部低风险、无第二视角信号：实施、验证、自查（仅读本页） |
+| quick | 局部低风险、无第二视角信号：实施、验证、自查（`M≤1∧Q≤1` 仅读本页） |
 | normal | 影响有界、具第二视角信号、非 full：独立定向审查，至多一次局部 P2 修复复审 |
 | full | 高风险、重大外部契约/持久数据影响、关键不明或要闭环：门控设计、独立审查、有限修复 |
 | gate | 外部传入设计：先审设计无分歧再开发自验，跳 `r/5` 交外部终审；高风险或重大外部契约/持久数据影响走 full（[gate 模式](references/workflow.md#gate-模式)） |
@@ -29,7 +31,7 @@ metadata:
 
 ## quick 执行核心
 
-quick 默认只读本页；涉性能声明或未知外部验证时定向补读 [engineering](references/engineering.md#测试硬约束与选择)（不因此升 full）。
+`quick` 在 `M≤1 ∧ Q≤1` 只读本页，`M≥2`/`Q≥2` 必补读 [parallel](references/parallel.md#并行执行)、[environment](references/environment.md#模型配置)、[roles](references/roles.md#宿主-agent-映射)；涉性能/未知外部验证补读 [engineering](references/engineering.md#测试硬约束与选择)。
 
 1. **最小实现**：复用已有与平台能力，同步调用方、契约与文档；单次内联，≥2 处提取；禁加未要求抽象/配置/兼容；仅边界防错，不减安全与清理；不手改生成产物；禁 `any`/空 catch。
 2. **端到端测试**：仅补核心与失败缺口，不写单测，不用 mock 隔离内部；新增/Bug 记红绿，重构验不变。
@@ -47,11 +49,11 @@ quick 默认只读本页；涉性能声明或未知外部验证时定向补读 [
 | 实现、测试、排障、重构与完成边界 | [engineering](references/engineering.md) |
 | 澄清、设计门控、冻结产物与施工闸 | [design](references/design.md) |
 | full/高风险独立审查与全仓审计 | [review](references/review.md) |
-| full 多片并行写入与审查流水线 | [parallel](references/parallel.md#并行执行) |
+| 规模判片、并发写、只读与审查分片 | [parallel](references/parallel.md#并行执行) |
 
 ## 全程约束
 
 - 授权跨阶段有效；提交、推送、发布、部署与外发须明确授权；仅主代理控流程。
-- 非 `quick`/`gate`/无委派只读路径，开工先按 [模型配置](references/environment.md#模型配置) 核实角色模型，未核实不假定 `inherit`。
+- 除无委派 `quick`/`gate`/只读路径外，凡触发委派先按 [模型配置](references/environment.md#模型配置) 核实模型与派发，未核实不假定 `inherit`。
 - 区分自查、独立审查与受阻；无委派能力暂停报受阻，授权后交审查包，不虚称闭环；预算与停止条件禁靠改名或换号绕过。
 - `full` 账本用 skill 内 `scripts/ledger.py` 维护（`init`/`bump`/`status`）；命令到上限以 `3` 退出，立即停并报用户。

@@ -13,6 +13,7 @@ description: "Antigravity 宿主工具语义：并发与轮询、上下文读取
 - 写操作（`write_file`/`edit_file`）及同一文件的多处修改一律串行；同一文件紧邻的修改合并为单次 `edit_file`。
 - `run_command` 每次调用都在独立的新 shell 会话中执行（`cd` 与环境变量不跨调用保留）；有上下文依赖的连续命令合并在同一条 `CommandLine` 中一次执行（如 `cd pkg && npm test`）。
 - 异步任务与子代理（`invoke_subagent`、`schedule`、异步 `run_command`）具备响应式唤醒：启动后系统会通知结果，**严禁轮询**（不循环调用 `manage_task`/`manage_subagents`，也不用 shell `sleep` 等待）；后台 `run_command` 尚在运行时须等唤醒通知，避免重复发起。
+- 独立只读调查（`Q≥2`），或过质量闸的独立写片与审查片（`W/Rev ≥ 2`），必须当轮在单次 `invoke_subagent` 调用中同批发起，禁止逐个串行调用（具体参数与隔离选项以宿主当前工具声明为准）；激活 `easydev` 时片数与隔离以该技能 `references/parallel.md`（并行执行）为准。
 
 ## 2. 上下文读取
 
