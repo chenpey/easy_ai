@@ -914,17 +914,13 @@ def _rm_target_is_disposable(target: str, cwd: str) -> bool:
     """临时目录、缓存/构建产物、空目录、工作区内 `.gitignore` 或干净受控单文件可放行。"""
     if not target or target.startswith("~") or RM_EXPANSION_RE.search(target):
         return False
-    raw_parts = [p for p in target.replace("\\", "/").split("/") if p and p != "."]
+    raw_parts = [p for p in target.split("/") if p and p != "."]
     if not raw_parts or raw_parts[-1] == ".." or ".git" in raw_parts:
         return False
 
-    raw_trailing_slash = target.endswith("/") or (os.sep != "/" and target.endswith(os.sep))
+    raw_trailing_slash = target.endswith("/")
     joined = target if os.path.isabs(target) else os.path.join(cwd, target)
-    trimmed = joined
-    while len(trimmed) > 1 and trimmed[-1] in ("/", os.sep):
-        if os.name == "nt" and len(trimmed) == 3 and trimmed[1] == ":":
-            break
-        trimmed = trimmed[:-1]
+    trimmed = joined.rstrip("/") or "/"
 
     try:
         st = os.lstat(trimmed)
@@ -1011,7 +1007,7 @@ def _check_network_timeout(cmd: str, args: List[str], has_timeout_wrapper: bool)
             return None
         return "网络命令 `wget` 必须显式设置硬超时（如 `-T 10` 或外层 `timeout`/`gtimeout`）（§2）。"
     if cmd in ("ssh", "scp"):
-        return f"远程命令 `{cmd}` 必须在外层加硬超时（Linux 用 `timeout`，macOS 用 `gtimeout`）（§2）。"
+        return f"远程命令 `{cmd}` 必须在外层加硬超时（如 `gtimeout` 或 `timeout`）（§2）。"
     if cmd == "nc":
         if any(a in ("-w", "-G") for a in args):
             return None
@@ -1116,8 +1112,8 @@ def evaluate_command(cmd: str, cwd: str, host: str, check_stdin: bool = True) ->
             if base in INTERACTIVE_CMDS:
                 return "deny", f"禁止执行可能阻塞的交互式命令 `{base}`。请改用非交互替代命令。"
 
-            if base == "top" and not any(a == "-l" or a.startswith("-l") or a == "-b" or a.startswith("-b") for a in args):
-                return "deny", "禁止无批处理参数执行交互式 `top`（macOS 请用 `top -l 1`，Linux 请用 `top -b -n 1`）。"
+            if base == "top" and not any(a == "-l" or a.startswith("-l") for a in args):
+                return "deny", "禁止无批处理参数执行交互式 `top`（请用 `top -l 1`）。"
 
             if base == "sleep" and host == "antigravity":
                 return "deny", "禁止使用 shell `sleep` 作为定时器或轮询，请改用 `schedule` 或响应式等待。"

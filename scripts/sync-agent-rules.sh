@@ -111,7 +111,7 @@ else
 fi
 
 hash_sha256() {
-  # Linux 常见 sha256sum（coreutils），macOS 常见 shasum；两者输出均为「hash  path」。
+  # macOS 使用 shasum；保留 sha256sum 以兼容 GitHub Actions ubuntu-latest CI（输出均为「hash  path」）。
   if command -v sha256sum >/dev/null 2>&1; then
     sha256sum "$@"
   elif command -v shasum >/dev/null 2>&1; then

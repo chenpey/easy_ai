@@ -1,6 +1,6 @@
 # EasyDev
 
-当前版本：`2.15.0`
+当前版本：`2.16.0`
 
 EasyDev 按实际风险组织编码、设计、排障与审查。入口轻量（≤5000 字节），普通 quick 不加载完整编排，详细规则按需读取；主代理默认单写，full 依据配置委派。
 
@@ -113,7 +113,7 @@ EasyDev 以**主代理单写控盘**为轴，按实际风险动态升降档。�
 
 ## 架构与运作全景脑图
 
-![EasyDev 2.15.0 架构与上下文交接全景：渐进式披露、风险分流、三角色隔离、两本账预算与无损上下文交接](assets/easydev-mindmap.svg)
+![EasyDev 2.16.0 架构与上下文交接全景：渐进式披露、风险分流、三角色隔离、两本账预算与无损上下文交接](assets/easydev-mindmap.svg)
 
 ## 模型配置
 
@@ -158,13 +158,13 @@ EasyDev 以**主代理单写控盘**为轴，按实际风险动态升降档。�
 - **审查**：示例采用 `gpt-6.1-sol`（`high` 档），代码缺陷分析与漏洞捕获能力强。
 - **推理深度**：只填写当前宿主支持的档位（如 Antigravity 支持 low/medium/high，Codex 支持到 max）。
 
-macOS/Linux 查看本地配置（若存在）：
+查看本地配置（若存在）：
 
 ```bash
 cat ~/.config/easydev/models.json
 ```
 
-Windows 路径、字段及生效核对见 [environment.md](references/environment.md#模型配置)。
+字段及生效核对见 [environment.md](references/environment.md#模型配置)。
 
 ## 验证与交付
 
@@ -188,6 +188,6 @@ Windows 路径、字段及生效核对见 [environment.md](references/environmen
 - [设计与计划](references/design.md)：设计门控、施工闸、产物规范与多方案候选
 - [审查规程](references/review.md)：审查原则、强度分档与全仓审计规程
 - [环境与安全](references/environment.md)：模型配置、宿主能力降级、基线安全与工作区隔离
-- [维护检查](tests/README.md)、[行为规约](tests/behavior.md)、[实验](tests/experiments/README.md)、[折叠评测](tests/experiments/fold-eval.md)（角色调整门槛）、[并行收益观测（可选）](tests/experiments/fold-eval.md#并行收益观测可选)、[版本历史](CHANGELOG.md)
+- [维护检查](tests/README.md)、[版本历史](CHANGELOG.md)
 
-`tests/` 不随运行时安装。修改规则须同步更新引用、行为规约与自动化检查。
+`tests/` 不随运行时安装。修改规则须同步更新引用与自动化检查。

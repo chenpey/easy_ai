@@ -194,9 +194,6 @@ class Selection(object):
 
 def user_config_path(env: Optional[Dict[str, str]] = None) -> Optional[str]:
     environment = env if env is not None else os.environ
-    appdata = environment.get("APPDATA")
-    if os.name == "nt" and appdata:
-        return os.path.join(appdata, "easydev", "models.json")
     # 注入的 env 优先：隔离环境没有 HOME 时不得静默换成宿主家目录。
     home = environment.get("HOME")
     if home:
@@ -208,11 +205,7 @@ def user_config_path(env: Optional[Dict[str, str]] = None) -> Optional[str]:
 
 def _read_config(path: str, source: str) -> Selection:
     path = os.path.expanduser(path)
-    nofollow = getattr(os, "O_NOFOLLOW", 0)
-    flags = os.O_RDONLY | nofollow | getattr(os, "O_NONBLOCK", 0)
-    if not nofollow and os.path.islink(path):
-        # 平台无 O_NOFOLLOW（如 Windows）时显式拦软链，不靠打开的副作用。
-        return Selection(None, source, "%s 不是普通文件；不能确认配置来源" % source)
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
     try:
         fd = os.open(path, flags)
     except FileNotFoundError:

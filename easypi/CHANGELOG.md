@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.1 更新说明（2026-12-01）
+
+跟随 `easydev` 2.16.0 精简调整外链格式：移除 `references/full.md` 与 `references/gate.md` 中指向 `../../easydev/references/*.md` 的 `#L<start>-L<end>` 行号区间后缀，统一改用 Markdown 标题锚点定向查阅；编排流程、`run_pi.sh` 行为与三方隔离契约不变。
+
 ## 0.9.0 更新说明（2026-11-30）
 
 守卫口径跟随 `agent-hooks` 收敛：`git commit` 只落本地，不再作为 `force_ask` 级硬拦；远端与不可逆 Git 操作仍硬拦。

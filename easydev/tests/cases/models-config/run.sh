@@ -11,10 +11,10 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 # 显式模板：macOS 裸 `mktemp -d` 不使用 TMPDIR，受限沙箱里会被拒绝。
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/models-config.XXXXXX")"
 trap 'rm -rf "$TMP_DIR"' EXIT
-mkdir -p "$TMP_DIR/home/.config/easydev" "$TMP_DIR/appdata/easydev"
+mkdir -p "$TMP_DIR/home/.config/easydev"
 
-# HOME 与 APPDATA 都指向临时目录：Windows 下 models.py 优先读 %APPDATA%，不隔离会读真实用户配置。
-HOME="$TMP_DIR/home" APPDATA="$TMP_DIR/appdata" MODELS="$ROOT_DIR/scripts/models.py" WORK="$TMP_DIR" python3 - <<'PY'
+# HOME 指向临时目录，避免读取真实用户配置。
+HOME="$TMP_DIR/home" MODELS="$ROOT_DIR/scripts/models.py" WORK="$TMP_DIR" python3 - <<'PY'
 import importlib.util
 import json
 import os
@@ -29,13 +29,7 @@ spec.loader.exec_module(models)
 
 WORK = Path(os.environ["WORK"])
 HOME = Path(os.environ["HOME"])
-APPDATA = Path(os.environ["APPDATA"])
-# 与 models.user_config_path 同一分支：Windows 读 %APPDATA%/easydev/models.json。
-USER_CONFIG = (
-    APPDATA / "easydev" / "models.json"
-    if os.name == "nt"
-    else HOME / ".config" / "easydev" / "models.json"
-)
+USER_CONFIG = HOME / ".config" / "easydev" / "models.json"
 PROJECT = WORK / "project"
 PROJECT_CONFIG = PROJECT / ".easydev" / "models.json"
 PROJECT.mkdir()
@@ -203,37 +197,16 @@ check("用户配置是软链时拒绝当作配置文件",
 USER_CONFIG.unlink()
 
 print("=== 读取契约边界（审计确认缺陷的回归） ===")
-def expect_user_config_path(env, expected):
-    actual = models.user_config_path(env)
-    assert actual == expected, "得到 %r，预期 %r" % (actual, expected)
-
-
-if os.name == "nt":
-    check("Windows 用 %APPDATA%/easydev/models.json 作为用户配置",
-          lambda: expect_user_config_path(
-              {"APPDATA": str(APPDATA)}, str(APPDATA / "easydev" / "models.json")))
 ALT_HOME = WORK / "alt-home"
 write(ALT_HOME / ".config" / "easydev" / "models.json", OTHER)
-if os.name != "nt":
-    check("注入 env 的 HOME 决定用户配置来源，不读宿主家目录",
-          lambda: expect_selection("用户配置", OTHER, project_root=str(PROJECT),
-                                   env={"HOME": str(ALT_HOME)}))
-    # 宿主家目录里放一份配置：隔离 env 缺 HOME 时必须走内置默认，不能回退去读它。
-    write(USER_CONFIG, OTHER)
-    check("注入不含 HOME 的隔离 env 时回退内置默认，不读宿主用户配置",
-          lambda: expect_selection("内置默认", models.builtin_config(),
-                                   project_root=str(PROJECT), env={}))
-    USER_CONFIG.unlink()
-
-USER_CONFIG.symlink_to(WORK / "real-user.json")
-saved_nofollow = getattr(models.os, "O_NOFOLLOW", 0)
-if saved_nofollow:
-    models.os.O_NOFOLLOW = 0
-    try:
-        check("宿主无 O_NOFOLLOW 时仍拒绝软链配置",
-              lambda: expect_error("不是普通文件"))
-    finally:
-        models.os.O_NOFOLLOW = saved_nofollow
+check("注入 env 的 HOME 决定用户配置来源，不读宿主家目录",
+      lambda: expect_selection("用户配置", OTHER, project_root=str(PROJECT),
+                               env={"HOME": str(ALT_HOME)}))
+# 宿主家目录里放一份配置：隔离 env 缺 HOME 时必须走内置默认，不能回退去读它。
+write(USER_CONFIG, OTHER)
+check("注入不含 HOME 的隔离 env 时回退内置默认，不读宿主用户配置",
+      lambda: expect_selection("内置默认", models.builtin_config(),
+                               project_root=str(PROJECT), env={}))
 USER_CONFIG.unlink()
 
 LARGE = WORK / "large.json"

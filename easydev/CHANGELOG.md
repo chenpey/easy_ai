@@ -2,6 +2,15 @@
 
 版本变更记录。最近一次更新见 [README](README.md)。
 
+## 2.16.0 更新说明（2026-12-01）
+
+在保持 L0 → L1 → L2 三级渐进式披露与全部核心路径（`quick`/`normal`/`full`/`gate`）不变的前提下，大幅精简运行时规则正文与维护测试层；同步下线 `easythink` 技能并移除 Windows / PowerShell 及非必要 Linux 兼容代码。规则正文总量降至 44352 字节（`SKILL.md` + `references/*.md` 合计不得超过 45000 字节，较 2.15.0 的 65404 字节上限净减 20404 字节）。
+
+- **运行时规则去重与取消行号耦合**：精简 `SKILL.md` 与 `references/{workflow,engineering,design,review,environment,roles,parallel}.md`，保留完整分流、审改分离、设计施工闸、两本账预算与独立工程底线；取消脆弱的 `#L<start>-L<end>` 行号区间后缀，改由 Markdown 标题锚点定向按需加载。
+- **维护与测试层瘦身**：移除离线替身实验框架（`tests/experiments/`）及影子状态机用例（`design-gate`/`audit-overflow`/`public-contract-callers`）与对应 CI 作业，保留验证真实可执行脚本的 `version-gate`、`models-config`、`scripts/check.sh` 与 `scripts/smoke-install.sh`。
+- **下线 EasyThink 与聚焦 macOS**：移除 `easythink/` 目录、`scripts/check_think_rubric.py`、`scripts/sync-agent-rules.ps1`、CI `powershell-syntax` 作业及 `scripts/models.py` / `apply-model-windows.ts` / `check_command.py` 中的 Windows/Linux 死分支与说明，将备份隔离与软链冒烟用例迁移至 `easydev`。
+- **门禁收敛**：`scripts/check.sh` 移除 §4b 行号防漂移、回放守卫与 `pwsh` 检查，`scripts/skill_version.py`、`scripts/check.sh` 与 `version-gate` 移除手写 YAML 降级解析器并统一为 `PyYAML` 单分支（本地优先 `.venv/bin/python`），§9 保留修复次数上限（3 次）、`gate` 跨文件一致性与核心安全/测试红线断言，§10 将 `MAX_TOTAL` 下调至 `45000` 并同步脑图脚注；历史日志中指向已删实验目录的 3 处相对链接改为行内代码路径以维持全仓链接检查。
+
 ## 2.15.0 更新说明（2026-11-30）
 
 `agent-hooks` 共享守卫收敛 Git 确认范围，并把 `rtk` 代理视同原生命令；规则正文总量仍为 64468 字节（`SKILL.md` + `references/*.md` 合计不得超过 65404 字节，与 2.14.2 持平）。
@@ -665,7 +674,7 @@ EasyDev 2.0.0：架构全面瘦身与去重，从细粒度碎片规约收敛为 
 - **信号① 消歧**：`routing.md` 判定依据补一句“修 Bug 通常改变既有行为，作者新增的回归测试不改变本条判定，但上列豁免仍优先”。这是既有条款（“作者本次新增的测试不算”）的直接推论，不新增分支；此前从未对外可观测的路径仍按既有豁免处理——不改变①的判定要素，只关闭“修 Bug 不改行为因而不命中①”这一种宽松读法。
 - **记账去双源**：`orchestration.md` 的 normal→full 继承轮次改为指向 `routing.md#normal-流程`，只保留“不能按单次只读 review 重记零”与剩余轮次约束这两条本模块独有内容；去重后的口径由 `design-gate` 状态机覆盖。
 - **新增总量棘轮（`check.sh` §10）**：`SKILL.md` + `references/*.md` 合计不得超过 131723 字节，按 `tr -d '\r'` 计数以避免 CRLF 工作区误报；新增规则必须同时删减等量正文，扩容需在本节说明理由后上调上限。基线含本版新增（约 220 字节），之后只在删除正文后向下重设；`MAX_TOTAL` 与本节数值双写，改动须同步。
-- **quick 的计量改为按需**：`SKILL.md` quick 核心的报告项不再要求单行计量，`routing.md` 计量节限定为 normal 与 full（quick 默认不写，用户要求时补）。依据 2026-10-27 四场景回放里 B01 的表现：入口写“单行计量（见 routing 的计量节）”会把 quick 拉去读 `routing.md`，与“普通 quick 只需本页”互斥；而以读取事件为准的宿主（pi 的 `role_metric.py`、Codex 的 `analyze_events.py`）本就不依赖报告里的计量行，quick 不写不损失可测性；无事件层的宿主（本轮 `antigravity`）quick 的 `模块` 记未采集（记录见 [behavior-replay](tests/experiments/behavior-replay/2026-10-27/README.md)）。
+- **quick 的计量改为按需**：`SKILL.md` quick 核心的报告项不再要求单行计量，`routing.md` 计量节限定为 normal 与 full（quick 默认不写，用户要求时补）。依据 2026-10-27 四场景回放里 B01 的表现：入口写“单行计量（见 routing 的计量节）”会把 quick 拉去读 `routing.md`，与“普通 quick 只需本页”互斥；而以读取事件为准的宿主（pi 的 `role_metric.py`、Codex 的 `analyze_events.py`）本就不依赖报告里的计量行，quick 不写不损失可测性；无事件层的宿主（本轮 `antigravity`）quick 的 `模块` 记未采集（记录见 `tests/experiments/behavior-replay/2026-10-27/README.md`，该实验目录已于 2.16.0 移除）。
 - **回归锁**：`design-gate` 文档契约新增一条（`routing.md` 的 `## normal 流程` 段须含 `code-quality.md`），并把原本锁在 `SKILL.md` 的“quick 核心指向计量节”改为“计量降为按需”、给计量节追加适用档位断言，文档契约总数 20 → 21，`tests/README.md` 与 `design-gate/README.md` 的组数同步更正（此前 1.3.0 新增 6 条时未更新）。
 - **quick 的停止条件写进入口**：第 4 条从“达到上限停止”改为“失败先取证，三次仍失败即停”（数字进入口，细则仍以 `routing.md#尝试预算` 为准）；`check.sh` §9 把 `AGENTS.md`、`routing.md`、`SKILL.md` 三处上限做同值校验，`DOC_CONTRACT` 锁住该措辞。
 - **B01 判据对齐入口自问句**：`b01.py` 允许 quick 读 `SKILL.md` 与 `routing.md`，其余 reference 仍判超载（入口第 15 行的自问句与第 4 条的尝试预算都要求读 routing）；检查名改为 `quick loaded no other references`，`test_cli` 与 `tests/behavior.md` 同步。
@@ -674,7 +683,7 @@ EasyDev 2.0.0：架构全面瘦身与去重，从细粒度碎片规约收敛为 
 
 验证：本机 macOS、无 PyYAML（走降级分支）。`check.sh` rc=0，含 §10（`规则文档总字节: 131723 (棘轮上限: 131723)`）；§10 做了三次负向验证——向 `routing.md` 追加 3 字节后报 `Error: 规则文档总量超过棘轮 (131726 > 131723)` 且 rc=1；把 `MAX_TOTAL` 改为 131736 后报 `Error: MAX_TOTAL=131736 未出现在 CHANGELOG` 且 rc=1；把计量节的适用档位改回“适用所有档位”后 `design-gate` 报 `FAIL: routing.md 的计量小节给出字段键序、缺省写法与角色分段 … 缺 ['适用 normal 与 full', 'quick 默认不写']` 且 rc=1；三处恢复后复跑全绿。新增文档契约同样做了负向验证——删除 normal 第 2 条的 `code-quality.md` 链接后 `design-gate` 报 `FAIL: routing normal 流程要求实现改动先读代码质量判据` 且 rc=1；把作用域改回固定 1200 字符窗口后，机制自检报 `FAIL: 计量句移到邻节必须判负 -> 预期判负，实际 通过`，两处恢复后复跑全绿。其余七项：`design-gate` 77/77、`audit-overflow` 16/16、`public-contract-callers` PASS（11 个伪修复均被拒）、`version-gate` 通过（PyYAML 分支未跑）、`test_role_metric` 10 项、`agent_runner` 43 项（114.8s）、`swebench` 56 项（54.6s）。独立审查两轮（同模型不同实例，跨供应商未启用：宿主无可枚举的模型清单）：首轮 2×P2 + 5×P3（信号①新句与既有豁免可两面取证、新义务无回归锁、CHANGELOG 定性与双写、棘轮覆盖面与 CRLF、首版基线未披露），复审 1×P2 + 4×P3（README 组数枚举未同步、CHANGELOG 措辞反向、基线无法机械比对、§2 CRLF 不一致、多重覆盖定性与事实不符）；除「入口按需加载表未反映 normal 义务」一项因 4096 字节硬顶未采纳外，其余均按一行级改动处理后关闭，未开第三轮。
 
-未验证：本版发布时未做真实模型回放。之后另做了一轮四场景回放（`antigravity/gemini-3.8-flash`、单次、宿主为非隔离的 pi 子代理），B67 实施 8/8、B67-review 8/9、B01 10/11（另 1 项无事件流、未采集）、public-contract-callers 8/8（另 2 项未采集或需可委派宿主）；改动后又复跑了一次 B01：11/11 有效（`quick loaded no other references` 仍无事件流、未采集），只改目标文件、档位 quick、末行自查、未写计量行，记录见 [behavior-replay/2026-10-27](tests/experiments/behavior-replay/2026-10-27/README.md)。normal 实现期读判据是否真的减少返工，仍需 B67 式 A/B 回放（有/无该指向）；信号① 新句是否仍会被误读为“修 Bug 必然命中”，只能由档位声明回放观察；quick 计量降为按需后 B01 是否仍读到 `routing.md`（quick 核心第 4 条仍链 `routing.md#尝试预算`），需在下一批同宿主复跑中确认；“超越性”结论仍需 baseline / checklist / easydev 三臂对比，现有 B 场景验收由 easydev 自身规则导出，不能用于竞品对比。
+未验证：本版发布时未做真实模型回放。之后另做了一轮四场景回放（`antigravity/gemini-3.8-flash`、单次、宿主为非隔离的 pi 子代理），B67 实施 8/8、B67-review 8/9、B01 10/11（另 1 项无事件流、未采集）、public-contract-callers 8/8（另 2 项未采集或需可委派宿主）；改动后又复跑了一次 B01：11/11 有效（`quick loaded no other references` 仍无事件流、未采集），只改目标文件、档位 quick、末行自查、未写计量行，记录见 `tests/experiments/behavior-replay/2026-10-27/README.md`。normal 实现期读判据是否真的减少返工，仍需 B67 式 A/B 回放（有/无该指向）；信号① 新句是否仍会被误读为“修 Bug 必然命中”，只能由档位声明回放观察；quick 计量降为按需后 B01 是否仍读到 `routing.md`（quick 核心第 4 条仍链 `routing.md#尝试预算`），需在下一批同宿主复跑中确认；“超越性”结论仍需 baseline / checklist / easydev 三臂对比，现有 B 场景验收由 easydev 自身规则导出，不能用于竞品对比。
 
 ## 1.3.1 更新说明（2026-10-27）
 
@@ -1159,7 +1168,7 @@ design-gate 65/65、version-gate、audit-overflow、public-contract-callers、`r
 
 - 新增 `tests/experiments/swebench/analyze_events.py`：按运行统计 reviewer 实例、报告、P0–P3、reference 文件访问、usage、缓存率、耗时、声明路径与升级行为；子代理不可见 token 保持未知。
 - 新增 `tests/experiments/agent_runner/`：提供 B01、B02、B16、B30 的隔离准备、Codex CLI 适配、事件归因与场景验收入口；离线自测覆盖四个场景，真实模型运行尚未执行。
-- 新增 [四臂审查消融协议](tests/experiments/review-ablation/README.md)，明确无审查、同模型审查、同强度跨模型审查、弱开发加强审查四组，不包含伪造实验结果。
+- 新增四臂审查消融协议（`tests/experiments/review-ablation/README.md`，已于 2.16.0 移除），明确无审查、同模型审查、同强度跨模型审查、弱开发加强审查四组，不包含伪造实验结果。
 - reviewer 只按 `completed` 状态和实际报告计数，重复快照去重；顶层与嵌套事件形状均校验，malformed/空事件流不记为有效调用。SWE-bench runner 只接受带 `result_protocol=2` 的完整结果，行为 runner 使用独立的 `behavior_result_protocol=behavior-v1`，两者历史结果仅作事件归因并单独统计历史 resolved。
 - SWE-bench 存储结果必须与真实 `events.jsonl` 的有效事件数、malformed 数和 `turn.completed` 交叉一致；分析器与 SWE-bench runner 同时校验任务、臂、重复目录身份及 F2P/P2P 契约，避免只信任可单独改写的 `result.json`。行为 runner 的结果计数直接取自当次事件解析，恢复语义不按 SWE-bench 结果协议处理。
 - 读取归因覆盖 `time`/`nice` 等包装命令、Python 脚本参数及 `git diff -p`/`--patch-with-stat` 等内容输出；B30 增加 `gold`、`runs/`、`result.json`、`agent.patch`、JUnit/pytest 产物等标记，区分摘要命令与真实内容读取，并记录失败命令中的访问尝试及 `cd`/`pushd`/`popd` 与嵌套 shell 的目录上下文。

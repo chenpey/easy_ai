@@ -82,6 +82,7 @@ def test_allowed_commands_emit_no_decision(cmd: str) -> None:
         "timeout 5 vim x </dev/null",
         "FOO=1 less file.txt </dev/null",
         "top </dev/null",
+        "top -b -n 1 </dev/null",
         "sleep 5 </dev/null",
         "curl https://example.com </dev/null",
         "curl --connect-timeout 5 https://example.com </dev/null",

@@ -84,11 +84,7 @@ export default function (pi: ExtensionAPI) {
       ctx.ui?.notify(message, "warning");
     };
 
-    const appData = process.env.APPDATA;
-    const configPath =
-      process.platform === "win32" && appData
-        ? join(appData, "easydev", "models.json")
-        : join(homedir(), ".config", "easydev", "models.json");
+    const configPath = join(homedir(), ".config", "easydev", "models.json");
 
     let raw: string;
     try {

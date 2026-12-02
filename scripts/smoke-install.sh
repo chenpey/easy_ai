@@ -1,11 +1,19 @@
 #!/usr/bin/env bash
 # 安装契约冒烟测试：按 README 远程安装提示词规范校验运行时文件集落盘契约，
-# 覆盖运行时文件集完整性、维护文件隔离边界、版本一致性、备份隔离、两技能共存与 easypi 整目录软链契约。
+# 覆盖运行时文件集完整性、维护文件隔离边界、版本一致性、备份隔离、专用目录软链与 easypi 整目录软链契约。
 # 用法：bash scripts/smoke-install.sh
 #   SMOKE_TMP=<一次性目录>  指定测试用 HOME；脚本不会删除调用方指定的目录，需自行清理。
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+PYTHON_BIN="python3"
+if [ -x "$ROOT_DIR/.venv/bin/python" ]; then
+  PYTHON_BIN="$ROOT_DIR/.venv/bin/python"
+fi
+if ! "$PYTHON_BIN" -c 'import yaml' </dev/null >/dev/null 2>&1; then
+  echo "Error: 缺少 PyYAML，请先安装：$PYTHON_BIN -m pip install pyyaml" >&2
+  exit 1
+fi
 
 if [ -n "${SMOKE_TMP:-}" ]; then
   TMP_HOME="$SMOKE_TMP"
@@ -70,32 +78,32 @@ install_runtime_fileset() {
   cp -R "$src_dir/agents" "$dest_dir/agents"
 }
 
-echo "=== 场景 1：easythink 运行时文件集安装契约（SKILL.md + references/ + agents/） ==="
-THINK_SRC="$ROOT_DIR/easythink"
-THINK_DEST="$TMP_HOME/.agents/skills/easythink"
-install_runtime_fileset "easythink"
+echo "=== 场景 1：easydev 运行时文件集安装契约（SKILL.md + references/ + agents/） ==="
+DEV_SRC="$ROOT_DIR/easydev"
+DEV_DEST="$TMP_HOME/.agents/skills/easydev"
+install_runtime_fileset "easydev"
 
-[ -f "$THINK_DEST/SKILL.md" ] || fail "easythink 未安装 SKILL.md"
-[ -d "$THINK_DEST/references" ] || fail "easythink 未安装 references/"
-[ -d "$THINK_DEST/agents" ] || fail "easythink 未安装 agents/"
-[ ! -e "$THINK_DEST/tests" ] && [ ! -e "$THINK_DEST/CHANGELOG.md" ] && [ ! -e "$THINK_DEST/README.md" ] || fail "easythink 安装了运行时不需要的维护文件"
+[ -f "$DEV_DEST/SKILL.md" ] || fail "easydev 未安装 SKILL.md"
+[ -d "$DEV_DEST/references" ] || fail "easydev 未安装 references/"
+[ -d "$DEV_DEST/agents" ] || fail "easydev 未安装 agents/"
+[ ! -e "$DEV_DEST/tests" ] && [ ! -e "$DEV_DEST/CHANGELOG.md" ] && [ ! -e "$DEV_DEST/README.md" ] || fail "easydev 安装了运行时不需要的维护文件"
 
-THINK_SRC_REFS=$(ls "$THINK_SRC/references"/*.md | wc -l | tr -d ' ')
-THINK_DEST_REFS=$(ls "$THINK_DEST/references"/*.md | wc -l | tr -d ' ')
-[ "$THINK_SRC_REFS" = "$THINK_DEST_REFS" ] || fail "easythink references 数量不一致：$THINK_DEST_REFS != $THINK_SRC_REFS"
+DEV_SRC_REFS=$(ls "$DEV_SRC/references"/*.md | wc -l | tr -d ' ')
+DEV_DEST_REFS=$(ls "$DEV_DEST/references"/*.md | wc -l | tr -d ' ')
+[ "$DEV_SRC_REFS" = "$DEV_DEST_REFS" ] || fail "easydev references 数量不一致：$DEV_DEST_REFS != $DEV_SRC_REFS"
 
-grep -q '^name: easythink$' "$THINK_DEST/SKILL.md" || fail "easythink SKILL.md 的 frontmatter name 不是 easythink"
-THINK_VERSION="$(python3 "$ROOT_DIR/scripts/skill_version.py" "$THINK_DEST/SKILL.md")" || fail "无法从 easythink SKILL.md 提取 metadata.version"
-grep -q "版本：\`$THINK_VERSION\`" "$THINK_SRC/README.md" || fail "easythink SKILL.md 版本 $THINK_VERSION 与 README 不一致"
+grep -q '^name: easydev$' "$DEV_DEST/SKILL.md" || fail "easydev SKILL.md 的 frontmatter name 不是 easydev"
+DEV_VERSION="$("$PYTHON_BIN" "$ROOT_DIR/scripts/skill_version.py" "$DEV_DEST/SKILL.md")" || fail "无法从 easydev SKILL.md 提取 metadata.version"
+grep -q "当前版本：\`$DEV_VERSION\`" "$DEV_SRC/README.md" || fail "easydev SKILL.md 版本 $DEV_VERSION 与 README 不一致"
 
-assert_perm_755 "$THINK_DEST"
+assert_perm_755 "$DEV_DEST"
 assert_no_stage_residue
-pass "easythink 全新安装契约与隔离边界通过"
+pass "easydev 全新安装契约与隔离边界通过"
 
 echo "=== 场景 2：更新时备份位于 skills 目录之外 ==="
 mkdir -p "$TMP_HOME/.agents/backups"
-BAK_DEST="$TMP_HOME/.agents/backups/easythink.$(date +%s)"
-cp -R "$THINK_DEST" "$BAK_DEST"
+BAK_DEST="$TMP_HOME/.agents/backups/easydev.$(date +%s)"
+cp -R "$DEV_DEST" "$BAK_DEST"
 case "$BAK_DEST" in
   "$TMP_HOME/.agents/skills/"*) fail "备份位于 skills 目录内：$BAK_DEST" ;;
 esac
@@ -105,50 +113,27 @@ pass "备份位于 skills 目录之外：${BAK_DEST#"$TMP_HOME"/}"
 echo "=== 场景 3：专用目录软链接映射与有效性 ==="
 for parent in "$TMP_HOME/.claude/skills" "$TMP_HOME/.gemini/config/skills" "$TMP_HOME/.gemini/antigravity-cli/skills"; do
   mkdir -p "$parent"
-  dest="$parent/easythink"
-  ln -s "$THINK_DEST" "$dest"
+  dest="$parent/easydev"
+  ln -s "$DEV_DEST" "$dest"
   [ -L "$dest" ] || fail "软链接创建失败: $dest"
   [ -f "$dest/SKILL.md" ] || fail "软链接目标无效: $dest/SKILL.md"
   pass "宿主专用目录软链接有效: ${dest#"$TMP_HOME"/}"
 done
 
-echo "=== 场景 4：easydev 运行时文件集安装契约 ==="
-DEV_SRC="$ROOT_DIR/easydev"
-DEV_DEST="$TMP_HOME/.agents/skills/easydev"
-install_runtime_fileset "easydev"
-
-[ -f "$DEV_DEST/SKILL.md" ] || fail "easydev 未安装 SKILL.md"
-[ -d "$DEV_DEST/references" ] || fail "easydev 未安装 references/"
-[ -d "$DEV_DEST/agents" ] || fail "easydev 未安装 agents/"
-[ ! -e "$DEV_DEST/tests" ] && [ ! -e "$DEV_DEST/CHANGELOG.md" ] && [ ! -e "$DEV_DEST/README.md" ] || fail "easydev 安装了运行时不需要的文件"
-
-DEV_SRC_REFS=$(ls "$DEV_SRC/references"/*.md | wc -l | tr -d ' ')
-DEV_DEST_REFS=$(ls "$DEV_DEST/references"/*.md | wc -l | tr -d ' ')
-[ "$DEV_SRC_REFS" = "$DEV_DEST_REFS" ] || fail "easydev references 数量不一致：$DEV_DEST_REFS != $DEV_SRC_REFS"
-
-grep -q '^name: easydev$' "$DEV_DEST/SKILL.md" || fail "easydev SKILL.md 的 frontmatter name 不是 easydev"
-DEV_VERSION="$(python3 "$ROOT_DIR/scripts/skill_version.py" "$DEV_DEST/SKILL.md")" || fail "无法从 easydev SKILL.md 提取 metadata.version"
-grep -q "当前版本：\`$DEV_VERSION\`" "$DEV_SRC/README.md" || fail "easydev SKILL.md 版本 $DEV_VERSION 与 README 不一致"
-
-assert_perm_755 "$DEV_DEST"
-pass "easydev 运行时文件集完整"
-
-echo "=== 场景 5：两技能在 skills 根目录下共存且无多余残留 ==="
+echo "=== 场景 4：skills 根目录无多余残留 ==="
 ENTRIES=$(ls -A "$TMP_HOME/.agents/skills" | sort | tr '\n' ' ')
-[ "$ENTRIES" = "easydev easythink " ] || fail "skills 根目录内容异常：$ENTRIES"
+[ "$ENTRIES" = "easydev " ] || fail "skills 根目录内容异常：$ENTRIES"
 assert_no_stage_residue
-pass "skills 根目录两技能共存且无多余残留"
+pass "skills 根目录无多余残留"
 
-echo "=== 场景 6：README 远程安装提示词完整性检查 ==="
-for skill in easythink easydev; do
-  readme="$ROOT_DIR/$skill/README.md"
-  grep -q "请安装或更新 Easy" "$readme" || fail "$readme 缺少远程安装提示词"
-  grep -q "https://github.com/chenpey/easy_ai/tree/main/$skill" "$readme" || fail "$readme 缺少远程仓库 URL"
-  grep -q "~/.agents/skills/$skill" "$readme" || fail "$readme 缺少标准安装路径"
-  pass "$skill README 远程安装提示词契约完整"
-done
+echo "=== 场景 5：README 远程安装提示词完整性检查 ==="
+readme="$ROOT_DIR/easydev/README.md"
+grep -q "请安装或更新 Easy" "$readme" || fail "$readme 缺少远程安装提示词"
+grep -q "https://github.com/chenpey/easy_ai/tree/main/easydev" "$readme" || fail "$readme 缺少远程仓库 URL"
+grep -q "~/.agents/skills/easydev" "$readme" || fail "$readme 缺少标准安装路径"
+pass "easydev README 远程安装提示词契约完整"
 
-echo "=== 场景 7：easypi 整目录软链安装契约 ==="
+echo "=== 场景 6：easypi 整目录软链安装契约 ==="
 # easypi 依赖仓内 scripts/run_pi.sh 且只在 Antigravity 宿主使用，按 README 用整目录软链安装。
 EASYPI_SRC="$ROOT_DIR/easypi"
 EASYPI_LINK="$TMP_HOME/.gemini/config/skills/easypi"
