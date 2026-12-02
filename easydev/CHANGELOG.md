@@ -2,6 +2,16 @@
 
 版本变更记录。最近一次更新见 [README](README.md)。
 
+## 2.21.0 更新说明（2026-12-02）
+
+本轮不改技能正文（`SKILL.md` + `references/*.md` 仍为 50872 B），只修命令守卫与全局底线：给「把 `</dev/null` 加在管道中段」这类静默空输出的写法加一条低优先级确认，并同步全局规则的授权、探针与证据口径。
+
+- **新增 `stdin.pipe_truncated` 守卫**（`agent-hooks/check_command.py`）：`</dev/null` 落在管道非首段的输入型命令（`grep`/`rg`/`awk`/`sed`/`jq`/`head`/`tail`/`wc`/`sort`/`cut`/`tee`/`xargs` 等，含 `/usr/bin/xargs`、`env LANG=C xargs` 这类带路径与前缀的写法）上时要求确认——命令级重定向覆盖管道连接，命令读到 EOF 并静默产出空结果。该确认排在所有安全/破坏性确认之后（`record()` 的低优先级通道）：命中更高优先级规则时只把写法提示追加到理由末尾，绝不替换 `destructive.rm_rf`/`git.push`/`credential.*`/`infra.destroy` 等确认。
+- **stdin 封闭判定修正**：`stdin.missing` 文案改为「加在管道首段」，不再教用户「加在命令末尾」；管道非首段只认 `</dev/null`（`< file`/`<<<`/`<<EOF`/`<&-` 属有意换输入），`N</dev/null`（如 `10</dev/null`）不算 stdin 封闭；子命令 `$(... </dev/null)` 里的重定向不再被当成外层命令已封闭 stdin（`grep pat $(cat f.txt </dev/null)` 现按未封闭处理）。
+- **全局规则**（`agent-rules/base.md`，同步根 `AGENTS.md`）：① 独立审查、只读调查与分片写入可委派子代理，属预授权（提交/推送/外发/破坏性操作仍须明确授权）；无委派能力或派发受阻须先披露等我决定，未授权不得把独立审查降级为自查；② 「没输出／零匹配／退出码非零」不等于事实不存在，结论依赖空输出时换第二机制复核；③ 报生效模型与推理档位改用逐项 `printenv`（多变量写法缺项会错位）。
+- **测试**：`agent-hooks/test_check_command.py` 补 21 条用例——掩蔽回归（`rm -rf`/`git push`/`terraform destroy`/`~/.ssh`/`.env`/`env` 转储六类确认不被 `stdin.pipe_truncated` 覆盖且仍带写法提示）、正例（`tee`、裸/带路径/`env` 前缀的 `xargs`）、反例（`< file`、`$(cat ... </dev/null)`、`10</dev/null`、`gtimeout 5 ssh ... </dev/null | grep x` 等合法中段重定向）、子命令重定向不算外层封闭。
+- **未验证项**：`stdin.pipe_truncated` 与新 stdin 判定的误伤率无真实会话统计；`2>&1</dev/null` 这类复合写法当前不触发该确认（`N</dev/null` 一律视为非 stdin）；`scripts/install.py --all --apply` 部署需在宿主终端执行，本仓库内只做 `--check` 核验。
+
 ## 2.20.0 更新说明（2026-12-02）
 
 子代理扇出从「仅 `full` 档位的附带能力」改为「全档位开工必答的规模→片数机械决策」，并放行 `quick`/`normal` 多写并发；规则正文总量 50872 字节（`SKILL.md` + `references/*.md`，`MAX_TOTAL` 由 46500 上调至 51000）。

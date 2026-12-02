@@ -2,7 +2,9 @@
 """Pre-execution guardrail shared across AI coding harnesses (Python 3.9+ compatible).
 
 Enforces deterministic rules from AGENTS.md / antigravity.md:
-- Non-interactive stdin closure (`</dev/null`) & blocking interactive command denial
+- Non-interactive stdin closure (`</dev/null`, on the pipeline head only) & blocking interactive
+  command denial; a `</dev/null` on a later pipe stage that reads stdin severs the pipe there
+  (`stdin.pipe_truncated`)
 - High-impact Git / destructive `rm -rf` confirmation (`force_ask`)
 - Secret / credential scanning on writes, commands, `.env` reads and `git commit` staged diffs (`deny` / `force_ask`)
 - Publish / cloud destroy confirmation (`force_ask`)
@@ -194,6 +196,12 @@ FILE_OPERAND_CMDS = {
 ENV_READ_CMDS = FILE_OPERAND_CMDS | {"source", "."}
 # 带模式/脚本参数的工具：跳过首个位置参数后，其余路径参数同样按文件读取对待。
 ENV_SEARCH_CMDS = {"grep", "egrep", "fgrep", "rg", "sed", "awk", "jq"}
+# 以 stdin 为输入的命令：`cmd | grep x </dev/null` 会用 /dev/null 覆盖管道连接、读到 EOF，
+# 静默产出空结果（`env | grep -i '^PI_' </dev/null` 恒为空）。
+STDIN_FILTER_CMDS = FILE_OPERAND_CMDS | ENV_SEARCH_CMDS | {"tr", "tee", "xargs"}
+
+# 只看 `</dev/null`：`< file`/`<<<`/`<<EOF`/`<&-` 是有意换输入；`N</dev/null` 是别的 FD。
+STDIN_DEVNULL_RE = re.compile(r"(?<![<>&0-9])0?<\s*/dev/null\b")
 
 # `rtk` 是原生命令的代理：`rtk git commit` 实际执行 `git commit`，必须解包后按真实命令判定。
 PREFIX_WRAPPERS = {"sudo", "env", "command", "exec", "nohup", "nice", "time", "xargs", "rtk"}
@@ -474,6 +482,35 @@ def _strip_single_quotes(text: str) -> str:
 def _mask_quotes(text: str) -> str:
     """Replace quoted literals with `Q` so redirections inside them are not counted."""
     return QUOTED_STR_RE.sub("Q", text)
+
+
+def _mask_substitutions(text: str) -> str:
+    """Blank unquoted `$(...)` / backtick spans so a nested redirect is not read as ours."""
+    out: List[str] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        if text.startswith("$(", i):
+            depth = 1
+            j = i + 2
+            while j < n and depth:
+                if text[j] == "(":
+                    depth += 1
+                elif text[j] == ")":
+                    depth -= 1
+                j += 1
+            out.append("S")
+            i = j
+            continue
+        if text[i] == "`":
+            j = text.find("`", i + 1)
+            if j != -1:
+                out.append("S")
+                i = j + 1
+                continue
+        out.append(text[i])
+        i += 1
+    return "".join(out)
 
 
 def _iter_substitutions(text: str) -> List[str]:
@@ -1367,10 +1404,16 @@ def evaluate_command(cmd: str, cwd: str, host: str, check_stdin: bool = True) ->
     statements = _split_outside_quotes(body_stripped, ("&&", "||", "&", ";", "\n"))
 
     best: Optional[Decision] = None
+    # `stdin.pipe_truncated` 只解释写法，不能抢在安全/破坏性确认前面。
+    weak: Optional[Decision] = None
 
     def record(decision: Optional[Decision]) -> None:
-        nonlocal best
+        nonlocal best, weak
         if decision is None:
+            return
+        if decision.rule_id == "stdin.pipe_truncated":
+            if weak is None:
+                weak = decision
             return
         if decision.decision == "deny" or best is None:
             best = decision
@@ -1403,6 +1446,29 @@ def evaluate_command(cmd: str, cwd: str, host: str, check_stdin: bool = True) ->
 
         pipe_segments = _split_outside_quotes(stmt, ("|",))
 
+        # `</dev/null` 落在管道非首段的输入型命令上，等于把上一段输出丢掉并读到 EOF。
+        for seg_idx, seg in enumerate(pipe_segments):
+            if seg_idx == 0 or not STDIN_DEVNULL_RE.search(_mask_substitutions(_mask_quotes(seg))):
+                continue
+            tokens = _tokenize(seg)
+            seg_base, _, _, _ = _unwrap_prefixes(tokens)
+            # 按 token 而不是首词找归属：`/usr/bin/xargs`、`env LANG=C xargs` 也算。
+            label = next(
+                (b for b in (os.path.basename(t) for t in tokens) if b in STDIN_FILTER_CMDS),
+                seg_base if seg_base in STDIN_FILTER_CMDS else "",
+            )
+            if label:
+                record(
+                    _ask(
+                        f"`{label}` 在管道非首段带 `</dev/null`：命令级重定向覆盖管道连接，"
+                        "上一段输出被丢弃，命令只会读到空输入（静默空结果）。请把 `</dev/null` 移到首段"
+                        "（`git log </dev/null | grep fix`），或删掉该重定向。",
+                        "stdin.pipe_truncated",
+                        "stdin",
+                    )
+                )
+                break
+
         for seg_idx, seg in enumerate(pipe_segments):
             tokens = _tokenize(seg)
             base, args, has_timeout, env_dump = _unwrap_prefixes(tokens)
@@ -1416,7 +1482,10 @@ def evaluate_command(cmd: str, cwd: str, host: str, check_stdin: bool = True) ->
                 )
             if not base:
                 continue
-            seg_has_stdin = bool(STDIN_REDIRECTION_RE.search(_mask_quotes(seg)))
+            # 子命令里的重定向封的是子命令自己的 stdin，不算本段已封闭。
+            seg_has_stdin = bool(
+                STDIN_REDIRECTION_RE.search(_mask_substitutions(_mask_quotes(seg)))
+            )
 
             # Recursively check `sh -c` / `bash -lc` / `zsh -ec` inner script.
             if base in ("sh", "bash", "zsh"):
@@ -1501,8 +1570,9 @@ def evaluate_command(cmd: str, cwd: str, host: str, check_stdin: bool = True) ->
                     base in FILE_OPERAND_CMDS and _has_path_arg(args, cwd)
                 ):
                     return _deny(
-                        "无前置数据输入的命令必须显式封闭 stdin（例如在命令末尾加 `</dev/null`），"
-                        "严禁悬空 stdin 等待输入。请重写命令后重试。",
+                        "无前置数据输入的命令必须显式封闭 stdin，严禁悬空 stdin 等待输入："
+                        "请在命令首段加 `</dev/null`（管道里加在最左一条，如 `git log </dev/null | grep fix`）；"
+                        "加在 `| grep …` 之后会覆盖管道连接、把上一段输出截成空。请重写命令后重试。",
                         "stdin.missing",
                         "stdin",
                     )
@@ -1535,6 +1605,11 @@ def evaluate_command(cmd: str, cwd: str, host: str, check_stdin: bool = True) ->
             if base == "cd" and args and not args[0].startswith("-"):
                 cwd = os.path.join(cwd, args[0]) if not os.path.isabs(args[0]) else args[0]
 
+    if best is None:
+        return weak
+    if weak is not None and best.decision == "force_ask":
+        # 不抢规则身份，但把写法错误一并提示，避免确认完仍是空结果。
+        return best._replace(reason=f"{best.reason} 另：{weak.reason}")
     return best
 
 

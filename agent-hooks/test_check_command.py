@@ -892,6 +892,99 @@ def test_rule_ids_are_emitted_for_existing_rules() -> None:
 @pytest.mark.parametrize(
     "cmd",
     [
+        "printf x | head -n 5 </dev/null",
+        "ls | grep x </dev/null",
+        "echo hi | tee out.log </dev/null",
+        "find . | xargs echo </dev/null",
+        "find . | /usr/bin/xargs echo </dev/null",
+        "find . | env LANG=C xargs echo </dev/null",
+    ],
+)
+def test_pipe_stage_stdin_redirect_requires_confirmation(cmd: str) -> None:
+    data = json.loads(
+        run_hook({"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}}).stdout
+    )
+    assert data["decision"] == "force_ask", cmd
+    assert data["rule_id"] == "stdin.pipe_truncated"
+    assert "首段" in data["reason"]
+
+
+@pytest.mark.parametrize(
+    "cmd,rule_id",
+    [
+        ("rm -rf ./src </dev/null | head -n 5 </dev/null", "destructive.rm_rf"),
+        ("git push origin main </dev/null | head -n 5 </dev/null", "git.push"),
+        ("terraform destroy </dev/null | head -n 5 </dev/null", "infra.destroy"),
+        ("cat ~/.ssh/id_rsa </dev/null | head -n 5 </dev/null", "credential.dir"),
+        ("env | grep -i '^PI_' </dev/null", "credential.env_dump"),
+    ],
+)
+def test_pipe_truncated_does_not_mask_security_confirmations(cmd: str, rule_id: str) -> None:
+    data = json.loads(
+        run_hook({"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}}).stdout
+    )
+    assert data["rule_id"] == rule_id, cmd
+    # 被更高优先规则接管时，仍要带上写法提示。
+    assert "首段" in data["reason"], cmd
+
+
+def test_pipe_truncated_does_not_mask_env_file_read(tmp_path: Path) -> None:
+    (tmp_path / ".env").write_text("KEY=demo\n", encoding="utf-8")
+    data = json.loads(
+        run_hook(
+            {
+                "cwd": str(tmp_path),
+                "toolCall": {
+                    "name": "run_command",
+                    "args": {"CommandLine": "cat .env </dev/null | grep KEY </dev/null"},
+                },
+            }
+        ).stdout
+    )
+    assert data["rule_id"] == "credential.env_file"
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "printenv PI_MODEL </dev/null | grep -q .",
+        "gtimeout 5 ssh user@host 'ls' </dev/null | grep x",
+        "cat /dev/null | head -n 5",
+        "npm test </dev/null | tee out.log",
+        "echo hi | grep x < in.txt",
+        "echo hi | grep $(cat pat </dev/null)",
+        "echo hi | head -n 5 10</dev/null",
+    ],
+)
+def test_pipe_stdin_redirect_placement_negatives(cmd: str) -> None:
+    proc = run_hook({"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}})
+    assert proc.stdout.strip() == "", cmd
+
+
+def test_subcommand_stdin_redirect_does_not_close_outer_stdin() -> None:
+    # 子命令的 `</dev/null` 只管子命令；外层 `grep` 仍继承终端 stdin。
+    data = json.loads(
+        run_hook(
+            {
+                "toolCall": {
+                    "name": "run_command",
+                    "args": {"CommandLine": "grep pat $(cat f.txt </dev/null)"},
+                }
+            }
+        ).stdout
+    )
+    assert data["rule_id"] == "stdin.missing"
+
+    # 真重定向仍应放过，并沿用「外层已封闭 → 内层不再要求封闭」。
+    proc = run_hook(
+        {"toolCall": {"name": "run_command", "args": {"CommandLine": "bash -c 'npm test' </dev/null"}}}
+    )
+    assert proc.stdout.strip() == ""
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
         "npm publish --dry-run </dev/null",
         "cargo publish --dry-run </dev/null",
         "twine upload --dry-run dist/app.whl </dev/null",
