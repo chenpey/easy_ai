@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.0 更新说明（2026-12-02）
+
+跟随 `easydev` 2.17.0 移除 `models.json` 的 `windows` 时段覆盖：`run_pi.sh` 未传 `--model` 时不再按时段解析，直接注入用户级配置的 `developer` 模型与深度；`SKILL.md`、`references/full.md` 与 `README.md` 的时段表述同步删除，注入路径、`--thinking` 映射与 `exit 2` fail-closed 契约不变。独立运行 `pi` 的扩展改名为 `agent-hooks/pi/apply-model.ts`，同步后旧文件需手动删除。
+
 ## 0.9.1 更新说明（2026-12-01）
 
 跟随 `easydev` 2.16.0 精简调整外链格式：移除 `references/full.md` 与 `references/gate.md` 中指向 `../../easydev/references/*.md` 的 `#L<start>-L<end>` 行号区间后缀，统一改用 Markdown 标题锚点定向查阅；编排流程、`run_pi.sh` 行为与三方隔离契约不变。

@@ -12,9 +12,9 @@
 
 ## 2. 模型组配置与不可用兜底
 
-**CLI 适配覆写**：本节以 `inherit` 不静默回退、须暂停交用户指定，覆写 [workflow.md#full-编排](../../easydev/references/workflow.md#full-编排) 中“`developer` 模型与深度均为 `inherit` 时由主代理写入”的默认约定（`run_pi.sh` 未传 `--model` 时按用户级 `models.json` 的 `windows` 兜底注入，本分支仍须显式传核实值）。
+**CLI 适配覆写**：本节以 `inherit` 不静默回退、须暂停交用户指定，覆写 [workflow.md#full-编排](../../easydev/references/workflow.md#full-编排) 中“`developer` 模型与深度均为 `inherit` 时由主代理写入”的默认约定（`run_pi.sh` 未传 `--model` 时按用户级 `models.json` 兜底注入，本分支仍须显式传核实值）。
 
-分派前 `agy` 按 [environment.md#模型配置](../../easydev/references/environment.md#模型配置) 解析 `developer`、`reviewer` 的 `model`/`reasoning_effort`（含项目级 `.easydev/models.json` 外发安全门槛；开局或从 `gate` 升级未锁定时解析并锁定北京时间 `windows`，无命中记 `default`，已锁定则沿用），映射到 [run_pi.sh](../scripts/run_pi.sh) 的 `--model` 与 `--thinking`（`off`–`max` 传 `--thinking <effort>`，`inherit` 省略，禁传 `--thinking inherit`）。
+分派前 `agy` 按 [environment.md#模型配置](../../easydev/references/environment.md#模型配置) 解析 `developer`、`reviewer` 的 `model`/`reasoning_effort`（含项目级 `.easydev/models.json` 外发安全门槛；开局或从 `gate` 升级时解析一次并锁定，任务内不切换，已锁定则沿用），映射到 [run_pi.sh](../scripts/run_pi.sh) 的 `--model` 与 `--thinking`（`off`–`max` 传 `--thinking <effort>`，`inherit` 省略，禁传 `--thinking inherit`）。
 
 - **写入者与 `designer` 核实**：进入 `full` 协同即授权 `Pi` 会话 A 任唯一写入者（报告披露写入者覆盖）。同步解析 `designer`：模型与深度均为 `inherit` 由 `agy` 设计，任一非 `inherit` 不得静默顶替——暂停请用户确认覆盖（报告披露）或派独立只读 `Pi` 按该配置设计。
 - **不可用与 `inherit` 暂停**：选中配置无效/不可读、`developer`/`reviewer`（或独立 `Pi` `designer`）解析为 `inherit`，或调 `run_pi.sh` 时目标模型不可用（非瞬时抖动）：**严禁静默回退、改用 `pi` 默认或由 `agy`/会话 A 自审替代**。立即暂停报受阻角色、原模型与原因，交用户指定 `<provider/id>`（及可选 `--thinking`），或明确选择改用 `pi` 默认 / 切回 AGY 原生 `full`。

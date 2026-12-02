@@ -2,6 +2,15 @@
 
 版本变更记录。最近一次更新见 [README](README.md)。
 
+## 2.17.0 更新说明（2026-12-02）
+
+移除 `models.json` 的 `windows` 时段覆盖，并补上按任务选推理深度与大产物分节落盘两条规则；规则正文总量 44975 字节（`SKILL.md` + `references/*.md` 合计不得超过 45000 字节，`MAX_TOTAL` 不变）。
+
+- **移除 `windows` 时段配置**：`scripts/models.py` 删除 `windows` schema、`validate_windows`/`_window_minutes`/`_apply_window`、`Selection.window` 与 `resolve` 的 `--now`/`--locked`；`windows` 现按未知顶层键拒绝。`agent-hooks/pi/apply-model-windows.ts` 改名为 `apply-model.ts` 并只保留 `developer` 模型与深度注入（`scripts/sync-agent-rules.sh` 两处安装路径同步；同步后旧安装文件需手动删除）。
+- **按任务选推理深度**（`references/environment.md` 新增「推理深度」）：只在未显式配置深度（`inherit`）或用户要求动态选档时生效，已锁定的非 `inherit` 深度不得改动；设计与评审默认 `medium`，升档须授权并按宿主支持档位就近映射，主代理自选深度即非 `inherit`。
+- **长产物分节落盘**（`references/environment.md`、`design.md`、`review.md`）：每完成一节即追加写入，禁攒完整篇再写；中断从末节续写，未写完不填冻结时间且不得送审；`findings.md` 写明写入主体与并行分片归口，避免只读审查子代理与分片并发争用同一文件。
+- **测试**：`models-config` 用例改为断言 `windows` 按未知键拒绝、`resolve` 只校验来源与配置；`scripts/check.sh` 的 README 示例断言与 `run_pi.sh` 注入用例改按无时段配置断言。
+
 ## 2.16.0 更新说明（2026-12-01）
 
 在保持 L0 → L1 → L2 三级渐进式披露与全部核心路径（`quick`/`normal`/`full`/`gate`）不变的前提下，大幅精简运行时规则正文与维护测试层；同步下线 `easythink` 技能并移除 Windows / PowerShell 及非必要 Linux 兼容代码。规则正文总量降至 44352 字节（`SKILL.md` + `references/*.md` 合计不得超过 45000 字节，较 2.15.0 的 65404 字节上限净减 20404 字节）。

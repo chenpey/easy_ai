@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1440" height="1180" viewBox="0 0 1440 1180" role="img" aria-labelledby="title desc">
-  <title id="title">EasyDev 2.16.0 编码编排与上下文交接全景</title>
+  <title id="title">EasyDev 2.17.0 编码编排与上下文交接全景</title>
   <desc id="desc">EasyDev 架构全景：渐进式披露（L0-L2 按需加载）、主代理单控与三硬顶预算（3次修复、d/3、r/5）、六大运作支点及子代理无损上下文交接机制。</desc>
   <style>
     text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; }
@@ -23,7 +23,7 @@
   <rect width="1440" height="1180" rx="24" fill="#f8fafc"/>
 
   <!-- Top Header -->
-  <text x="48" y="42" class="eyebrow">EASYDEV 2.16.0 · 架构与上下文交接全景</text>
+  <text x="48" y="42" class="eyebrow">EASYDEV 2.17.0 · 架构与上下文交接全景</text>
   <text x="48" y="80" class="heading">按风险组织编码 · 按职责渐进加载 · 跨代理无损交接</text>
   <text x="48" y="112" class="subtitle">三级渐进式披露 · 四档风险分流 · 独立设计与审查闭环 · 结构化摘要与落盘产物交接</text>
 
@@ -117,7 +117,7 @@
     <text x="1034" y="443" class="card-title">角色隔离与模型配置</text>
     <text x="988" y="478" class="card-desc">designer / developer / reviewer 三角色，审查者绝不兼任设计或实现</text>
     <text x="988" y="502" class="card-desc">developer=inherit 时主代理可单写，否则委派独立开发者</text>
-    <text x="988" y="526" class="card-desc">支持 windows 按北京时间时段切换，任务结束前不中途切换</text>
+    <text x="988" y="526" class="card-desc">按角色配置模型与推理深度，未显式指定时按任务选档</text>
   </g>
 
   <!-- 06 并行分片与工作树隔离 -->
@@ -169,7 +169,7 @@
     <text x="988" y="842" class="perspective-body" fill="#581c87">• 设计 → 开发：冻结 design.md + 写入集边界，不把未审草案当契约</text>
     <text x="988" y="870" class="perspective-body" fill="#581c87">• 开发 → 初审：完整任务 diff + 直接调用方 + 验证命令与红绿输出</text>
     <text x="988" y="898" class="perspective-body" fill="#581c87">• 修复 → 终审两阶段：首轮盲审最终 diff，二阶段补发清单逐条核销</text>
-    <text x="988" y="926" class="perspective-body" fill="#581c87">• 时段锁定：开工解析一次 windows，任务结束前不中途切换</text>
+    <text x="988" y="926" class="perspective-body" fill="#581c87">• 深度锁定：已显式配置的 reasoning_effort 任务内不切换，按任务选档只用于 inherit</text>
     <text x="988" y="954" class="perspective-body" fill="#581c87">• 争议复核：作者异议须附代码路径或可复现检查，交独立审查者裁决</text>
     <text x="988" y="980" class="perspective-body" fill="#7e22ce">→ 消除多轮修补与跨模型接力中的信息衰减与上下文串味</text>
   </g>

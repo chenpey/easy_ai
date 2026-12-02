@@ -11,7 +11,10 @@
 
 ### 字段规范
 - `developer` / `reviewer`（必需）、`designer`（可选，缺省 `inherit`）：各含 `model`（`inherit` 或宿主完整 ID）与 `reasoning_effort`（`inherit` 或 `off/minimal/low/medium/high/xhigh/max`）。
-- `windows`（可选）：键为北京时间 `UTC+8` `"HH:MM-HH:MM"`（左闭右开、支持跨午夜、按序命中首项），值为角色局部覆盖。开工或新对话解析一次并锁定（无命中记 `default`），任务内不切换；写入账本与交接，恢复沿用，锁定窗口失效暂停分派。
+
+### 推理深度
+
+仅未显式配置深度（`inherit`）或用户要求动态选档时按任务定档，已锁定的非 `inherit` 深度不得改动：机械实现 `low`/`off`；常规实现、设计权衡与定向审查 `medium`；跨边界契约、并发与失败顺序、高风险审查、难回滚迁移 `high` 起。设计与评审默认 `medium`；升档须授权并按宿主支持档位就近映射。主代理自选深度即非 `inherit`，写入者判定见 [角色与写入者](workflow.md#full-编排)。
 
 ### 分派与生效核对
 实际模型与深度以工具返回或运行记录为准，不可得标未知，不以请求值代实际值；交付报告列各角色生效模型。
@@ -35,6 +38,7 @@
 
 - 非敏感记录优先宿主 scratch/产物目录，否则系统临时目录 `easydev/<repo-id>/<task-id>/`（Antigravity 禁写 `/tmp`）。
 - 产物：`ledger.md`、`plan.md`、`baseline/`、`design.md`/`design.vN.md`、`findings.md`、`review_pack.md`（均非 throwaway，未归档前保留）；`demo/` 标 `throwaway`。
+- **分节落盘**：长产物每完成一节即追加写入，禁攒完整篇再写；中断或超时凭已落盘内容续写，已完成节不重写，未写完不得送审。
 - 恢复须凭账本与 `findings.md` 路径；临时目录缺失或无法核基线/预算时暂停报受阻，不默认新任务。
 
 ## 工作区隔离与分支收尾

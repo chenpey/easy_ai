@@ -5,4 +5,4 @@
 | 用例 | 验证目标 | 执行入口 |
 | --- | --- | --- |
 | `version-gate` | `scripts/skill_version.py` 版本提取合法性与非法格式防御（PyYAML） | `bash easydev/tests/cases/version-gate/run.sh` |
-| `models-config` | `scripts/models.py` schema 校验、来源优先级（项目 > 用户 > 默认）、`windows` 时段覆盖与 `locked_window` 锁定 | `bash easydev/tests/cases/models-config/run.sh` |
+| `models-config` | `scripts/models.py` schema 校验、来源优先级（项目 > 用户 > 默认）、已移除的 `windows` 键按未知键拒绝 | `bash easydev/tests/cases/models-config/run.sh` |

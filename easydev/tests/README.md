@@ -10,7 +10,7 @@
 # 版本提取门禁（PyYAML）
 bash easydev/tests/cases/version-gate/run.sh
 
-# 模型配置 schema、来源优先级与 windows 时段锁定
+# 模型配置 schema、来源优先级与 windows 键拒绝
 bash easydev/tests/cases/models-config/run.sh
 ```
 

@@ -302,7 +302,7 @@ print("OK: 所有 README bash 代码块语法均合法")
 
 echo "=== 6. 模型配置内联示例校验（共享 validator） ==="
 # schema 与 scripts/models.py 共用同一 validator：这里只负责从 README 提取示例，
-# 再断言示例同时演示跨供应商角色配置与 windows 时段切换；不复制字段规则。
+# 再断言示例演示跨供应商角色配置；不复制字段规则。
 python3 - <<'PY'
 import json, re, sys
 
@@ -334,8 +334,8 @@ try:
 except models.ConfigError as exc:
     fail(f"easydev/README.md 内联示例不符合共享模型 schema: {exc}")
 
-# README 是唯一示例事实源：示例必须演示它自己声明的形状——跨供应商角色配置
-# 与 windows 时段切换，且不得再出现已移除的 upgrades 键。
+# README 是唯一示例事实源：示例必须演示它自己声明的形状——跨供应商角色配置，
+# 且不得再出现已移除的 upgrades 与 windows 键。
 if "upgrades" in block:
     fail("内联示例不应再包含已移除的 upgrades 键")
 developer_provider = provider_of(block["developer"]["model"])
@@ -344,9 +344,9 @@ if developer_provider is None or reviewer_provider is None:
     fail("内联示例的开发与审查角色应为具体供应商，不能用 inherit 演示跨供应商")
 if developer_provider == reviewer_provider:
     fail("内联示例的开发与审查角色应分属不同供应商")
-if not block.get("windows"):
-    fail("内联示例应演示 windows 时段切换（键为北京时间时段 HH:MM-HH:MM）")
-print("OK: easydev/README.md 内联示例符合共享模型 schema、跨供应商角色与 windows 时段示例")
+if "windows" in block:
+    fail("内联示例不应包含已移除的 windows 键")
+print("OK: easydev/README.md 内联示例符合共享模型 schema 与跨供应商角色")
 PY
 
 echo "=== 6b. Python 脚本静态检查 ==="
@@ -632,19 +632,13 @@ for blank_args in "--model" "--thinking"; do
     runpi_ok=0
   fi
 done
-# 自动解析 windows：用户配置写在隔离 HOME 下，窗口按当前北京时间动态构造（now±60 分钟，
-# 天然覆盖跨午夜），避免整点边界抖动；developer 基座 + 时段局部覆盖由 models.py 合并。
+# 自动解析：用户配置写在隔离 HOME 下，未传 --model 时注入 developer 的模型与深度。
 python3 - "$RUNPI_TMP/home-models/.config/easydev/models.json" <<'RUNPI_CFG'
 import json, sys
-from datetime import datetime, timedelta, timezone
 
-now = datetime.now(timezone(timedelta(hours=8)))
-start = (now - timedelta(minutes=60)).strftime("%H:%M")
-end = (now + timedelta(minutes=60)).strftime("%H:%M")
 config = {
     "developer": {"model": "openai/base-model", "reasoning_effort": "high"},
     "reviewer": {"model": "anthropic/review-model", "reasoning_effort": "medium"},
-    "windows": {f"{start}-{end}": {"developer": {"model": "google/window-model", "reasoning_effort": "low"}}},
 }
 with open(sys.argv[1], "w", encoding="utf-8") as handle:
     json.dump(config, handle)
@@ -654,7 +648,7 @@ printf '{"developer": ' > "$RUNPI_TMP/bad-models/.config/easydev/models.json"
 # 软链安装布局（easypi 整目录软链）与缺 models.py 布局（只软链 run_pi.sh 单文件）。
 ln -s "$ROOT_DIR/easypi" "$RUNPI_TMP/link/easypi"
 ln -s "$ROOT_DIR/easypi/scripts/run_pi.sh" "$RUNPI_TMP/no-models/easypi/scripts/run_pi.sh"
-# 未传 --model：按 windows 命中注入 --model 与 --thinking。
+# 未传 --model：按 models.json 的 developer 注入 --model 与 --thinking。
 runpi_auto_code=0
 STUB_MODE=exit STUB_PID_FILE="$RUNPI_TMP/inject-pid" STUB_ARGV_FILE="$RUNPI_TMP/inject-argv" \
   HOME="$RUNPI_TMP/home-models" PATH="$RUNPI_TMP/bin:$PATH" EASYPI_TIMEOUT=60 \
@@ -668,16 +662,16 @@ runpi_assert_argv "$RUNPI_TMP/inject-argv" "-p
 --session-id
 stub-session
 --model
-google/window-model
+openai/base-model
 --thinking
-low
+high
 --
-prompt" "未传 --model 时未按 windows 精确注入一次 --model/--thinking（重复或漏注入均算失败）"
+prompt" "未传 --model 时未按 models.json 精确注入一次 --model/--thinking（重复或漏注入均算失败）"
 if [ -f "$RUNPI_TMP/inject.log" ] && grep -q 'Error:' "$RUNPI_TMP/inject.log"; then
   echo "Error: 注入路径输出了错误: $(cat "$RUNPI_TMP/inject.log")" >&2
   runpi_ok=0
 fi
-# 已传 --model/--thinking：按原样透传，不被 windows 覆盖。
+# 已传 --model/--thinking：按原样透传，不被配置覆盖。
 runpi_keep_code=0
 STUB_MODE=exit STUB_PID_FILE="$RUNPI_TMP/keep-pid" STUB_ARGV_FILE="$RUNPI_TMP/keep-argv" \
   HOME="$RUNPI_TMP/home-models" PATH="$RUNPI_TMP/bin:$PATH" EASYPI_TIMEOUT=60 \
@@ -695,7 +689,7 @@ provider/id
 --thinking
 high
 --
-prompt" "显式 --model/--thinking 未原样精确透传（被 windows 覆盖或重复注入）"
+prompt" "显式 --model/--thinking 未原样精确透传（被配置覆盖或重复注入）"
 # 软链安装布局：物理路径解析必须仍能找到仓库 scripts/models.py 并注入。
 runpi_link_code=0
 STUB_MODE=exit STUB_PID_FILE="$RUNPI_TMP/link-pid" STUB_ARGV_FILE="$RUNPI_TMP/link-argv" \
@@ -707,9 +701,9 @@ if [ -f "$RUNPI_TMP/link-argv" ]; then
   runpi_link_argv="$(tr '\n' ' ' < "$RUNPI_TMP/link-argv")"
 fi
 case " $runpi_link_argv " in
-  *" --model google/window-model "*) [ "$runpi_link_code" -eq 0 ] || runpi_ok=0 ;;
+  *" --model openai/base-model "*) [ "$runpi_link_code" -eq 0 ] || runpi_ok=0 ;;
   *)
-    echo "Error: 软链安装布局下未按 windows 注入模型（exit=${runpi_link_code}，argv=${runpi_link_argv:-（桩未记录参数）}）" >&2
+    echo "Error: 软链安装布局下未按 models.json 注入模型（exit=${runpi_link_code}，argv=${runpi_link_argv:-（桩未记录参数）}）" >&2
     runpi_ok=0
     ;;
 esac
@@ -789,11 +783,11 @@ for runpi_badval in dash space ctrl; do
     runpi_ok=0
   fi
 done
-# 7c. sync-agent-rules.sh --apply 软链守卫：非 index 1 目标（含新增 index 4 `models.py`、
-# index 5 `apply-model-windows.ts`）为软链时 exit 1 且保留原软链；全程只写隔离 HOME。
+# 7c. sync-agent-rules.sh --apply 软链守卫：非 index 1 目标（含 index 4 `models.py`、
+# index 5 `apply-model.ts`）为软链时 exit 1 且保留原软链；全程只写隔离 HOME。
 SYNC_TMP="$RUNPI_TMP/sync"
 mkdir -p "$SYNC_TMP/home4/.config/agent-hooks" "$SYNC_TMP/home5/.pi/agent/extensions"
-sync_targets=("$SYNC_TMP/home4/.config/agent-hooks/models.py" "$SYNC_TMP/home5/.pi/agent/extensions/apply-model-windows.ts")
+sync_targets=("$SYNC_TMP/home4/.config/agent-hooks/models.py" "$SYNC_TMP/home5/.pi/agent/extensions/apply-model.ts")
 sync_homes=("$SYNC_TMP/home4" "$SYNC_TMP/home5")
 for sync_i in 0 1; do
   ln -s "$SYNC_TMP/elsewhere-$sync_i" "${sync_targets[$sync_i]}"
@@ -809,7 +803,7 @@ runpi_cleanup
 if [ "$runpi_ok" -ne 1 ]; then
   exit 1
 fi
-echo "OK: run_pi.sh 硬超时 124、响应 SIGTERM 的桩 3s 内 124、外部 SIGTERM 143、正常退出清子进程、参数守卫均返回 2、允许清单参数按序透传；按 windows 注入（含软链安装布局）、显式 --model 不被覆盖、无配置透传、非法配置与缺失 models.py fail-closed 均符合契约；非法注入值拦截、sync-agent-rules.sh --apply 软链拒绝均返回 2/1"
+echo "OK: run_pi.sh 硬超时 124、响应 SIGTERM 的桩 3s 内 124、外部 SIGTERM 143、正常退出清子进程、参数守卫均返回 2、允许清单参数按序透传；按 models.json 注入（含软链安装布局）、显式 --model 不被覆盖、无配置透传、非法配置与缺失 models.py fail-closed 均符合契约；非法注入值拦截、sync-agent-rules.sh --apply 软链拒绝均返回 2/1"
 
 
 echo "=== 8. 宿主规则文件 frontmatter 校验 ==="

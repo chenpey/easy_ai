@@ -96,7 +96,7 @@ if [ -n "$previous" ]; then
   exit 2
 fi
 
-# 未传 --model 时按用户级 models.json（含北京时间 windows）兜底注入；显式指定则不覆盖。
+# 未传 --model 时按用户级 models.json 的 developer 角色兜底注入；显式指定则不覆盖。
 # 物理路径解析：easypi 常以整目录软链安装，按软链路径的 ../../scripts 找不到仓库实现。
 # 只读用户级配置（--untrusted）：项目根 .easydev/models.json 须由 agy 过外发门槛后显式传 --model。
 if [ "$model_given" -eq 0 ]; then
