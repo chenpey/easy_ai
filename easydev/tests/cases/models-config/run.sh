@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # 模型配置用例：scripts/models.py 是 check.sh 与 environment.md 共用的唯一 schema/
 # validator 与来源选择实现。正例必须通过；重复键、非法 JSON、未知键、缺角色、
-# 非法 model/effort、未知键（含已移除的 upgrades）、无效文件静默回退、空覆盖、非法时段键
-# 都必须被拒绝。来源优先级固定为「对话指定文件 > 项目 > 用户 > 内置默认」，文件之间
-# 不合并；windows 键已移除，出现即按未知键拒绝。
+# 非法 model/effort、未知键（含已移除的 upgrades）、无效文件静默回退、空覆盖
+# 都必须被拒绝。来源优先级固定为「对话指定文件 > 用户配置 > 内置默认」，文件之间
+# 不合并；工作目录下的 .easydev/models.json 任何情况下都不被读取（仓库无配置入口）。
+# windows 键与 --project-root/--untrusted 参数已移除，出现即被拒绝。
 set -euo pipefail
 export PYTHONDONTWRITEBYTECODE=1
 
@@ -29,15 +30,12 @@ spec.loader.exec_module(models)
 WORK = Path(os.environ["WORK"])
 HOME = Path(os.environ["HOME"])
 USER_CONFIG = HOME / ".config" / "easydev" / "models.json"
-PROJECT = WORK / "project"
-PROJECT_CONFIG = PROJECT / ".easydev" / "models.json"
-PROJECT.mkdir()
 
 BASE = {
     "developer": {"model": "openai/gpt-6", "reasoning_effort": "high"},
     "reviewer": {"model": "anthropic/claude-5", "reasoning_effort": "medium"},
 }
-# 用户配置刻意带一个项目配置没有的可选角色：若实现做了跨文件合并（补齐缺失键或
+# 用户配置刻意带一个对话指定文件没有的可选角色：若实现做了跨文件合并（补齐缺失键或
 # 低优先级覆盖），designer 会出现在结果里，下面的「文件不合并」断言才抓得住。
 OTHER = {
     "developer": {"model": "google/gemini-4", "reasoning_effort": "low"},
@@ -137,73 +135,65 @@ check("role_overrides 空对象被拒绝", lambda: reject_overrides({}, "覆盖�
 check("role_overrides 非对象被拒绝", lambda: reject_overrides(None, "必须是对象"))
 
 print("=== 来源选择 ===")
-write(PROJECT_CONFIG, BASE)
+check("无配置文件时用内置默认",
+      lambda: expect_selection("内置默认", models.builtin_config()))
 write(USER_CONFIG, OTHER)
-check("项目配置优先于用户配置，且两个文件不合并",
-      lambda: expect_selection("项目配置", BASE, project_root=str(PROJECT)))
-PROJECT_CONFIG.unlink()
-check("无项目配置时取用户配置",
-      lambda: expect_selection("用户配置", OTHER, project_root=str(PROJECT)))
-USER_CONFIG.unlink()
-check("两级都没有时用内置默认",
-      lambda: expect_selection("内置默认", models.builtin_config(), project_root=str(PROJECT)))
+check("有用户配置时取用户配置",
+      lambda: expect_selection("用户配置", OTHER))
 
-invalid_project = WORK / "invalid-project"
-(invalid_project / ".easydev").mkdir(parents=True)
-(invalid_project / ".easydev" / "models.json").write_text('{"developer": }', encoding="utf-8")
-write(USER_CONFIG, OTHER)
-check("项目配置无效时暂停分派而不是回退用户配置",
-      lambda: expect_error("项目配置", project_root=str(invalid_project)))
-USER_CONFIG.unlink()
-
+# 对话指定文件（BASE，不含 designer）与用户配置（OTHER，含 designer）内容不同：
+# 若实现做了跨文件合并，结果里会多出 designer。
+write(WORK / "explicit.json", BASE)
+check("对话指定文件优先于用户配置，且两个文件不合并",
+      lambda: expect_selection("对话指定文件", BASE,
+                               context={"models_file": str(WORK / "explicit.json")}))
+check("对话指定相对路径按 repo_root 解析",
+      lambda: expect_selection("对话指定文件", BASE,
+                               context={"models_file": "explicit.json", "repo_root": str(WORK)}))
+# 只给 repo_root、不给 models_file：仓库根下的 .easydev/models.json 不得被隐式读取。
+write(WORK / ".easydev" / "models.json", BASE)
+check("只传 repo_root 时仍取用户配置，不读仓库目录下的 .easydev/models.json",
+      lambda: expect_selection("用户配置", OTHER, context={"repo_root": str(WORK)}))
 check("对话指定文件不存在时不回退",
       lambda: expect_error("不存在", context={"models_file": str(WORK / "missing.json")}))
-# 恢复一份内容不同的项目配置：否则这条只验证了相对路径解析，没验证与项目配置的优先级。
-write(PROJECT_CONFIG, BASE)
-write(WORK / "explicit.json", OTHER)
-check("对话指定相对路径按 repo_root 解析并优先于项目配置",
-      lambda: expect_selection("对话指定文件", OTHER,
-                               context={"models_file": "explicit.json", "repo_root": str(WORK)},
-                               project_root=str(PROJECT)))
-PROJECT_CONFIG.unlink()
+
+write(USER_CONFIG, '{"developer": }')
+check("用户配置无效时暂停分派而不是回退内置默认",
+      lambda: expect_error("用户配置"))
+USER_CONFIG.unlink()
+check("只传 repo_root 且无用户配置时取内置默认",
+      lambda: expect_selection("内置默认", models.builtin_config(), context={"repo_root": str(WORK)}))
 
 overridden = json.loads(json.dumps(models.builtin_config()))
 overridden["reviewer"]["model"] = "openai/gpt-6"
 check("role_overrides 只覆盖给定字段",
       lambda: expect_selection("内置默认", overridden,
-                               context={"role_overrides": {"reviewer": {"model": "openai/gpt-6"}}},
-                               project_root=str(PROJECT)))
+                               context={"role_overrides": {"reviewer": {"model": "openai/gpt-6"}}}))
 check("role_overrides 为空对象时暂停分派",
-      lambda: expect_error("空对象", context={"role_overrides": {}}, project_root=str(PROJECT)))
+      lambda: expect_error("空对象", context={"role_overrides": {}}))
 
-print("=== 不可信仓库隔离 ===")
-write(PROJECT_CONFIG, BASE)
-write(USER_CONFIG, OTHER)
-check("trust_project=False 跳过项目配置并回退用户配置",
-      lambda: expect_selection("用户配置", OTHER, project_root=str(PROJECT), trust_project=False))
-PROJECT_CONFIG.write_text('{"developer": }', encoding="utf-8")
-check("trust_project=False 时非法项目配置不阻断",
-      lambda: expect_selection("用户配置", OTHER, project_root=str(PROJECT), trust_project=False))
-PROJECT_CONFIG.unlink()
-USER_CONFIG.unlink()
-
+print("=== 软链拒绝 ===")
 write(WORK / "real-user.json", OTHER)
 USER_CONFIG.symlink_to(WORK / "real-user.json")
 check("用户配置是软链时拒绝当作配置文件",
       lambda: expect_error("不能确认配置来源"))
 USER_CONFIG.unlink()
+# 对话指定文件是软链：同样拒绝，不静默落到作为目标的合法配置。
+LINK = WORK / "explicit-link.json"
+LINK.symlink_to(WORK / "real-user.json")
+check("对话指定文件是软链时拒绝且不回退到目标文件",
+      lambda: expect_error("不能确认配置来源", context={"models_file": str(LINK)}))
+LINK.unlink()
 
 print("=== 读取契约边界（审计确认缺陷的回归） ===")
 ALT_HOME = WORK / "alt-home"
 write(ALT_HOME / ".config" / "easydev" / "models.json", OTHER)
 check("注入 env 的 HOME 决定用户配置来源，不读宿主家目录",
-      lambda: expect_selection("用户配置", OTHER, project_root=str(PROJECT),
-                               env={"HOME": str(ALT_HOME)}))
+      lambda: expect_selection("用户配置", OTHER, env={"HOME": str(ALT_HOME)}))
 # 宿主家目录里放一份配置：隔离 env 缺 HOME 时必须走内置默认，不能回退去读它。
 write(USER_CONFIG, OTHER)
 check("注入不含 HOME 的隔离 env 时回退内置默认，不读宿主用户配置",
-      lambda: expect_selection("内置默认", models.builtin_config(),
-                               project_root=str(PROJECT), env={}))
+      lambda: expect_selection("内置默认", models.builtin_config(), env={}))
 USER_CONFIG.unlink()
 
 LARGE = WORK / "large.json"
@@ -236,39 +226,49 @@ OVER.write_text(BASE_TEXT + " " * (PAD + 1), encoding="utf-8")
 check("超过 512 KiB 一个字节即拒绝",
       lambda: expect_error("超过大小上限", context={"models_file": str(OVER)}))
 
-# 项目配置是软链：拒绝且不静默回退到内容不同的用户配置。
-# 用户配置写成合法真文件：若项目软链被当成「不存在」，选择会成功落到用户配置，这条就不成立。
-write(USER_CONFIG, OTHER)
-PROJECT_CONFIG.symlink_to(WORK / "real-user.json")
-check("项目配置是软链时拒绝且不回退用户配置",
-      lambda: expect_error("不能确认配置来源", project_root=str(PROJECT)))
-PROJECT_CONFIG.unlink()
-USER_CONFIG.unlink()
-
 print("=== 已移除的 windows 键 ===")
 check("windows 键已移除，出现即按未知键拒绝",
       lambda: reject_config({**BASE, "windows": {"08:00-20:00": BASE}}, "未知键"))
 
 print("=== CLI resolve ===")
-CLI_PROJECT = WORK / "cli-project"
-write(CLI_PROJECT / ".easydev" / "models.json", BASE)
+# 工作目录里放一份合法的 .easydev/models.json：它不得被读取（仓库无配置入口）。
+CLI_CWD = WORK / "cli-cwd"
+write(CLI_CWD / ".easydev" / "models.json", BASE)
 
 
-def expect_cli(expected_ok, expected_config, *args):
-    proc = subprocess.run([sys.executable, os.environ["MODELS"], *args], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30)
+def expect_cli(expected_ok, expected_config, *args, cwd=None, expected_source=None):
+    proc = subprocess.run([sys.executable, os.environ["MODELS"], *args], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30, cwd=None if cwd is None else str(cwd))
     assert proc.returncode == (0 if expected_ok else 1), "退出码 %d：%s" % (proc.returncode, proc.stderr)
     payload = json.loads(proc.stdout)
     assert payload["ok"] is expected_ok, "ok=%r：%r" % (payload["ok"], payload["error"])
     assert payload["config"] == expected_config, "config=%r" % payload["config"]
     assert (payload["error"] is None) is expected_ok, "error=%r" % payload["error"]
+    if expected_source is not None:
+        assert payload["source"] == expected_source, "source=%r" % payload["source"]
 
 
-check("CLI resolve 输出生效来源与配置", lambda: expect_cli(
-    True, BASE, "resolve", "--project-root", str(CLI_PROJECT)))
 write(USER_CONFIG, OTHER)
-check("CLI resolve --untrusted 跳过项目配置", lambda: expect_cli(
-    True, OTHER, "resolve", "--project-root", str(CLI_PROJECT), "--untrusted"))
+check("CLI resolve 无参数时输出用户配置并忽略工作目录下的 .easydev/models.json",
+      lambda: expect_cli(True, OTHER, "resolve", cwd=CLI_CWD, expected_source="用户配置"))
 USER_CONFIG.unlink()
+check("CLI resolve 无用户配置时输出内置默认",
+      lambda: expect_cli(True, models.builtin_config(), "resolve", cwd=CLI_CWD, expected_source="内置默认"))
+USER_CONFIG.write_text('{"developer": }', encoding="utf-8")
+check("CLI resolve 用户配置无效时报错退出",
+      lambda: expect_cli(False, None, "resolve", expected_source="用户配置"))
+USER_CONFIG.unlink()
+
+
+def expect_cli_rejects(*args):
+    proc = subprocess.run([sys.executable, os.environ["MODELS"], *args], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30)
+    assert proc.returncode == 2, "退出码 %d：%s" % (proc.returncode, proc.stderr)
+    assert "unrecognized arguments" in proc.stderr, proc.stderr
+
+
+check("CLI 拒绝已移除的 --project-root",
+      lambda: expect_cli_rejects("resolve", "--project-root", str(CLI_CWD)))
+check("CLI 拒绝已移除的 --untrusted",
+      lambda: expect_cli_rejects("resolve", "--untrusted"))
 
 if failures:
     print("FAIL: %d 项未通过：%s" % (len(failures), failures), file=sys.stderr)

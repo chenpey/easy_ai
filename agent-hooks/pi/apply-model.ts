@@ -4,7 +4,9 @@ import { join } from "node:path";
 
 // 让独立运行的 pi 遵循 easydev 用户级 models.json 的 developer 角色（模型与思考深度）。
 // 只在 reason 为 startup/new 时生效：resume/fork/reload 沿用会话已锁定的模型；命令行显式
-// --model/-m 与 --thinking 一律不覆盖。校验范围小于 scripts/models.py（只做软链/大小/JSON/
+// --model/-m 与 --thinking 一律不覆盖；委派子会话（session header 带 parentSession，如同进程
+// 创建的 pi-subagents 子会话）由调用方指定角色模型与档位，一律不覆盖。
+// 校验范围小于 scripts/models.py（只做软链/大小/JSON/
 // 基础结构），结构不符时静默跳过；scripts/models.py 则整体拒绝。
 // model 值按 pi 注册表解析（provider 与 model id 都可能自带 "/"），解析不唯一时不猜、保留原模型。
 const MAX_CONFIG_BYTES = 512 * 1024;
@@ -22,6 +24,7 @@ interface RegisteredModel {
 interface ExtensionContext {
   modelRegistry?: { getAll(): readonly RegisteredModel[] };
   ui?: { notify(message: string, level?: string): void };
+  sessionManager?: { getHeader?: () => { parentSession?: string } | null };
 }
 
 interface ExtensionAPI {
@@ -69,6 +72,11 @@ function resolveRegisteredModel(
 export default function (pi: ExtensionAPI) {
   pi.on("session_start", async (event, ctx) => {
     if (event.reason !== "startup" && event.reason !== "new") {
+      return;
+    }
+    // 委派子会话（parentSession 非空）已由调用方选好角色模型；同进程创建时 argv 里没有
+    // --model，只能靠 session header 识别，否则会把 reviewer/designer 覆盖成 developer。
+    if (ctx.sessionManager?.getHeader?.()?.parentSession) {
       return;
     }
     const argv = process.argv;

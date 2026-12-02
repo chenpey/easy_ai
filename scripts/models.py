@@ -208,11 +208,13 @@ def _read_config(path: str, source: str) -> Selection:
 def select(
     *,
     context: Optional[Dict[str, Any]] = None,
-    project_root: Optional[str] = None,
     env: Optional[Dict[str, str]] = None,
-    trust_project: bool = True,
 ) -> Selection:
-    """按优先级选第一个存在的完整文件；文件之间不合并，选中后再应用对话级覆盖。"""
+    """按优先级选第一个存在的完整文件；文件之间不合并，选中后再应用对话级覆盖。
+
+    来源只有三级：对话指定文件 > 用户配置 > 内置默认。仓库目录不提供配置入口，
+    需要仓库专用配置时由用户在对话里显式给出 `models_file`。
+    """
     context = context or {}
     if "models_file" in context:
         # 显式给出即强制校验：空/非字符串是确定违规，不能静默回退到低优先级来源。
@@ -225,13 +227,6 @@ def select(
         if selection.config is None and selection.error is None:
             return Selection(None, "对话指定文件", "对话指定配置文件不存在；不能静默回退到低优先级来源")
         return _apply_overrides(selection, context)
-    if project_root and trust_project:
-        project_path = os.path.join(project_root, ".easydev", "models.json")
-        project = _read_config(project_path, "项目配置")
-        if project.error:
-            return project
-        if project.config is not None:
-            return _apply_overrides(project, context)
     user_path = user_config_path(env)
     if user_path is not None:
         user = _read_config(user_path, "用户配置")
@@ -259,18 +254,9 @@ def _apply_overrides(selection: Selection, context: Dict[str, Any]) -> Selection
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(prog="models.py", description="解析生效的模型配置")
     commands = parser.add_subparsers(dest="command", required=True)
-    resolve = commands.add_parser("resolve", help="输出 JSON：生效来源与配置")
-    resolve.add_argument("--project-root", default=None, help="项目根目录（读取 .easydev/models.json）")
-    resolve.add_argument(
-        "--untrusted",
-        action="store_true",
-        help="不读项目级 .easydev/models.json（审查/审计不可信仓库时使用）",
-    )
-    args = parser.parse_args(argv)
-    selection = select(
-        project_root=args.project_root,
-        trust_project=not args.untrusted,
-    )
+    commands.add_parser("resolve", help="输出 JSON：生效来源与配置")
+    parser.parse_args(argv)
+    selection = select()
     print(json.dumps({
         "ok": selection.ok,
         "source": selection.source,

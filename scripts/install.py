@@ -363,7 +363,8 @@ def write_file(path: str, data: bytes) -> None:
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
-        os.chmod(tmp, 0o755 if path.endswith(".py") else 0o644)
+        executable = path.endswith((".py", ".sh")) or data.startswith(b"#!")
+        os.chmod(tmp, 0o755 if executable else 0o644)
         os.replace(tmp, path)
     except BaseException:
         if os.path.exists(tmp):

@@ -28,9 +28,10 @@ interface ExtensionAPI {
 const CHECK_SCRIPT = join(homedir(), ".config", "agent-hooks", "check_command.py");
 const GUARDED_TOOLS = new Set(["bash", "write", "edit"]);
 
-// 与 check_command.py 的 SENSITIVE_DIR_RE 保持一致。
+// 与 check_command.py 的 SENSITIVE_DIR_RE 保持同一组凭据路径；尾部多一个 `\.`
+// 以覆盖 `~/.npmrc.bak` 这类派生目标（Python 侧用 `\b`）。
 const SENSITIVE_PATH_RE =
-  /(?:^|[\\/])\.(?:ssh|aws|gnupg|netrc|docker|kube|config[\\/]gh)(?:[\\/]|$)/;
+  /(?:^|[\\/])\.(?:ssh|aws|gnupg|netrc|docker|kube|git-credentials|npmrc|pypirc|config[\\/](?:gh|gcloud))(?:[\\/]|$|\.)/;
 const ENV_PATH_RE = /(?:^|[\\/])\.env(?:\.(?!example$|sample$|template$|dist$)[\w.-]+)?$/;
 
 // 快速预筛：这些标记是 check_command.py SECRET_PATTERNS 的必备子串。

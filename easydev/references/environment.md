@@ -5,9 +5,9 @@
 非 `quick`/`gate`/无委派只读路径开工必读；配置只控被委派角色，不改主代理模型。
 
 ### 来源优先级
-对话字段覆盖 > 对话指定文件 > 项目根 `.easydev/models.json` > 用户配置（`~/.config/easydev/models.json`）> 内置默认（三角色均 `inherit`）。
+对话字段覆盖 > 对话指定文件 > 用户配置（`~/.config/easydev/models.json`）> 内置默认（三角色均 `inherit`）。
 - **单源不合并**：选中最高优先级文件后再叠对话覆盖；选中文件无效或不可读时暂停分派并报错，不静默回退。须为 UTF-8 JSON 普通文件（拒软链）、≤512 KiB、禁重复键。对话相对路径按 `repo_root`（否则 cwd）解析；读取受权拒按不可读处理。
-- **外发安全门槛**：项目根 `.easydev/models.json` 指定用户配置与宿主默认之外的供应商/模型时，外发代码前须暂停披露并获授权；`audit`/`review` 不可信仓库时忽略项目配置（除非用户显式信任）。
+- **无仓库级配置入口**：任务仓库目录下的 `.easydev/models.json` 之类文件**不被读取**；仓库专用配置只能由用户在对话中显式传 `models_file`，按「对话指定文件」处理。
 
 ### 字段规范
 - `developer` / `reviewer`（必需）、`designer`（可选，缺省 `inherit`）：各含 `model`（`inherit` 或宿主完整 ID）与 `reasoning_effort`（`inherit` 或 `off/minimal/low/medium/high/xhigh/max`）。

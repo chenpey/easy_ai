@@ -6,7 +6,7 @@
 
 | 名称 | 版本 | 说明 |
 | --- | --- | --- |
-| [EasyDev](easydev/README.md) | 2.18.0 | 面向编码 Agent，按风险组织设计、实施、排障、验证与审查。 |
+| [EasyDev](easydev/README.md) | 2.19.0 | 面向编码 Agent，按风险组织设计、实施、排障、验证与审查。 |
 
 - 技能按标准 `SKILL.md` 分发，安装与使用见对应目录的 README。
 - `agents/openai.yaml` 仅作为 OpenAI/Codex 界面的可选展示元数据，其他宿主可忽略。
@@ -19,7 +19,7 @@
 - `agent-rules/profiles/default.md`：工程风格 Profile（代码规范与测试口径），可按宿主或团队替换。
 - 根 `AGENTS.md` 是上述两者的**生成产物**（`scripts/install.py --compose`），安装器按同一份来源合成运行时文件；不手改。
 - `agent-rules/antigravity.md`：Antigravity 专有适配规则。
-- `agent-hooks/check_command.py`：跨宿主共享的命令与写入硬守卫（非交互 stdin 封闭、高危 Git/递归删除（`rm -r`、`find -delete`）确认、`.env` 读取与写入保护、密钥扫描、发布/云销毁确认、网络硬超时、`sleep` 禁令（仅 Antigravity）及敏感凭据目录确认）。JSON 决策带 `rule_id`/`category`；解释器间接执行与带模式的 `grep`/`rg` 读文件属静态守卫边界，由 OS 沙箱兜底。
+- `agent-hooks/check_command.py`：跨宿主共享的命令与写入硬守卫（非交互 stdin 封闭、高危 Git/递归删除（`rm -r`、`find -delete`）确认、`.env` 读取与写入保护、密钥扫描、发布/云销毁确认、网络硬超时、`sleep` 禁令（仅 Antigravity）、敏感凭据目录与 `python -c`/`node -e` 内联脚本字面量预筛确认、`ledger.py extend` 预算扩口确认）。JSON 决策带 `rule_id`/`category`；解释器间接执行、带模式的 `grep`/`rg` 读文件与内联脚本的变量拼接属静态守卫边界，由 OS 沙箱兜底。
 - `agent-hooks/antigravity/hooks.json` 与 `agent-hooks/pi/enforce-noninteractive.ts`：Antigravity 与 Pi 的前置拦截适配器。Pi 适配器对普通 `write`/`edit` 先做敏感路径与密钥标记预筛，未命中不再冷启动 python。
 - `agent-hooks/pi/apply-model.ts`：Pi 会话启动时按用户级 `models.json` 的 `developer` 应用模型与思考档位。
 - `scripts/models.py`：仓库内模型配置校验器（供测试与维护使用，不再随规则部署到用户目录）。

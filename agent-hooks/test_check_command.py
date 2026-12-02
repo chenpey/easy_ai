@@ -154,6 +154,104 @@ def test_force_ask_commands(cmd: str) -> None:
     assert data["reason"]
 
 
+def test_sensitive_credential_files_require_confirmation() -> None:
+    for path in (
+        "~/.git-credentials",
+        "/Users/x/.npmrc",
+        "~/.pypirc",
+        "/Users/x/.config/gcloud/credentials.db",
+    ):
+        proc = run_hook(
+            {"toolCall": {"name": "run_command", "args": {"CommandLine": f"cat {path} </dev/null"}}}
+        )
+        data = json.loads(proc.stdout)
+        assert data["decision"] == "force_ask", path
+        assert data["rule_id"] == "credential.dir", path
+
+    # 同级但非凭据的文件不触发确认。
+    plain = run_hook(
+        {
+            "toolCall": {
+                "name": "run_command",
+                "args": {"CommandLine": "cat ~/.config/easydev/models.json </dev/null"},
+            }
+        }
+    )
+    assert plain.returncode == 0
+    assert plain.stdout.strip() == ""
+
+
+def test_ledger_extend_requires_confirmation() -> None:
+    for cmd in (
+        "python3 easydev/scripts/ledger.py extend --dir /tmp/t </dev/null",
+        "python3 -u /home/x/.agents/skills/easydev/scripts/ledger.py extend --dir /tmp/t </dev/null",
+        "python3 -X dev /home/x/.agents/skills/easydev/scripts/ledger.py extend --dir /tmp/t </dev/null",
+        "/home/x/.agents/skills/easydev/scripts/ledger.py extend --dir /tmp/t </dev/null",
+        "gtimeout 5 python3 easydev/scripts/ledger.py extend --dir /tmp/t </dev/null",
+        "env FOO=1 python3 easydev/scripts/ledger.py extend --dir /tmp/t </dev/null",
+        "python3 easydev/scripts/ledger.py 2>/dev/null extend --dir /tmp/t </dev/null",
+        "python3 easydev/scripts/ledger.py 2> /dev/null extend --dir /tmp/t </dev/null",
+        "python3 > /tmp/out easydev/scripts/ledger.py extend --dir /tmp/t </dev/null",
+        "python3 easydev/scripts/ledger.py < /dev/null extend --dir /tmp/t </dev/null",
+    ):
+        proc = run_hook({"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}})
+        assert proc.returncode == 0, cmd
+        data = json.loads(proc.stdout)
+        assert data["decision"] == "force_ask", cmd
+        assert data["rule_id"] == "budget.ledger_extend", cmd
+        assert data["category"] == "budget", cmd
+
+
+def test_ledger_init_bump_status_are_allowed() -> None:
+    for cmd in (
+        "python3 easydev/scripts/ledger.py init --dir /tmp/t </dev/null",
+        "python3 easydev/scripts/ledger.py bump d --dir /tmp/t </dev/null",
+        "python3 easydev/scripts/ledger.py bump attempt --issue 1 --dir /tmp/t </dev/null",
+        "python3 easydev/scripts/ledger.py status --dir /tmp/t </dev/null",
+    ):
+        proc = run_hook({"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}})
+        assert proc.returncode == 0, cmd
+        assert proc.stdout.strip() == "", cmd
+
+
+def test_inline_script_literal_prefilter() -> None:
+    for cmd in (
+        "python3 -c \"print(open('.env').read())\" </dev/null",
+        "python3 -c \"print(open('.env.local').read())\" </dev/null",
+        "python3 -c \"print(open('/home/x/.config/gcloud/credentials.db','rb').read())\" </dev/null",
+        "node -e \"console.log(require('fs').readFileSync('/home/x/.aws/credentials'))\" </dev/null",
+        "node --eval=\"console.log(require('fs').readFileSync('/home/x/.npmrc'))\" </dev/null",
+        "node -p \"require('fs').readFileSync('.env')\" </dev/null",
+        "node -pe \"require('fs').readFileSync('.env')\" </dev/null",
+        "python3 -Ec \"print(open('.env').read())\" </dev/null",
+        "python3 -Ec\"print(open('.env').read())\" </dev/null",
+        "node -ep \"require('fs').readFileSync('.env')\" </dev/null",
+        "node --print=\"require('fs').readFileSync('.env')\" </dev/null",
+        "node -p 1 -e \"require('fs').readFileSync('.env')\" </dev/null",
+        "python3 -c'print(open(\".env\").read())' </dev/null",
+        "python3 -c\"(open('.env').read())\" </dev/null",
+        "python3 -c\"exec(open('.env').read())\" </dev/null",
+    ):
+        proc = run_hook({"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}})
+        data = json.loads(proc.stdout)
+        assert data["decision"] == "force_ask", cmd
+        assert data["rule_id"] == "credential.inline_code", cmd
+
+    # 低误伤：`process.env` / `os.environ` 是进程环境，`.env.example` 是模板。
+    for cmd in (
+        "python3 -c \"import os; print(len(os.environ))\" </dev/null",
+        "node -e \"console.log(Object.keys(process.env).length)\" </dev/null",
+        "python3 -c \"print(open('.env.example').read())\" </dev/null",
+        "node -pe \"console.log(1)\" </dev/null",
+        "python3 -Bc \"print(1)\" </dev/null",
+        "node --print=\"console.log(1)\" </dev/null",
+        "python3 -m unittest discover </dev/null",
+    ):
+        proc = run_hook({"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}})
+        assert proc.returncode == 0, cmd
+        assert proc.stdout.strip() == "", cmd
+
+
 def test_git_commit_needs_no_confirmation() -> None:
     for command in (
         "git commit -m 'msg' </dev/null",
@@ -523,7 +621,13 @@ def test_replace_file_content_scans_top_level_replacement() -> None:
 
 
 def test_write_to_sensitive_credential_directory_requires_confirmation() -> None:
-    for path in ("~/.ssh/authorized_keys", "/Users/someone/.aws/config", "~/.netrc"):
+    for path in (
+        "~/.ssh/authorized_keys",
+        "/Users/someone/.aws/config",
+        "~/.netrc",
+        "~/.git-credentials",
+        "~/.config/gcloud/application_default_credentials.json",
+    ):
         proc = run_hook(
             {"toolCall": {"name": "write", "args": {"path": path, "content": "ok\n"}}}
         )

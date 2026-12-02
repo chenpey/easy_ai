@@ -2,6 +2,17 @@
 
 版本变更记录。最近一次更新见 [README](README.md)。
 
+## 2.19.0 更新说明（2026-12-02）
+
+模型配置收口到「对话字段覆盖 > 对话指定文件 > 用户配置 > 内置默认」，并把预算扩口与凭据访问的几处边界从提示词拉齐到确定性 Hook；规则正文总量 45733 字节（`SKILL.md` + `references/*.md`，`MAX_TOTAL` 由 47000 下调至 46500）。
+
+- **移除项目级模型配置**：`scripts/models.py` 删除 `select()` 的 `project_root`/`trust_project` 与仓库根 `.easydev/models.json` 分支，`resolve` 去掉 `--project-root`/`--untrusted`；`references/environment.md` 同步来源优先级并删除「外发安全门槛」，`references/review.md` 去掉项目级配置相关的审查隔离例外。仓库目录不再有配置入口，仓库专用配置只能由用户在对话中显式传 `models_file`（按「对话指定文件」处理）。
+- **预算扩口硬确认**：`ledger.py extend`（含 `python3 .../ledger.py extend`、直接执行、`-u`/`-X dev` 解释器选项、`timeout`/`env` 前缀包装，以及脚本与子命令之间的重定向）统一触发 `force_ask`（`budget.ledger_extend`），`init`/`bump`/`status` 照常放行。
+- **凭据边界加固**：`SENSITIVE_DIR_RE` 补充 `~/.git-credentials`、`~/.npmrc`、`~/.pypirc`、`~/.config/gcloud`，`pi/enforce-noninteractive.ts` 的 `SENSITIVE_PATH_RE` 同步对齐；`python -c`/`node -e`/`node -p` 内联脚本按字面量预筛含 `.env` 文件或凭据路径的参数（不解析 `-c`/`-e`/`-p` 开关簇与紧贴写法，解释器命令的全部参数一并扫描；模板 `.env.example` 类豁免、`process.env`/`os.environ` 不命中），命中转 `force_ask`（`credential.inline_code`，不做 AST 分析，边界见模块 docstring）；`_scan_git_commit_diff` 调用补齐 `stdin=subprocess.DEVNULL`。
+- **Pi 适配器不再覆盖委派子会话**：`agent-hooks/pi/apply-model.ts` 在 session header 带 `parentSession` 时直接返回。同进程创建的子会话 argv 里没有 `--model`，原先会在启动后 5ms 内把 reviewer / designer 的模型覆盖成 `developer`（pi-subagents 因此报 `model_verification_failed`）。`--model`/`-m` 的 argv 豁免保留，外部 CLI 子进程仍走该分支。
+- **部署器与门禁**：`scripts/check.sh` 内联 Python 统一走 `$PYTHON_BIN`（不再裸 `python3`）；`scripts/smoke-install.sh` 场景 3 的宿主目录按 `sync-manifest.json` 改为 pi 与 antigravity；`scripts/install.py` 的 `0o755` 赋权条件扩到 `.sh` 与带 shebang 的文件。
+- **测试**：`models-config` 用例改为断言「对话指定文件 > 用户配置 > 内置默认」、跨文件不合并、用户配置无效不回退、用户配置与对话指定文件的软链拒绝，以及无参数 `resolve` 工作目录存在 `.easydev/models.json`、进程内只传 `repo_root` 两种情况都不读取仓库配置，`--project-root`/`--untrusted` 被 argparse 拒绝；`test_check_command.py` 补 `ledger.py extend` 确认（含 `-u`/`-X`、`timeout`/`env` 前缀）与 `init`/`bump`/`status` 放行、新增凭据路径与内联脚本预筛（含 `-c<code>`/`--eval=`/`node -p` 形式与低误伤负例）。
+
 ## 2.18.0 更新说明（2026-12-02）
 
 把预算从提示词记账改为脚本落盘校验，拆开全局底线与工程风格，并移除 EasyPi；规则正文总量 47000 字节上限（`SKILL.md` + `references/*.md`，`MAX_TOTAL` 由 45000 上调，为后续能力预留缓冲）。

@@ -9,10 +9,15 @@ Enforces deterministic rules from AGENTS.md / antigravity.md:
 - Hard timeout enforcement on network / probe commands (`deny`)
 - Shell `sleep` prohibition on Antigravity (`deny`)
 - Sensitive credential directory access confirmation (`force_ask`)
+- Inline `python -c` / `node -e` literal pre-filter for `.env` and credential paths (`force_ask`)
+- `ledger.py extend` (budget cap raise) confirmation (`force_ask`)
 
 Boundary: this is a static command guard, not a bash interpreter. Interpreter-mediated
 effects (`python3 -c "import shutil; ..."`, a freshly written script) cannot be
 enumerated by regex; OS-level sandboxing is the backstop for those (see README).
+The inline-script rule only matches literal `.env` / credential paths in the command's
+arguments — string concatenation, base64, indirect imports and `-`/heredoc-fed scripts
+stay outside the guard.
 Each decision carries a machine-readable `rule_id` and `category` for routing and
 false-positive statistics.
 """
@@ -213,8 +218,23 @@ COMMIT_VALUE_OPTS = (
 )
 
 SENSITIVE_DIR_RE = re.compile(
-    r"(?:~|\$\{?HOME\}?|/Users/[^/\s\"']+|/home/[^/\s\"']+)/\.(?:ssh|aws|gnupg|netrc|docker|kube|config/gh)(?:/|\b|\s|$)"
+    r"(?:~|\$\{?HOME\}?|/Users/[^/\s\"']+|/home/[^/\s\"']+)/\."
+    r"(?:ssh|aws|gnupg|netrc|docker|kube|git-credentials|npmrc|pypirc|config/(?:gh|gcloud))(?:/|\b|\s|$)"
 )
+
+# 内联脚本（`python -c` / `node -e`）只做字面量预筛：参数里直接出现 `.env` 文件或敏感
+# 凭据路径才提示确认，不做 AST 分析；不解析开关簇与紧贴写法（`-c<code>`/`-pe`/`--print=`
+# 等都按普通参数扫），少一层解析就少一类绕过面。字符串拼接、base64、间接 import、
+# `-`/heredoc 送进来的脚本都在静态守卫边界之外。
+# python 解释器里“取值型”选项：跳过其值，否则 `-X dev ledger.py` 会认错脚本位置。
+PY_INTERP_VALUE_FLAGS = ("-X", "-W", "-Q")
+# `(?<![\w.])` 排除 `process.env` / `os.environ`；`(?![A-Za-z0-9_])` 排除 `.envrc` 这类同前缀文件；
+# 模板后缀与 ENV_FILE_RE 同样豁免，避免把示例文件当凭据。
+INLINE_ENV_LITERAL_RE = re.compile(
+    r"(?<![\w.])\.env(?!\.(?:example|sample|template|dist)\b)(?![A-Za-z0-9_])"
+)
+# `ledger.py extend` 是预算上限的唯一扩口，须由用户授权。
+LEDGER_SCRIPT_NAME = "ledger.py"
 
 # `rm -rf` 的可重建目标：临时目录与缓存/构建产物，删掉后可由脚本或包管理器重建。
 RM_DISPOSABLE_DIRS = {
@@ -835,7 +855,9 @@ def _scan_git_commit_diff(cwd: str, args: List[str]) -> Optional[Decision]:
         diff_cmds.append(["git", "-C", target_cwd, "diff"])
 
     for dcmd in diff_cmds:
-        proc = subprocess.run(dcmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=4, check=False)
+        proc = subprocess.run(
+            dcmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=4, check=False
+        )
         if proc.returncode == 0 and proc.stdout:
             added = "\n".join(
                 line[1:]
@@ -1278,6 +1300,50 @@ def _printenv_dumps(args: List[str]) -> bool:
     return not names
 
 
+def _ledger_extend(base: str, args: List[str]) -> bool:
+    """识别 `ledger.py extend`（直接执行或经解释器调用）。"""
+    # 重定向不是位置参数，不能让它把子命令挤出首位：操作符 `2>` 与 `>` 带空格时
+    # 目标路径是独立 token，要连它一起跳过（与同文件其他重定向处理一致）。
+    tokens: List[str] = []
+    index = 0
+    while index < len(args):
+        token = args[index]
+        if re.fullmatch(r"\d*[<>]+", token):
+            index += 2
+            continue
+        if re.match(r"^\d*[<>]", token):
+            index += 1
+            continue
+        tokens.append(token)
+        index += 1
+    if base.startswith("python"):
+        while tokens and tokens[0].startswith("-"):
+            takes_value = tokens[0] in PY_INTERP_VALUE_FLAGS
+            tokens.pop(0)
+            if takes_value and tokens:
+                tokens.pop(0)
+        if not tokens or os.path.basename(tokens[0]) != LEDGER_SCRIPT_NAME:
+            return False
+        tokens = tokens[1:]
+    elif os.path.basename(base) != LEDGER_SCRIPT_NAME:
+        return False
+    return bool(tokens) and tokens[0] == "extend"
+
+
+def _inline_code_hit(base: str, args: List[str]) -> bool:
+    """解释器命令的任一参数是否直接包含 `.env` 文件或敏感凭据路径（只做字面量预筛）。
+
+    不为 `-c`/`-e`/`-p` 维护开关簇与紧贴写法的解析：代码串、文件名、选项值一并当
+    “可能的代码”扫，代价是 `python3 -m venv .env` 这类极少数命令会多问一次。
+    """
+    if not (base.startswith("python") or base in ("node", "nodejs")):
+        return False
+    return any(
+        SENSITIVE_DIR_RE.search(arg) or INLINE_ENV_LITERAL_RE.search(arg)
+        for arg in args
+    )
+
+
 def evaluate_command(cmd: str, cwd: str, host: str, check_stdin: bool = True) -> Optional[Decision]:
     """Evaluate a shell command; returns a Decision (deny | force_ask) or None.
 
@@ -1397,6 +1463,25 @@ def evaluate_command(cmd: str, cwd: str, host: str, check_stdin: bool = True) ->
             timeout_err = _check_network_timeout(base, args, has_timeout)
             if timeout_err:
                 return timeout_err
+
+            # 预算上限只能由用户授权上调：主代理自己 `ledger.py extend` 等于绕开账本上限。
+            if _ledger_extend(base, args):
+                record(
+                    _ask(
+                        "`ledger.py extend` 上调设计/审查/尝试预算上限，须由用户授权后执行。",
+                        "budget.ledger_extend",
+                        "budget",
+                    )
+                )
+
+            if _inline_code_hit(base, args):
+                record(
+                    _ask(
+                        "内联脚本字面量直接涉及 `.env` 或敏感凭据路径，请确认（§3/§4）。",
+                        "credential.inline_code",
+                        "credential",
+                    )
+                )
 
             # 读取 `.env*`（示例/模板文件除外）可能暴露凭据，需确认。
             if base in ENV_READ_CMDS or base in ENV_SEARCH_CMDS:

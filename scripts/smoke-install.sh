@@ -113,7 +113,8 @@ esac
 pass "备份位于 skills 目录之外：${BAK_DEST#"$TMP_HOME"/}"
 
 echo "=== 场景 3：专用目录软链接映射与有效性 ==="
-for parent in "$TMP_HOME/.claude/skills" "$TMP_HOME/.gemini/config/skills" "$TMP_HOME/.gemini/antigravity-cli/skills"; do
+# 目录清单与 scripts/sync-manifest.json 的 skills.easydev.links（pi、antigravity）对齐；改清单时同步此处。
+for parent in "$TMP_HOME/.pi/agent/skills" "$TMP_HOME/.gemini/config/skills"; do
   mkdir -p "$parent"
   dest="$parent/easydev"
   ln -s "$DEV_DEST" "$dest"

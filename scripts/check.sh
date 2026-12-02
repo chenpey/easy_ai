@@ -165,7 +165,7 @@ if errors:
 '
 
 echo "=== 4. Markdown 相对链接与 GitHub Slug 标题锚点精确检查 ==="
-python3 -c '
+"$PYTHON_BIN" -c '
 import glob, os, re, sys
 
 FENCE_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})(.*)$")
@@ -271,7 +271,7 @@ print("OK: 所有 Markdown 相对链接与 GitHub Slug 标题锚点校验通过"
 '
 
 echo "=== 5. README bash 代码块语法检查 (bash -n) ==="
-python3 -c '
+"$PYTHON_BIN" -c '
 import re, subprocess, sys
 
 for readme in ("README.md", "easydev/README.md"):
@@ -295,7 +295,7 @@ print("OK: 所有 README bash 代码块语法均合法")
 echo "=== 6. 模型配置内联示例校验（共享 validator） ==="
 # schema 与 scripts/models.py 共用同一 validator：这里只负责从 README 提取示例，
 # 再断言示例演示跨供应商角色配置；不复制字段规则。
-python3 - <<'PY'
+"$PYTHON_BIN" - <<'PY'
 import json, re, sys
 
 sys.path.insert(0, "scripts")
@@ -342,7 +342,7 @@ print("OK: easydev/README.md 内联示例符合共享模型 schema 与跨供应�
 PY
 
 echo "=== 6b. Python 脚本静态检查 ==="
-python3 - <<'PY'
+"$PYTHON_BIN" - <<'PY'
 import ast
 import os
 import subprocess
@@ -459,7 +459,7 @@ print(f"OK: {len(paths)} 个宿主规则文件 frontmatter 合法")
 PY
 
 echo "=== 9. 边界与预算一致性检查 ==="
-python3 - <<'PY'
+"$PYTHON_BIN" - <<'PY'
 import re, sys
 
 errors = []
@@ -542,7 +542,7 @@ PY
 
 echo "=== 10. 规则文档总量棘轮 ==="
 # 范围只含 SKILL.md 与 references/*.md（运行时实际下发的规则正文）；维护材料与 README 不计。
-MAX_TOTAL=47000
+MAX_TOTAL=46500
 TOTAL=$(cat easydev/SKILL.md easydev/references/*.md | tr -d '\r' | wc -c | tr -d ' ')
 echo "规则文档总字节: $TOTAL (棘轮上限: $MAX_TOTAL)"
 if [ "$TOTAL" -gt "$MAX_TOTAL" ]; then
