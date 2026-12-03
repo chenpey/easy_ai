@@ -898,15 +898,46 @@ def test_rule_ids_are_emitted_for_existing_rules() -> None:
         "find . | xargs echo </dev/null",
         "find . | /usr/bin/xargs echo </dev/null",
         "find . | env LANG=C xargs echo </dev/null",
+        "find . | sudo -u root grep x </dev/null",
     ],
 )
-def test_pipe_stage_stdin_redirect_requires_confirmation(cmd: str) -> None:
+def test_pipe_stage_stdin_redirect_is_denied(cmd: str) -> None:
     data = json.loads(
         run_hook({"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}}).stdout
     )
-    assert data["decision"] == "force_ask", cmd
+    # 写法错误只有一个改法，不需要用户拍板：直接 deny，模型自动重写。
+    assert data["decision"] == "deny", cmd
     assert data["rule_id"] == "stdin.pipe_truncated"
     assert "首段" in data["reason"]
+
+
+@pytest.mark.parametrize(
+    "cmd,label",
+    [
+        ("ls | xargs -n 1 echo file </dev/null", "`xargs`"),
+        ("ls | env LANG=C xargs echo sort </dev/null", "`xargs`"),
+        ("ls | head -n 5 sort </dev/null", "`head`"),
+    ],
+)
+def test_pipe_truncated_labels_the_reading_command(cmd: str, label: str) -> None:
+    data = json.loads(
+        run_hook({"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}}).stdout
+    )
+    assert data["rule_id"] == "stdin.pipe_truncated", cmd
+    assert label in data["reason"], cmd
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        # 参数里恰好出现同名文件/子命令，不构成「该命令读 stdin」的证据。
+        "ls | npm run sort </dev/null",
+        "ls | node build.js file </dev/null",
+    ],
+)
+def test_pipe_truncated_ignores_argument_names(cmd: str) -> None:
+    proc = run_hook({"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}})
+    assert proc.stdout.strip() == "", cmd
 
 
 @pytest.mark.parametrize(

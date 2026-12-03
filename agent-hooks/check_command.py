@@ -3,8 +3,9 @@
 
 Enforces deterministic rules from AGENTS.md / antigravity.md:
 - Non-interactive stdin closure (`</dev/null`, on the pipeline head only) & blocking interactive
-  command denial; a `</dev/null` on a later pipe stage that reads stdin severs the pipe there
-  (`stdin.pipe_truncated`)
+  command denial; a `</dev/null` on a later pipe stage that reads stdin severs the pipe there and is
+  denied outright (`stdin.pipe_truncated`) — a misplaced redirect has exactly one fix, so it never
+  asks the user
 - High-impact Git / destructive `rm -rf` confirmation (`force_ask`)
 - Secret / credential scanning on writes, commands, `.env` reads and `git commit` staged diffs (`deny` / `force_ask`)
 - Publish / cloud destroy confirmation (`force_ask`)
@@ -1404,7 +1405,8 @@ def evaluate_command(cmd: str, cwd: str, host: str, check_stdin: bool = True) ->
     statements = _split_outside_quotes(body_stripped, ("&&", "||", "&", ";", "\n"))
 
     best: Optional[Decision] = None
-    # `stdin.pipe_truncated` 只解释写法，不能抢在安全/破坏性确认前面。
+    # `stdin.pipe_truncated` 只解释写法（直接 deny），但仍走低优先级通道：
+    # 命中真安全/破坏性确认时只追加提示，不抢规则身份。
     weak: Optional[Decision] = None
 
     def record(decision: Optional[Decision]) -> None:
@@ -1452,17 +1454,20 @@ def evaluate_command(cmd: str, cwd: str, host: str, check_stdin: bool = True) ->
                 continue
             tokens = _tokenize(seg)
             seg_base, _, _, _ = _unwrap_prefixes(tokens)
-            # 按 token 而不是首词找归属：`/usr/bin/xargs`、`env LANG=C xargs` 也算。
-            label = next(
-                (b for b in (os.path.basename(t) for t in tokens) if b in STDIN_FILTER_CMDS),
-                seg_base if seg_base in STDIN_FILTER_CMDS else "",
+            # 归属命令由 `_unwrap_prefixes` 解析（`/usr/bin/xargs`、`sudo -u x grep`、`env LANG=C xargs`
+            # 都能落到真实命令）；只有 `xargs` 例外——它是 PREFIX_WRAPPERS，剥前缀后看不见，但它自己读 stdin。
+            # 扫全部 token 会把参数里的同名文件（`npm run sort`、`node x.js file`）也算成归属命令。
+            label = (
+                seg_base
+                if seg_base in STDIN_FILTER_CMDS
+                else next((b for b in map(os.path.basename, tokens) if b == "xargs"), "")
             )
             if label:
                 record(
-                    _ask(
+                    _deny(
                         f"`{label}` 在管道非首段带 `</dev/null`：命令级重定向覆盖管道连接，"
                         "上一段输出被丢弃，命令只会读到空输入（静默空结果）。请把 `</dev/null` 移到首段"
-                        "（`git log </dev/null | grep fix`），或删掉该重定向。",
+                        "（`git log </dev/null | grep fix`），或删掉该重定向后重写命令。",
                         "stdin.pipe_truncated",
                         "stdin",
                     )

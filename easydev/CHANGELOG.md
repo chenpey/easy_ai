@@ -2,6 +2,16 @@
 
 版本变更记录。最近一次更新见 [README](README.md)。
 
+## 2.22.1 更新说明（2026-12-03）
+
+把 `stdin.pipe_truncated` 从「高风险操作确认」降为直接拒绝，并修掉它的命令归属误判。规则正文总量不变（`SKILL.md` + `references/*.md` 仍为 50989 B），棘轮 `MAX_TOTAL` 仍为 `51000`。
+
+- **决策级别修正**（`agent-hooks/check_command.py`）：`</dev/null` 落在管道非首段时由 `force_ask` 改为 `deny`（`stdin.pipe_truncated`）。该写法只有一个正确改法（移到首段或删掉），弹「高风险操作确认」既无决策价值，又让点「允许」跑出静默空结果；改 deny 后与 `stdin.missing` 同口径，模型收到原因自动重写，不再打断用户。低优先级通道保留：命中 `destructive.rm_rf`/`git.push`/`credential.*`/`infra.destroy` 等真确认时仍只追加写法提示，不抢规则身份。
+- **命令归属收紧**：归属命令改由 `_unwrap_prefixes` 的解析结果（`seg_base`）判定，仅 `xargs` 例外（它是 `PREFIX_WRAPPERS`，剥前缀后不可见但自己读 stdin）；不再扫描整段所有 token，参数里出现同名文件/子命令（`npm run sort`、`node build.js file`）不再被误当成归属命令。`/usr/bin/xargs`、`sudo -u root grep`、`env LANG=C xargs` 原覆盖不变。
+- **文档校准**（`README.md`）：`stdin.pipe_truncated` 由「会要求确认」改为「直接拒绝（写法错误只有一个改法）」；`agent-rules/base.md` §2 已写明 `</dev/null` 只加在管道首段及越位后果，无需改动。
+- **测试**：`test_pipe_stage_stdin_redirect_requires_confirmation` 改为 `..._is_denied` 并断言 `deny`（补 `sudo -u root grep x </dev/null` 正例）；新增归属断言（`xargs -n 1 echo file`、`env LANG=C xargs echo sort`、`head -n 5 sort` 均报真实读 stdin 的命令）与负例（`npm run sort </dev/null`、`node build.js file </dev/null` 不再命中）；`agent-hooks/test_check_command.py` 244 条通过。
+- **未验证项**：弹窗量下降幅度无真实会话统计；`cmd | node script.js </dev/null` 这类「尾段命令本不读 stdin」的截断写法仍不在守卫范围（本版只收紧归属判定，不扩大匹配面）。
+
 ## 2.22.0 更新说明（2026-12-03）
 
 只改推理深度的确认口径：保留动态选档，但把档位与扩预算/闸口/方案选项合成一次确认，不再拆两轮问。规则正文总量 50989 B（`SKILL.md` + `references/*.md`），棘轮 `MAX_TOTAL` 仍为 `51000`，余 11 B。
