@@ -460,7 +460,7 @@ PY
 
 echo "=== 9. 边界与预算一致性检查 ==="
 "$PYTHON_BIN" - <<'PY'
-import re, sys
+import glob, re, sys
 
 errors = []
 CN = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
@@ -521,7 +521,7 @@ for gate_scope_doc in (
 
 # 核心安全与测试红线防漂移检查。
 redlines = {
-    "easydev/SKILL.md": ("破坏性", "改前不跑既有测试/构建摸底", "端到端测试", "不写单测"),
+    "easydev/SKILL.md": ("破坏性", "改前不跑既有测试/构建摸底", "端到端测试", "不写单测", "不用 mock 隔离内部", "授权在同一任务各阶段有效"),
     "easydev/references/roles.md": ("权限被拒不绕过", "改前不跑既有测试摸底"),
     "easydev/references/engineering.md": ("未完成项不混入通过", "端到端测试", "不用 mock 隔离内部"),
 }
@@ -531,8 +531,40 @@ for path, needles in redlines.items():
         if needle not in body:
             errors.append(f"{path} 缺少核心红线短语: {needle!r}")
 
+# 单源口径：派发重试只在 environment.md 定义；F 定义在 SKILL 与 parallel 两处措辞一致。
+RETRY_NEEDLES = ("重试 1 次", "零重试")
+for needle in RETRY_NEEDLES:
+    if needle not in read("easydev/references/environment.md"):
+        errors.append(f"environment.md 缺少派发重试口径：{needle!r}")
+RETRY_RE = re.compile(
+    r"(?:超时|限流)[^。；\n]{0,12}(?:重试|重连|再试|重新派发)"
+    r"|(?:重试|重连)[^。；\n]{0,6}[0-9一二两三四五六七八九十]+\s*次"
+    r"|(?:派发|分派)[^。；\n]{0,4}(?:再试|重派|重新派发)"
+)
+for path in ["easydev/SKILL.md", *sorted(glob.glob("easydev/references/*.md"))]:
+    if path.endswith("references/environment.md"):
+        continue
+    for hit in RETRY_RE.finditer(read(path)):
+        errors.append(f"{path} 自定派发重试口径：{hit.group(0)!r}，应链接 environment.md#分派与生效核对")
+for path in ("easydev/SKILL.md", "easydev/references/parallel.md"):
+    if not re.search(r"`F`\s*写文件(?=[、/，,）)])", read(path)):
+        errors.append(f"{path} 缺少统一的 F 定义（`F` 写文件）")
+
+# 技能引用的 §N 必须是根 AGENTS.md 中实际存在的章节（含裸 §N 与范围写法）。
+headings = set(re.findall(r"^## ([0-9]+)\.", read("AGENTS.md"), re.MULTILINE))
+for path in [
+    "easydev/SKILL.md",
+    "easydev/README.md",
+    *sorted(glob.glob("easydev/references/*.md")),
+]:
+    for num in re.findall(r"§\s*([0-9]+)", read(path)):
+        if num not in headings:
+            errors.append(f"{path} 引用了不存在的 AGENTS.md §{num}")
+    for bad in re.finditer(r"§\s*[^0-9\s]", read(path)):
+        errors.append(f"{path} § 引用须用 ASCII 数字（{bad.group(0)!r}）")
+
 if not errors:
-    print("OK: gate 口径与核心安全/测试红线检查通过")
+    print("OK: gate 口径、单源定义、§ 引用与核心安全/测试红线检查通过")
 
 if errors:
     for err in errors:
@@ -542,7 +574,7 @@ PY
 
 echo "=== 10. 规则文档总量棘轮 ==="
 # 范围只含 SKILL.md 与 references/*.md（运行时实际下发的规则正文）；维护材料与 README 不计。
-MAX_TOTAL=51000
+MAX_TOTAL=50800
 TOTAL=$(cat easydev/SKILL.md easydev/references/*.md | tr -d '\r' | wc -c | tr -d ' ')
 echo "规则文档总字节: $TOTAL (棘轮上限: $MAX_TOTAL)"
 if [ "$TOTAL" -gt "$MAX_TOTAL" ]; then

@@ -11,6 +11,7 @@ import argparse
 import fcntl
 import json
 import os
+import re
 import sys
 import tempfile
 from datetime import datetime, timezone
@@ -92,6 +93,15 @@ def main() -> int:
     init_cmd = sub.add_parser("init", help="创建任务账本")
     init_cmd.add_argument("--dir", required=True, help="任务目录")
     init_cmd.add_argument("--task", default="", help="任务摘要")
+    init_cmd.add_argument("--d", type=int, default=0, help="继承的已用设计审查轮次（如 normal 转 full）")
+    init_cmd.add_argument("--r", type=int, default=0, help="继承的已用施工审核轮次（如 normal 转 full）")
+    init_cmd.add_argument(
+        "--attempt",
+        action="append",
+        default=[],
+        metavar="ISSUE=USED",
+        help="继承的已用尝试次数，可重复（如 normal 转 full）",
+    )
 
     bump_cmd = sub.add_parser("bump", help="递增计数，达上限时以 3 退出")
     bump_cmd.add_argument("kind", choices=("d", "r", "attempt"))
@@ -116,16 +126,45 @@ def main() -> int:
         path = os.path.join(args.dir, LEDGER)
         if os.path.exists(path):
             sys.exit(f"Error: {path} 已存在，拒绝覆盖")
+        counters = {"d": args.d, "r": args.r}
+        for kind, used in counters.items():
+            if not 0 <= used <= CAPS[kind]:
+                sys.exit(f"Error: --{kind} 须在 0..{CAPS[kind]} 之间（收到 {used}）")
+        attempts = {}
+        for item in args.attempt:
+            if item.count("=") != 1:
+                sys.exit(f"Error: --attempt 须为 ISSUE=USED（收到 {item!r}）")
+            issue, raw = item.split("=")
+            if not issue:
+                sys.exit(f"Error: --attempt 问题号不能为空（收到 {item!r}）")
+            if not re.fullmatch(r"[0-9]+", raw):
+                sys.exit(f"Error: --attempt 次数须为整数（收到 {item!r}）")
+            used = int(raw)
+            if not 0 <= used <= CAPS["attempt"]:
+                sys.exit(f"Error: --attempt 次数须在 0..{CAPS['attempt']} 之间（收到 {item!r}）")
+            if issue in attempts:
+                sys.exit(f"Error: --attempt 问题号重复：{issue}")
+            attempts[issue] = used
         data = {
             "version": 1,
             "task": args.task,
             "created_at": now(),
             "updated_at": now(),
             "caps": dict(CAPS),
-            "counters": {"d": 0, "r": 0},
-            "attempts": {},
+            "counters": counters,
+            "attempts": attempts,
             "events": [],
         }
+        if any(counters.values()) or attempts:
+            inherited = {"d": args.d, "r": args.r, "attempt": attempts}
+            data["events"].append(
+                {
+                    "at": data["created_at"],
+                    "kind": "init",
+                    "issue": None,
+                    "note": json.dumps(inherited, ensure_ascii=False, sort_keys=True),
+                }
+            )
         save(args.dir, data)
         print(json.dumps(data, ensure_ascii=False, indent=2))
         return 0

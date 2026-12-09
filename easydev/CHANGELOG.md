@@ -2,6 +2,22 @@
 
 版本变更记录。最近一次更新见 [README](README.md)。
 
+## 2.23.0 更新说明（2026-12-09）
+
+对照全局 `AGENTS.md` 收敛冲突与歧义，并让 `normal` 转 `full` 的已用轮次可落盘。规则正文总量 50989 → 50740 B，棘轮 `MAX_TOTAL` 由 `51000` 收紧为 `50800`（同步脑图）。
+
+- **授权范围**（`SKILL.md`）：「授权跨阶段有效」改为「授权在同一任务各阶段有效，换无关任务须重取」，与全局 §1 一致，并纳入红线门禁。
+- **测试层级**：全局 `agent-rules/profiles/default.md` §6 增加「`quick` 与局部改动可按仓库约定与失败风险自判测试层级（补单测须说明理由）」并重新合成 `AGENTS.md`，技能与全局不再互相矛盾；`quick` 核心保留「不用 mock 隔离内部」，`README`/脑图描述同步；`engineering.md` 底线拆为「测试层级按 §6、安全与授权不让渡」。
+- **写入者作用域**：`SKILL.md` 首句改为「`quick` 单写由主代理；`normal`/`full` 写入者见 workflow」；`normal` 单写显式引用「角色与写入者」；`README` 两处旧口径与模型配置同步。
+- **模型核实范围**：`SKILL.md`/`environment.md` 由「除无委派 quick/gate/只读路径外」改为「除 `gate` 外，凡触发委派（含只读片与审查）」；`environment.md` 补 `quick` 单写不委派、角色模型经 `subagent.model` 传入、Pi 无 `designer` 时用 `delegate` 承载。
+- **派发重试单源**：`environment.md` 定义「超时/限流重试 1 次；派发失败与宿主熔断零重试」，`parallel.md` 改为链接；`workflow.md` 删去「工具连重连 >2 次」，计数口径改为「以 `ledger.py` 为准，normal 升级时 `init` 继承」。
+- **分流口径**：`F` 统一为「写文件」；第二视角信号①改为「纯内部新增不命中，新增对外 API/CLI/配置项仍命中」；`quick` 验证补「改后跑受影响快速检查」；`V` 定义明确为不参与片数公式的验证批次；验收缺口按 `P1` 必关处置。
+- **去内部重复**：`engineering.md` 的多写红绿前置改链接 `parallel.md`、验证调度改链接 `SKILL.md`、stdin/后台/超时改遵全局 §2、代码质量判据收敛为 §5 增量；`workflow.md` 交接模板与报告节去重复字段。
+- **账本**（`scripts/ledger.py`）：`init` 新增 `--d`/`--r`/`--attempt` 初值（0..上限）；`--attempt` 拒绝多等号、Unicode 数字、空值与重复问题号，格式错与越界分开报错，失败不建账；有继承时记 `init` 事件；`workflow.md` normal 转 full 写明完整命令。
+- **门禁**（`scripts/check.sh` §9）：派发重试单源扩展到全部 references（仅 environment.md 可定义，识别「重试一次」等中文数字），`F` 定义改正则精确匹配，技能内 `§N`（含裸引用与范围）改 ASCII 数字并纳入 `easydev/README.md`，SKILL 红线补「不用 mock 隔离内部」。
+- **测试**：`scripts/test_ledger.py` 新增轮次/尝试继承与越界、格式、重复拒绝用例（改前因 `unrecognized arguments` 失败，改后通过）。
+- **验证**：`bash scripts/check.sh` 全部门禁通过（268 项测试）；§9 重试/`F`/`§N` 门禁经变异样本抽检均能报错，样本已还原。
+
 ## 2.22.1 更新说明（2026-12-03）
 
 把 `stdin.pipe_truncated` 从「高风险操作确认」降为直接拒绝，并修掉它的命令归属误判。规则正文总量不变（`SKILL.md` + `references/*.md` 仍为 50989 B），棘轮 `MAX_TOTAL` 仍为 `51000`。

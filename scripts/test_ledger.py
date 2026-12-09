@@ -60,6 +60,61 @@ def test_status_reports_remaining_and_init_refuses_overwrite(tmp_path: Path) -> 
     assert read(tmp_path)["counters"]["r"] == 1
 
 
+def test_init_inherits_used_rounds_and_rejects_out_of_range(tmp_path: Path) -> None:
+    proc = run("init", "--dir", str(tmp_path), "--r", "2", "--d", "1")
+    assert proc.returncode == 0, proc.stderr
+    data = read(tmp_path)
+    assert data["counters"] == {"d": 1, "r": 2}
+    assert [event["kind"] for event in data["events"]] == ["init"]
+
+    remaining = json.loads(run("status", "--dir", str(tmp_path)).stdout)["remaining"]
+    assert remaining == {"d": 2, "r": 3, "stage_review": 1, "attempt": {}}
+    assert run("bump", "r", "--dir", str(tmp_path)).returncode == 0
+    assert read(tmp_path)["counters"]["r"] == 3
+
+    for bad in (("--r", "6"), ("--d", "-1")):
+        other = tmp_path / bad[0].strip("-") / bad[1]
+        other.mkdir(parents=True)
+        rejected = run("init", "--dir", str(other), *bad)
+        assert rejected.returncode != 0
+        assert not (other / "ledger.json").exists()
+
+
+def test_init_inherits_attempts_and_rejects_invalid(tmp_path: Path) -> None:
+    proc = run("init", "--dir", str(tmp_path), "--attempt", "P1-a=2", "--attempt", "P2-b=3")
+    assert proc.returncode == 0, proc.stderr
+    assert read(tmp_path)["attempts"] == {"P1-a": 2, "P2-b": 3}
+
+    remaining = json.loads(run("status", "--dir", str(tmp_path)).stdout)["remaining"]
+    assert remaining["attempt"] == {"P1-a": 1, "P2-b": 0}
+    assert run("bump", "attempt", "--dir", str(tmp_path), "--issue", "P2-b").returncode == 3
+    assert run("bump", "attempt", "--dir", str(tmp_path), "--issue", "P1-a").returncode == 0
+    assert read(tmp_path)["attempts"]["P1-a"] == 3
+
+    for bad in (
+        ("P1-a", "no-sep"),
+        ("P1-a=4", "over-cap"),
+        ("=1", "no-issue"),
+        ("P1-a=2=3", "extra-sep"),
+        ("P1-a=²", "unicode-digit"),
+        ("P1-a=", "empty-count"),
+        ("P1-a= 2", "space"),
+    ):
+        other = tmp_path / "bad" / bad[1]
+        other.mkdir(parents=True)
+        rejected = run("init", "--dir", str(other), "--attempt", bad[0])
+        assert rejected.returncode != 0
+        assert not (other / "ledger.json").exists()
+
+    dup = tmp_path / "bad" / "dup"
+    dup.mkdir(parents=True)
+    rejected = run(
+        "init", "--dir", str(dup), "--attempt", "P1-a=1", "--attempt", "P1-a=2"
+    )
+    assert rejected.returncode != 0
+    assert not (dup / "ledger.json").exists()
+
+
 def test_concurrent_increments_do_not_lose_updates(tmp_path: Path) -> None:
     run("init", "--dir", str(tmp_path))
 
