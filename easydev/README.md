@@ -1,8 +1,8 @@
 # EasyDev
 
-当前版本：`2.23.0`
+当前版本：`2.24.0`
 
-EasyDev 按实际风险组织编码、设计、排障与审查。入口轻量（≤5000 字节），仅 `M≤1 ∧ Q≤1` 的普通单写 quick 零外链闭环，详细规则按需读取；`quick` 单写由主代理，`normal`/`full` 写入者按角色配置，全档位按规模必答与质量闸决定并发。
+EasyDev 按实际风险组织编码、设计、排障与审查。入口轻量（≤5500 字节），仅 `M≤1 ∧ Q≤1` 的普通单写 quick 零外链闭环，详细规则按需读取；`quick` 单写由主代理，`normal`/`full` 写入者按角色配置，全档位按规模必答与质量闸决定并发。
 
 ## 使用
 
@@ -56,9 +56,9 @@ EasyDev 的设计围绕三个核心问题展开：**如何让低风险任务零�
 
 ### 1. 渐进式披露（Progressive Disclosure）
 
-为避免每次启动都把数万字节的编排与审查细则塞入上下文，EasyDev 采用 **L0 → L1 → L2 三级按需加载架构**，将常驻规则压缩在 `≤ 5000 B` 的入口文件内，仅在任务复杂度或角色职责触发时才加载对应模块：
+为避免每次启动都把数万字节的编排与审查细则塞入上下文，EasyDev 采用 **L0 → L1 → L2 三级按需加载架构**，将常驻规则压缩在 `≤ 5500 B` 的入口文件内，仅在任务复杂度或角色职责触发时才加载对应模块：
 
-- **L0 入口常驻层（[SKILL.md](SKILL.md)，≤ 5000 B）**：包含角色边界声明、四问快速分流表、开工调查底线、`quick` 完整执行核心（最小改动、默认端到端测试、项目脚本验证、3 次修复预算与交付自查）以及模块路由表。**仅 `M≤1 ∧ Q≤1` 的普通单写 `quick` 仅凭 `SKILL.md` 闭环（零额外引用加载）；命中 `M≥2`/`Q≥2` 时必补读 `parallel`/`environment`/`roles`。**
+- **L0 入口常驻层（[SKILL.md](SKILL.md)，≤ 5500 B）**：包含角色边界声明、四问快速分流表、开工调查底线、`quick` 完整执行核心（最小改动、默认端到端测试、项目脚本验证、3 次修复预算与交付自查）以及模块路由表。**仅 `M≤1 ∧ Q≤1` 的普通单写 `quick` 仅凭 `SKILL.md` 闭环（零额外引用加载）；命中 `M≥2`/`Q≥2` 时必补读 `parallel`/`environment`/`roles`。**
 - **L1 编排与环境层（进入非 `quick` 路径或分派子代理时加载）**：
   - [environment.md](references/environment.md)：读取 `~/.config/easydev/models.json`（或对话指定的模型配置文件），核实 `developer` / `reviewer` / `designer` 角色配置、工作区脏改动快照与宿主委派能力。
   - [workflow.md](references/workflow.md)：定义 `normal`、`full` 与 `gate` 编排、三态风险分类、两本账（`d/3`、`r/5`）与尝试预算及任务账本 `ledger.json`（由 `scripts/ledger.py` 维护）。
@@ -66,14 +66,14 @@ EasyDev 的设计围绕三个核心问题展开：**如何让低风险任务零�
 - **L2 专项细则层（按当前动作与高风险触发条件加载）**：
   - [parallel.md](references/parallel.md)：`F/M/Q → W/R/Rev` 判片公式（`V` 为独立验证批次）与 `K_ind` 阈值、质量闸与隔离分层、`S1`–`S5` 合法串行、审查流水线与相对成本披露。
   - [design.md](references/design.md)：高代价歧义的选项式澄清与按需深度追问、独立设计环节 5 项触发门控、`design.md`（`v1 → vN`）施工闸与多方案（`C1/C2`）并发探索。
-  - [engineering.md](references/engineering.md)：最小充分实现 6 步序、代码质量判据（边界校验、直线式结构、禁逃生舱）、红绿测试纪律、排障与重构专项规范。
+  - [engineering.md](references/engineering.md)：最小充分实现（选型遵 `AGENTS.md` §5）、代码质量判据（边界校验、直线式结构、禁逃生舱）、红绿测试纪律、排障与重构专项规范。
   - [review.md](references/review.md)：审查三问、轻/标准/深三档审查强度、证据纪律（P0–P3 必须给出具体触发输入/状态与失败路径）、不可信代码沙箱隔离与全仓 `audit` 分片规程。
 
 #### 执行路径 / 角色 × 按需加载矩阵
 
 | 执行路径 / 角色实例 | L0：`SKILL.md` | L1：`environment` / `workflow` / `roles` | L2：`parallel` / `design` / `engineering` / `review` | 设计目的 |
 | --- | --- | --- | --- | --- |
-| **主代理 · `quick`** | 必读 | 默认不读（仅入口自问句成立时才读 `workflow.md`；`M≥2`/`Q≥2` 时必读 `environment.md` 与 `roles.md`） | 默认不读（`M≥2`/`Q≥2` 必读 `parallel.md`；仅涉及性能声明或未知外部验证能力时按锚点定向补读 `engineering.md`） | 极速闭环，零编排税 |
+| **主代理 · `quick`** | 必读 | 默认不读（仅入口自问句成立时才读 `workflow.md`；`M≥2`/`Q≥2` 时必读 `environment.md` 与 `roles.md`） | 默认不读（`M≥2`/`Q≥2` 必读 `parallel.md`；仅涉及性能声明或未知外部能力探测时按锚点定向补读 `engineering.md`） | 极速闭环，零编排税 |
 | **主代理 · `normal`** | 必读 | 读 `environment.md`（核实模型）+ `workflow.md`（分流与 `normal` 编排） | 读 `parallel.md`（`M≥2`/`Q≥2`/`F≥6`）；主代理自写时读 `engineering.md` | 轻量引入独立第二视角，不建重型账本 |
 | **主代理 · `full`** | 必读 | 读 `environment.md` + `workflow.md`（用 `scripts/ledger.py` 建 `ledger.json` 账本） | 读 `design.md#启用门控`；需并行分片时读 `parallel.md`；主代理自任开发时读 `engineering.md` | 完整门控闭环与预算强约束 |
 | **主代理 · `gate`** | 必读 | 读 `workflow.md#gate-模式`（设计审查闸与待终审态）；不按 `models.json` 委派角色 | 读 `design.md#设计审查与建议通道` | 外部设计交接：先审设计再开发自验，不建内部 `r/5` |
@@ -115,7 +115,7 @@ EasyDev 以**按角色配置决定写入者、按规模必答与质量闸决定�
 
 ## 架构与运作全景脑图
 
-![EasyDev 2.23.0 架构与上下文交接全景：渐进式披露、规模必答分流、三角色隔离、两本账预算与无损上下文交接](assets/easydev-mindmap.svg)
+![EasyDev 2.24.0 架构与上下文交接全景：渐进式披露、规模必答分流、三角色隔离、两本账预算与无损上下文交接](assets/easydev-mindmap.svg)
 
 ## 模型配置
 
@@ -160,7 +160,7 @@ cat ~/.config/easydev/models.json
 
 | 事项 | 要点 | 权威位置 |
 | --- | --- | --- |
-| 测试与验证 | 复用既有检查，默认端到端测试（`quick` 按仓库约定自判层级）；项目脚本驱动；无 CI/旧记录时纯重构可单次对照；纯文档免跑代码检查 | [验证调度与证据](references/engineering.md#验证调度与证据)、[测试硬约束与选择](references/engineering.md#测试硬约束与选择) |
+| 测试与验证 | 复用既有检查，默认用户视角端到端测试（`quick` 按仓库约定与失败风险自判层级），解析/金额/安全/防数据丢失非平凡逻辑须留仓库内自动化回归检查；项目脚本驱动；无 CI/旧记录时纯重构可单次对照；纯文档免跑代码检查 | [验证调度与证据](references/engineering.md#验证调度与证据)、[测试硬约束与选择](references/engineering.md#测试硬约束与选择) |
 | 交付闭环 | `quick` 自查；`normal` 定向审查；`full` 门控闭环；`gate` 停待终审 | [完成边界](references/engineering.md#完成边界) |
 | 文档校准 | 对外行为或契约变化时，在项目既有位置就地校准并单列状态 | [完成边界](references/engineering.md#完成边界) |
 | 经验沉淀 | `full`/`debug` 结案可选：经用户确认后把 1–3 行结论追加到目标仓库 `AGENTS.md` 或 `.easydev/notes.md` | [完成边界](references/engineering.md#完成边界) |

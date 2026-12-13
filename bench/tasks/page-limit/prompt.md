@@ -1,0 +1,1 @@
+实现 `app/paginate.py` 的 `paginate(items, page, per_page=20, max_per_page=100)`：`per_page` 超过 `max_per_page` 时先截断为 `max_per_page`，再按截断后的每页条数返回第 `page` 页（从 1 开始）的元素列表；`page < 1`、`per_page < 1` 或 `max_per_page < 1` 时抛 `ValueError`。

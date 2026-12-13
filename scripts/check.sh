@@ -12,13 +12,13 @@ if ! "$PYTHON_BIN" -c 'import yaml, pytest' </dev/null >/dev/null 2>&1; then
   exit 1
 fi
 
-echo "=== 1. 已跟踪文件行尾空白检查（不依赖提交深度） ==="
-# 直接扫描已跟踪文本文件：浅克隆（fetch-depth=1）或干净工作区都不会退化为空检查。
+echo "=== 1. 已跟踪与未跟踪文件行尾空白检查（不依赖提交深度） ==="
+# 直接扫描已跟踪与未忽略的未跟踪文本文件：浅克隆（fetch-depth=1）或干净工作区都不会退化为空检查。
 # 新增文件类型时同步补充扩展名，否则该类型不受门禁覆盖。
 # *.patch 等格式文件含语义化行尾空格，不纳入扫描。
 WS_PATHS=('*.md' '*.sh' '*.yml' '*.yaml' '*.json' '*.py' '*.ts' '*.svg' '*.txt' '*.ini')
 ws_status=0
-ws_report="$(git grep -nI -E $'[ \t]+$' -- "${WS_PATHS[@]}")" || ws_status=$?
+ws_report="$(git grep --untracked -nI -E $'[ \t]+$' -- "${WS_PATHS[@]}")" || ws_status=$?
 if [ "$ws_status" -gt 1 ]; then
   echo "Error: git grep 执行失败 (exit $ws_status)" >&2
   exit 1
@@ -33,6 +33,7 @@ echo "OK: 已跟踪文件与工作区均无行尾空白或冲突标记"
 
 echo "=== 2. SKILL.md 体量与 Frontmatter 校验 ==="
 # 体量上限包含 UTF-8 正文和 frontmatter，防止入口重新膨胀。
+EASYDEV_MAX_SIZE=5500
 for SKILL_FILE in */SKILL.md; do
   SKILL_NAME="${SKILL_FILE%/SKILL.md}"
   if [ ! -f "$SKILL_FILE" ]; then
@@ -41,7 +42,7 @@ for SKILL_FILE in */SKILL.md; do
   fi
   SKILL_SIZE=$(tr -d '\r' < "$SKILL_FILE" | wc -c | tr -d ' ')
   case "$SKILL_NAME" in
-    easydev) MAX_SIZE=5000 ;;
+    easydev) MAX_SIZE="$EASYDEV_MAX_SIZE" ;;
     *) MAX_SIZE=0 ;;
   esac
   if [ "$MAX_SIZE" -gt 0 ]; then
@@ -236,6 +237,7 @@ files = (
     ["README.md", "AGENTS.md"]
     + sorted(glob.glob("agent-rules/**/*.md", recursive=True))
     + sorted(glob.glob("easydev/**/*.md", recursive=True))
+    + sorted(glob.glob("bench/**/*.md", recursive=True))
 )
 
 file_meta = {f: extract_heading_slugs(f) for f in files}
@@ -274,7 +276,7 @@ echo "=== 5. README bash 代码块语法检查 (bash -n) ==="
 "$PYTHON_BIN" -c '
 import re, subprocess, sys
 
-for readme in ("README.md", "easydev/README.md"):
+for readme in ("README.md", "easydev/README.md", "bench/README.md"):
     with open(readme, "r", encoding="utf-8") as f:
         content = f.read()
 
@@ -519,11 +521,16 @@ for gate_scope_doc in (
     if "重大外部契约/持久数据影响" not in read(gate_scope_doc):
         errors.append(f"{gate_scope_doc} 缺少 gate 对重大外部契约/持久数据影响的排除条件")
 
-# 核心安全与测试红线防漂移检查。
+# 核心安全与测试红线防漂移检查；三处选型减量阶梯必须保持逐字同步。
+CANONICAL_LADDER="不做无人要求的 → 复用仓库已有实现与模式 → 标准库/平台能力 → 已装依赖（不为少写几行引新依赖）→ 一眼能懂的直接写法（以理解与修改成本衡最小代码）"
+for ladder_doc in ("AGENTS.md", "easydev/SKILL.md", "easydev/references/engineering.md"):
+    if CANONICAL_LADDER not in read(ladder_doc):
+        errors.append(f"{ladder_doc} 缺少规范选型减量阶梯或与单源口径不一致")
+
 redlines = {
-    "easydev/SKILL.md": ("破坏性", "改前不跑既有测试/构建摸底", "端到端测试", "不写单测", "不用 mock 隔离内部", "授权在同一任务各阶段有效"),
-    "easydev/references/roles.md": ("权限被拒不绕过", "改前不跑既有测试摸底"),
-    "easydev/references/engineering.md": ("未完成项不混入通过", "端到端测试", "不用 mock 隔离内部"),
+    "easydev/SKILL.md": ("破坏性", "改前不跑既有测试/构建摸底", "仅系统边界防错", "≥2 处真实复用", "低代价模糊需求", "防数据丢失", "端到端测试", "关键失败", "断言可观察行为", "不写单测", "不用 mock 隔离内部", "仓库内自动化回归检查", "授权在同一任务各阶段有效"),
+    "easydev/references/roles.md": ("权限被拒不绕过", "改前不跑既有测试摸底", "limit±1", "能否删或换", "精简建议"),
+    "easydev/references/engineering.md": ("未完成项不混入通过", "系统边界防错", "≥2 处真实复用", "低代价模糊需求", "不手改生成文件", "端到端测试", "不用 mock 隔离内部", "仓库内自动化回归检查"),
 }
 for path, needles in redlines.items():
     body = read(path)
@@ -574,21 +581,35 @@ PY
 
 echo "=== 10. 规则文档总量棘轮 ==="
 # 范围只含 SKILL.md 与 references/*.md（运行时实际下发的规则正文）；维护材料与 README 不计。
-MAX_TOTAL=50800
+MAX_TOTAL=52500
 TOTAL=$(cat easydev/SKILL.md easydev/references/*.md | tr -d '\r' | wc -c | tr -d ' ')
 echo "规则文档总字节: $TOTAL (棘轮上限: $MAX_TOTAL)"
 if [ "$TOTAL" -gt "$MAX_TOTAL" ]; then
   echo "Error: 规则文档总量超过棘轮 ($TOTAL > $MAX_TOTAL)；先删减同等篇幅再新增，或显式调整 MAX_TOTAL。" >&2
   exit 1
 fi
-if ! grep -q "规则总账 ≤ ${MAX_TOTAL} B" easydev/assets/easydev-mindmap.svg; then
-  echo "Error: easydev/assets/easydev-mindmap.svg 的规则总账数值与 MAX_TOTAL=${MAX_TOTAL} 不一致" >&2
+if ! grep -q "规则总账 ≤ ${MAX_TOTAL} B" easydev/assets/easydev-mindmap.svg \
+  || ! grep -q "L0 入口 SKILL.md ≤ ${EASYDEV_MAX_SIZE} B" easydev/assets/easydev-mindmap.svg \
+  || ! grep -q "入口 ≤ ${EASYDEV_MAX_SIZE} B" easydev/assets/easydev-mindmap.svg; then
+  echo "Error: easydev/assets/easydev-mindmap.svg 的规则上限与 scripts/check.sh (${EASYDEV_MAX_SIZE} / ${MAX_TOTAL}) 不一致" >&2
   exit 1
 fi
-echo "OK: 规则文档总量未超棘轮且与脑图一致 ($TOTAL ≤ $MAX_TOTAL)"
+if ! grep -q "≤${EASYDEV_MAX_SIZE} 字节" easydev/README.md \
+  || ! grep -q "≤ ${EASYDEV_MAX_SIZE} B" easydev/README.md; then
+  echo "Error: easydev/README.md 的入口上限与 scripts/check.sh (${EASYDEV_MAX_SIZE} B) 不一致" >&2
+  exit 1
+fi
+# 只需全文记录过当前上限，不要求每个版本段重复：否则下次不发版扩容的常规发版会因本段无数字而自锁。
+for cap in "$EASYDEV_MAX_SIZE" "$MAX_TOTAL"; do
+  if ! grep -Eq "(^|[^0-9])${cap}([^0-9]|$)" easydev/CHANGELOG.md; then
+    echo "Error: easydev/CHANGELOG.md 未记录当前上限 ${cap}（脑图要求「扩容须记 CHANGELOG」）" >&2
+    exit 1
+  fi
+done
+echo "OK: 规则文档总量未超棘轮，脑图/README/CHANGELOG 上限一致 ($TOTAL ≤ $MAX_TOTAL)"
 
-echo "=== 11. Agent Hooks、账本与安装器 CLI 测试 ==="
+echo "=== 11. Agent Hooks、账本、安装器与基准 CLI 测试 ==="
 "$PYTHON_BIN" -c 'import json; json.load(open("agent-hooks/antigravity/hooks.json", encoding="utf-8"))'
-"$PYTHON_BIN" -m pytest agent-hooks/test_check_command.py scripts/test_ledger.py scripts/test_install.py </dev/null
+PYTHONDONTWRITEBYTECODE=1 "$PYTHON_BIN" -m pytest agent-hooks/test_check_command.py scripts/test_ledger.py scripts/test_install.py bench/test_bench.py </dev/null
 
 echo "=== 全部自动化门禁检查通过 ==="

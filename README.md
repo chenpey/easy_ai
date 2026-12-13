@@ -6,7 +6,7 @@
 
 | 名称 | 版本 | 说明 |
 | --- | --- | --- |
-| [EasyDev](easydev/README.md) | 2.23.0 | 面向编码 Agent，按风险组织设计、实施、排障、验证与审查。 |
+| [EasyDev](easydev/README.md) | 2.24.0 | 面向编码 Agent，按风险组织设计、实施、排障、验证与审查。 |
 
 - 技能按标准 `SKILL.md` 分发，安装与使用见对应目录的 README。
 - `agents/openai.yaml` 仅作为 OpenAI/Codex 界面的可选展示元数据，其他宿主可忽略。
@@ -59,9 +59,12 @@ curl -fsSL --max-time 30 https://raw.githubusercontent.com/chenpey/easy_ai/main/
 python3 scripts/install.py --all --apply
 python3 scripts/install.py --all --check
 
-# 运行核心静态门禁（格式、版本、链接、清单与合成一致性、hook/账本/安装器测试；CI 矩阵见 .github/workflows/checks.yml）
+# 运行核心静态门禁（格式、版本、链接、清单与合成一致性、hook/账本/安装器/基准测试；CI 矩阵见 .github/workflows/checks.yml）
 bash scripts/check.sh
 
 # 运行技能安装契约冒烟测试
 bash scripts/smoke-install.sh
+
+# 运行规则效果基准（详见 bench/README.md；需该解释器已装 pytest）
+.venv/bin/python bench/run_bench.py --label default --agent 'pi -p {prompt}'
 ```
