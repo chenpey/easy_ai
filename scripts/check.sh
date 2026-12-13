@@ -528,9 +528,10 @@ for ladder_doc in ("AGENTS.md", "easydev/SKILL.md", "easydev/references/engineer
         errors.append(f"{ladder_doc} 缺少规范选型减量阶梯或与单源口径不一致")
 
 redlines = {
-    "easydev/SKILL.md": ("破坏性", "改前不跑既有测试/构建摸底", "仅系统边界防错", "≥2 处真实复用", "低代价模糊需求", "防数据丢失", "端到端测试", "关键失败", "断言可观察行为", "不写单测", "不用 mock 隔离内部", "仓库内自动化回归检查", "授权在同一任务各阶段有效"),
-    "easydev/references/roles.md": ("权限被拒不绕过", "改前不跑既有测试摸底", "limit±1", "能否删或换", "精简建议"),
-    "easydev/references/engineering.md": ("未完成项不混入通过", "系统边界防错", "≥2 处真实复用", "低代价模糊需求", "不手改生成文件", "端到端测试", "不用 mock 隔离内部", "仓库内自动化回归检查"),
+    "easydev/SKILL.md": ("破坏性", "改前不跑既有测试/构建摸底", "仅系统边界防错", "≥2 处真实复用", "低代价模糊需求", "防数据丢失", "端到端测试", "关键失败", "断言可观察行为", "不写单测", "不用 mock 隔离内部", "仓库内自动化回归检查", "授权在同一任务各阶段有效", "codebase_map.py"),
+    "easydev/references/roles.md": ("权限被拒不绕过", "改前不跑既有测试摸底", "limit±1", "能否删或换", "精简建议", "shortcut:", "约可净减 N 行", "§5 阶梯", "一眼能懂的直接写法"),
+    "easydev/references/engineering.md": ("未完成项不混入通过", "系统边界防错", "≥2 处真实复用", "低代价模糊需求", "不手改生成文件", "端到端测试", "不用 mock 隔离内部", "仓库内自动化回归检查", "shortcut:", "更简等价方案"),
+    "easydev/references/review.md": ("瘦身审计", "约可净减 N 行", "单实现接口"),
 }
 for path, needles in redlines.items():
     body = read(path)
@@ -581,7 +582,7 @@ PY
 
 echo "=== 10. 规则文档总量棘轮 ==="
 # 范围只含 SKILL.md 与 references/*.md（运行时实际下发的规则正文）；维护材料与 README 不计。
-MAX_TOTAL=52500
+MAX_TOTAL=54000
 TOTAL=$(cat easydev/SKILL.md easydev/references/*.md | tr -d '\r' | wc -c | tr -d ' ')
 echo "规则文档总字节: $TOTAL (棘轮上限: $MAX_TOTAL)"
 if [ "$TOTAL" -gt "$MAX_TOTAL" ]; then
@@ -610,6 +611,6 @@ echo "OK: 规则文档总量未超棘轮，脑图/README/CHANGELOG 上限一致 
 
 echo "=== 11. Agent Hooks、账本、安装器与基准 CLI 测试 ==="
 "$PYTHON_BIN" -c 'import json; json.load(open("agent-hooks/antigravity/hooks.json", encoding="utf-8"))'
-PYTHONDONTWRITEBYTECODE=1 "$PYTHON_BIN" -m pytest agent-hooks/test_check_command.py scripts/test_ledger.py scripts/test_install.py bench/test_bench.py </dev/null
+PYTHONDONTWRITEBYTECODE=1 "$PYTHON_BIN" -m pytest agent-hooks/test_check_command.py agent-hooks/test_codebase_map.py scripts/test_ledger.py scripts/test_install.py bench/test_bench.py </dev/null
 
 echo "=== 全部自动化门禁检查通过 ==="

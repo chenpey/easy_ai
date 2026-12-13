@@ -33,6 +33,7 @@ def test_explicit_hosts_install_and_check(tmp_path: Path) -> None:
     assert (skill / "scripts" / "ledger.py").is_file()
     assert (tmp_path / ".pi" / "agent" / "AGENTS.md").is_symlink()
     assert (tmp_path / ".gemini" / "config" / "hooks.json").is_file()
+    assert (tmp_path / ".config" / "agent-hooks" / "codebase_map.py").is_file()
     assert not (tmp_path / ".codex").exists()
 
     check = run(tmp_path, "--all", "--hosts", "pi,antigravity", "--check")
@@ -78,6 +79,16 @@ def test_check_reports_tampered_target(tmp_path: Path) -> None:
     target = tmp_path / ".pi" / "agent" / "AGENTS.md"
     target.unlink()
     target.write_text("被改过\n", encoding="utf-8")
+
+    proc = run(tmp_path, "--rules", "--hosts", "pi", "--check")
+    assert proc.returncode == 1
+    assert "DIFF" in proc.stderr
+
+
+def test_check_reports_tampered_shared_hook(tmp_path: Path) -> None:
+    assert run(tmp_path, "--rules", "--hosts", "pi", "--apply").returncode == 0
+    target = tmp_path / ".config" / "agent-hooks" / "codebase_map.py"
+    target.write_text("# tampered\n", encoding="utf-8")
 
     proc = run(tmp_path, "--rules", "--hosts", "pi", "--check")
     assert proc.returncode == 1

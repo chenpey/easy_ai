@@ -9,6 +9,10 @@
       {
         "source": "agent-hooks/check_command.py",
         "target": "~/.config/agent-hooks/check_command.py"
+      },
+      {
+        "source": "agent-hooks/codebase_map.py",
+        "target": "~/.config/agent-hooks/codebase_map.py"
       }
     ],
     "hosts": {

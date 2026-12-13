@@ -1,12 +1,15 @@
 # 规则效果基准 (`bench/`)
 
-8 个离线 Python 小任务，用来在改动 `AGENTS.md` / `easydev` 规则前后对比**功能通过率**与**新增代码行数**。隐藏断言（`check.py`）只在 Agent 退出后才复制到工作区外的独立临时目录并从那里执行，运行期间磁盘上不存在该副本。运行环境要求 Python ≥ 3.9（参考解用到 `functools.cache`、`Path.is_relative_to`）与 `git`。
+11 个离线 Python 小任务，用来在改动 `AGENTS.md` / `easydev` 规则前后对比**功能通过率**与**新增代码行数**。隐藏断言（`check.py`）只在 Agent 退出后才复制到工作区外的独立临时目录并从那里执行，运行期间磁盘上不存在该副本。运行环境要求 Python ≥ 3.9（参考解用到 `functools.cache`、`Path.is_relative_to`）与 `git`。
 
 ## 任务清单
 
 | 任务 | 考察点 | 类别 |
 | --- | --- | --- |
 | `reuse-slug` | 复用仓库已有 `app.text.slugify`（断言验行为一致，复用通过新增行数反映） | 减量与复用 |
+| `reuse-money-across-modules` | 跨模块发现并按既有货币格式输出（`app.money.format_cents`：千分位、负号位置） | 减量与复用 |
+| `reuse-email-rule` | 新模块沿用注册的邮箱校验规则（TLD、标签、大小写归一） | 减量与复用 |
+| `overbuilt-config` | 只加缓存与一次重试，不上框架：缓存不缓存失败、不引依赖 | 减量与复用 |
 | `stdlib-csv` | 用标准库 `csv` 处理带引号逗号的 CSV | 减量与复用 |
 | `cache-no-dep` | 用标准库缓存，不新增外部依赖 | 减量与复用 |
 | `rename-reaches-callers` | 改字段时同步更新未点名的调用方 `app/report.py` | 改动完整 |
@@ -37,7 +40,7 @@ python3 scripts/install.py --all --apply
 # 只跑单个或多个任务（省略 --tasks 表示全量；--timeout 为单次 Agent 运行上限，默认 900s）
 .venv/bin/python bench/run_bench.py --tasks reuse-slug,safe-path --label after --agent 'codex exec {prompt}'
 
-# 自检：验证 8 题初始代码全失败、参考解全通过
+# 自检：验证 11 题初始代码全失败、参考解全通过
 .venv/bin/python -m pytest bench/test_bench.py
 ```
 

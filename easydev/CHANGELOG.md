@@ -2,6 +2,20 @@
 
 版本变更记录。最近一次更新见 [README](README.md)。
 
+## 2.25.0 更新说明（2026-12-13）
+
+对照 ponytail v5 的「最少必要代码」实践补四类工程抓手：开工前的代码库地图、让减量阶梯直达开发/审查子代理、允许一句话劝退并给刻意简化留标准锚点、可量化的瘦身审计与多文件基准题。规则正文总量 52357 → 53594 B（`SKILL.md` **-215 B 至 5284 B**（无损压缩）、`engineering.md` +337 B、`roles.md` +460 B、`review.md` +655 B，净增 1237 B）；`SKILL.md` 上限维持 `5500`（余 216 B），总账棘轮 `MAX_TOTAL` 由 `52500` 上调为 `54000`（同步 `easydev/README.md` 与 `easydev/assets/easydev-mindmap.svg`）。2.24.0 收尾余额仅 143 B，已无法在不删安全条款的前提下容纳新条款，故明确扩容并记录理由；全局 `agent-rules/profiles/default.md` §5 同步「更简等价方案先一句话提示」并重新合成 `AGENTS.md`（规则正文之外，不占双上限）。
+
+- **代码库地图**（`agent-hooks/codebase_map.py`，新增）：只读、零依赖；`git ls-files`（`-c core.quotepath=false` 保留中文路径，含未跟踪未忽略文件；根在仓库内即可用，子目录下路径相对 cwd 且 `.gitignore` 仍生效）或限深遍历取源文件，跳过依赖/构建/测试/生成文件、根外软链与控制字符路径（保留空格等合法路径），按字节预算（默认 4096，`--budget` 可调）优先共享目录（util/lib/service 等），每个目录一行列出顶层 `def`/`class`/`export` 等符号。经 `scripts/sync-manifest.json` 的 `rules.shared` 部署到 `~/.config/agent-hooks/codebase_map.py`；`SKILL.md#开始工作` 与 `roles.md#开发角色` 各写一行开工调用（含 `</dev/null` 与「不可用则 `git ls-files` + `rg`」回退），不注入会话上下文，避免每次会话固定 token 税。
+- **开发角色减量直达**（`roles.md#开发角色`）：内联一行 §5 阶梯（不做 → 复用已有 → 标准库/平台 → 已装依赖 → 一眼能懂的直接写法，与权威单源逐字一致并纳入红线门禁），未读全局 `AGENTS.md` 的写片也有约束；`engineering.md` 增「删除优于新增」与「用户需求有明显更简等价方案时先一句话提示并按其选择执行，不擅自缩减明确需求」，全局 `agent-rules/profiles/default.md` §5 同口径并发散到 `AGENTS.md`，只提示、不越权替用户砍需求。
+- **刻意简化留痕**（`engineering.md`、`roles.md#审查角色`、`review.md`）：省略缓存/分片/并发等能力时留中性注释 `shortcut: <当前上限>, <升级触发条件>`，`rg -n 'shortcut:'` 即可盘点，不新增命令；带触发条件的简化按决策而非缺陷审，触发条件满足才升级为缺陷；精简 `[建议]` 附「约可净减 N 行」。
+- **瘦身审计**（`review.md#2-审查类型与全仓审计` 新增小节）：`audit lean` / `review lean` 显式启用，只读、安全与正确性优先不变，本专档允许翻历史债；四类清单（死代码与未使用导出/配置、单实现接口与只转发封装、手写标准库或平台能力、可合并近似实现）逐条给位置、替换依据与可净减行数并按体量排序；无替换证据的删除只记待验证。
+- **基准扩容**（`bench/`）：8 → 11 题，新增 `reuse-money-across-modules`（跨模块复用货币格式，负号位置与千分位是判别点）、`reuse-email-rule`（新模块沿用注册邮箱规则，`a@b`/缺 TLD 是判别点）、`overbuilt-config`（只加缓存与一次重试：缓存不缓存失败、失败重试一次、不新增依赖）；`bench/test_bench.py` 题数断言同步为 11，`bench/README.md` 同步题数与任务表。
+- **门禁**（`scripts/check.sh`）：§2 维持 `5500`、§10 改为 `54000`；§9 红线补 `codebase_map.py`、`shortcut:`、`约可净减 N 行`、`瘦身审计`、`一眼能懂的直接写法` 等防漂移短语；§11 纳入 `agent-hooks/test_codebase_map.py`。
+- **审计修复**（对照独立审计）：`codebase_map.py` 修中文路径被 `core.quotepath` 转义丢弃、Monorepo 子目录误退遍历丢 `.gitignore`、含空格路径被白名单误杀、尾斜杠深度偏差；`roles.md` 阶梯收敛回权威五步并补「不可用则」回退；`overbuilt-config` 的隐藏检查改用真实文件与 `Path.read_text` 注入，不再误杀 `Path(path)`/`str(path)` 规范化缓存键，prompt 明示「失败不缓存」；`test_large_tree` 只断言早停前有输出且耗时受限；隐藏检查按 `resolve()` 比较软链路径，`codebase_map.py` 在子树全被忽略时不再回退遍历。`SKILL.md` 无损压缩（重复链接、重复条件句、按需加载表改列表、约束句合并），压缩后 5284 B，低于 2.24.0 的 5499 B。
+- **验证**：`bash scripts/check.sh` 全部 11 项门禁通过（`SKILL.md 5284 ≤ 5500 B`、总账 `53594 ≤ 54000 B`、292 项测试通过）；`bash scripts/smoke-install.sh` 通过。代码库地图在本仓库实测 0.08 秒；`agent-hooks/test_codebase_map.py` 覆盖符号提取、跳过依赖/测试/夹具、字节预算与共享目录优先、非 git 目录回退、未跟踪未忽略文件、中文与含空格路径、子目录 `.gitignore`、全忽略子树不回退、根外软链不读取、尾斜杠根、大目录时限与预算过小诊断；`scripts/test_install.py` 新增「共享 hook 已部署」与「篡改 `codebase_map.py` 后 `--check` 报 DIFF」两项。新增三题分别以 noop 与参考解单向核对（`0/1` vs `1/1`），随 `bench/test_bench.py` 全量 11 题回归。
+- **未验证项**：ponytail 式 SessionStart 自动注入未实现：它需要宿主扩展与每会话固定 token 预算，本轮改为规则触发的按需执行，复用命中率提升幅度无真实会话 A/B 数据。3～5 轮多轮 A/B 未跑：需先 `install.py --all --apply` 把新规则同步到宿主且有真实模型配额，本轮宿主仍是旧版。`codebase_map.py` 用正则提取，漏嵌套/动态定义；极大仓在总时限内可能只覆盖部分目录。`SKILL.md` 余 216 B、总账余 406 B，下一次增长仍须先删减或明确扩容。
+
 ## 2.24.0 更新说明（2026-12-13）
 
 将选型减量阶梯收敛为规范句式写入全局 `AGENTS.md` §5，并在 `SKILL.md` 与 `engineering.md` 逐字同步（兼顾 `quick` 只读本页与 `--skills --apply` 独立安装），给 `normal`/`full` 审查统一补「临界值与精简」检查，并新增 8 题离线规则效果基准（`bench/`）。规则正文总量 50740 → 52357 B（`SKILL.md` +517 B 至 5499 B、`engineering.md` +735 B、`roles.md` +289 B、`review.md` +76 B，净增 1617 B）；将 `SKILL.md` 上限 `EASYDEV_MAX_SIZE` 由 `5000` 上调为 `5500`、总账棘轮 `MAX_TOTAL` 由 `50800` 上调为 `52500`（理由是逐字同步的规范阶梯与新增限定需要真实字节，压缩既有安全与测试条款的代价更高；同步 `easydev/README.md` 与 `easydev/assets/easydev-mindmap.svg`）。

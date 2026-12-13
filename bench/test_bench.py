@@ -57,7 +57,7 @@ def run_cli(*args, env=None):
 
 
 def test_unmodified_repos_all_fail(tmp_path):
-    assert len(EXPECTED_TASKS) == 8
+    assert len(EXPECTED_TASKS) == 11
     out = tmp_path / "base.jsonl"
     proc = run_cli("--skip-sync-check", "--agent", ": {prompt}", "--label", "noop", "--model", "dummy", "--out", str(out))
     assert proc.returncode == 0, proc.stderr

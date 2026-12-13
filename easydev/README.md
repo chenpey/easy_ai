@@ -1,6 +1,6 @@
 # EasyDev
 
-当前版本：`2.24.0`
+当前版本：`2.25.0`
 
 EasyDev 按实际风险组织编码、设计、排障与审查。入口轻量（≤5500 字节），仅 `M≤1 ∧ Q≤1` 的普通单写 quick 零外链闭环，详细规则按需读取；`quick` 单写由主代理，`normal`/`full` 写入者按角色配置，全档位按规模必答与质量闸决定并发。
 
@@ -24,7 +24,7 @@ EasyDev 按实际风险组织编码、设计、排障与审查。入口轻量（
 | gate | 外部编排方传入已完成设计：先审设计，无分歧后开发并自验，跳过内部 `r/5` 交外部非实现者终审；高风险或重大外部契约/持久数据影响走 full |
 | design / plan | 设计权衡或实施计划，按请求范围交付 |
 | debug | 先定位根因；授权修复后按实际风险选档 |
-| review / audit | 单次只读审查或大仓分片审计 |
+| review / audit | 单次只读审查、大仓分片审计，或 `audit lean` 瘦身（按可净减体量列死代码与膨胀封装） |
 | demo | 最小可行性实验：仅在独立目录写标 `throwaway` 的实验代码，不改业务代码 |
 
 normal 审查任务 diff、直接调用方与相关测试；首轮仅局部 P2 时允许一次修复与定向复审，其余必关项转 full 并继承预算。排除风险后允许降档，但不可自动降级用户显式指定的档位。详见 [流程规则](references/workflow.md#分流判定)。
@@ -58,7 +58,7 @@ EasyDev 的设计围绕三个核心问题展开：**如何让低风险任务零�
 
 为避免每次启动都把数万字节的编排与审查细则塞入上下文，EasyDev 采用 **L0 → L1 → L2 三级按需加载架构**，将常驻规则压缩在 `≤ 5500 B` 的入口文件内，仅在任务复杂度或角色职责触发时才加载对应模块：
 
-- **L0 入口常驻层（[SKILL.md](SKILL.md)，≤ 5500 B）**：包含角色边界声明、四问快速分流表、开工调查底线、`quick` 完整执行核心（最小改动、默认端到端测试、项目脚本验证、3 次修复预算与交付自查）以及模块路由表。**仅 `M≤1 ∧ Q≤1` 的普通单写 `quick` 仅凭 `SKILL.md` 闭环（零额外引用加载）；命中 `M≥2`/`Q≥2` 时必补读 `parallel`/`environment`/`roles`。**
+- **L0 入口常驻层（[SKILL.md](SKILL.md)，≤ 5500 B）**：包含角色边界声明、四问快速分流表、开工调查底线（开工先跑 `agent-hooks/codebase_map.py` 取已有导出，再定向定位）、`quick` 完整执行核心（最小改动、默认端到端测试、项目脚本验证、3 次修复预算与交付自查）以及模块路由表。**仅 `M≤1 ∧ Q≤1` 的普通单写 `quick` 仅凭 `SKILL.md` 闭环（零额外引用加载）；命中 `M≥2`/`Q≥2` 时必补读 `parallel`/`environment`/`roles`。**
 - **L1 编排与环境层（进入非 `quick` 路径或分派子代理时加载）**：
   - [environment.md](references/environment.md)：读取 `~/.config/easydev/models.json`（或对话指定的模型配置文件），核实 `developer` / `reviewer` / `designer` 角色配置、工作区脏改动快照与宿主委派能力。
   - [workflow.md](references/workflow.md)：定义 `normal`、`full` 与 `gate` 编排、三态风险分类、两本账（`d/3`、`r/5`）与尝试预算及任务账本 `ledger.json`（由 `scripts/ledger.py` 维护）。
@@ -115,7 +115,7 @@ EasyDev 以**按角色配置决定写入者、按规模必答与质量闸决定�
 
 ## 架构与运作全景脑图
 
-![EasyDev 2.24.0 架构与上下文交接全景：渐进式披露、规模必答分流、三角色隔离、两本账预算与无损上下文交接](assets/easydev-mindmap.svg)
+![EasyDev 2.25.0 架构与上下文交接全景：渐进式披露、规模必答分流、三角色隔离、两本账预算与无损上下文交接](assets/easydev-mindmap.svg)
 
 ## 模型配置
 
@@ -175,9 +175,9 @@ cat ~/.config/easydev/models.json
 - [角色定义](references/roles.md)：开发、审查与设计角色交接入口
 - [流程编排](references/workflow.md)：分流、normal、full 与 gate 编排、两本账与尝试预算
 - [并行执行](references/parallel.md)：判片公式与 `K_ind` 阈值、写入隔离与红绿前置、审查流水线与相对成本
-- [工程实践](references/engineering.md)：实现规范、代码质量判据、测试、排障与验证
+- [工程实践](references/engineering.md)：实现规范、刻意简化的 `shortcut:` 留痕、代码质量判据、测试、排障与验证
 - [设计与计划](references/design.md)：设计门控、施工闸、产物规范与多方案候选
-- [审查规程](references/review.md)：审查原则、强度分档与全仓审计规程
+- [审查规程](references/review.md)：审查原则、强度分档、全仓审计与 `lean` 瘦身规程
 - [环境与安全](references/environment.md)：模型配置、宿主能力降级、基线安全与工作区隔离
 - [账本 CLI](scripts/ledger.py)：`init`/`bump`/`status`/`extend` 维护 `ledger.json`（`init --d/--r/--attempt` 写入 `normal` 转 `full` 时继承的已用轮次），到 `d/3`、`r/5` 或同根因 3 次上限时以 `3` 退出
 - [维护检查](tests/README.md)、[版本历史](CHANGELOG.md)
