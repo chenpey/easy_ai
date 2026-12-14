@@ -566,6 +566,8 @@ redlines = {
     "easydev/references/roles.md": ("权限被拒不绕过", "改前不跑既有测试摸底", "limit±1", "能否删或换", "精简建议", "shortcut:", "约可净减 N 行", "§5 阶梯", "一眼能懂的直接写法"),
     "easydev/references/engineering.md": ("未完成项不混入通过", "不手改生成文件", "shortcut:", "先核覆盖缺口", "断言可观测行为"),
     "easydev/references/review.md": ("瘦身审计", "约可净减 N 行", "单实现接口"),
+    "easyresearch/SKILL.md": ("各计 1 步", "一手优先", "新开上下文，只传证据包", "未决与局限"),
+    "easyresearch/references/host-adaptation.md": ("仅传证据包",),
 }
 for path, needles in redlines.items():
     body = read(path)
@@ -625,7 +627,7 @@ if [ "$TOTAL" -gt "$MAX_TOTAL" ]; then
   echo "Error: 规则文档总量超过棘轮 ($TOTAL > $MAX_TOTAL)；先删减同等篇幅再新增，或显式调整 MAX_TOTAL。" >&2
   exit 1
 fi
-# EasyResearch 按需参考总量上限；2026-12 实测 1630 B，余 418 B（约 2 个宿主条目），再扩需先删减。
+# EasyResearch 按需参考总量上限；1.1.3 实测 1761 B，余 287 B（约 1 个宿主条目），再扩需先删减。
 EASYRESEARCH_REFS_MAX=2048
 EASYRESEARCH_REFS_TOTAL=$(cat easyresearch/references/*.md | tr -d '\r' | wc -c | tr -d ' ')
 echo "EasyResearch references 总字节: $EASYRESEARCH_REFS_TOTAL (上限: $EASYRESEARCH_REFS_MAX)"
