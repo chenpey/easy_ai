@@ -8,7 +8,7 @@
 | --- | --- | --- | --- |
 | Antigravity | 宿主提供 `research` 子代理时并发派发；否则主会话顺序检索 | 优先 `browser`；否则宿主网页读取工具 | 无内置子代理或工具受限时回退主会话顺序检索；仅在系统提示显式给出 `Artifact Directory Path` 时使用该目录，不猜 `<appDataDir>/brain/...`、`/tmp` 或项目目录 |
 | Pi | `subagent` 的 `researcher`（`web_search` / `fetch_content` / `source_check`）；`scout` 仅用于代码库侦察，无网页工具 | `fetch_content` 或浏览器工具 | 无子代理扩展时在主会话按拆解维度顺序执行；`researcher` 带 `write` 不等于可写项目，只写临时调研目录或自身产物 |
-| Codex / 其他宿主 | 宿主原生调研子代理 | 宿主网页抓取或浏览器工具 | 不支持子代理或无外网时按本地资料或顺序检索并标明局限；Codex 0.177.4 原生扫描 `~/.agents/skills`，旧版仅扫描 `~/.codex/skills` 时再手动链接 |
+| 其他宿主 | 宿主原生调研子代理 | 宿主网页抓取或浏览器工具 | 不支持子代理或无外网时按本地资料或顺序检索并标明局限 |
 
 ## 派发槽位模板
 
