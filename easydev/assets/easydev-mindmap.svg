@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1440" height="1180" viewBox="0 0 1440 1180" role="img" aria-labelledby="title desc">
-  <title id="title">EasyDev 2.28.0 编码编排与上下文交接全景</title>
+  <title id="title">EasyDev 2.29.0 编码编排与上下文交接全景</title>
   <desc id="desc">EasyDev 架构全景：渐进式披露（L0-L2 按需加载）、按角色配置决定写入者与按规模必答的片数决策、三硬顶预算（3次修复、d/3、r/5）、六大运作支点及子代理无损上下文交接机制。</desc>
   <style>
     text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; }
@@ -23,7 +23,7 @@
   <rect width="1440" height="1180" rx="24" fill="#f8fafc"/>
 
   <!-- Top Header -->
-  <text x="48" y="42" class="eyebrow">EASYDEV 2.28.0 · 架构与上下文交接全景</text>
+  <text x="48" y="42" class="eyebrow">EASYDEV 2.29.0 · 架构与上下文交接全景</text>
   <text x="48" y="80" class="heading">按风险组织编码 · 按职责渐进加载 · 跨代理无损交接</text>
   <text x="48" y="112" class="subtitle">三级渐进式披露 · 四档风险分流 · 独立设计与审查闭环 · 结构化摘要与落盘产物交接</text>
 
@@ -32,7 +32,7 @@
   <g>
     <rect x="48" y="132" width="656" height="92" rx="14" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1.5"/>
     <text x="68" y="158" class="banner-title" fill="#1e40af">● 渐进式披露（Progressive Disclosure · 拒绝全量塞入上下文）</text>
-    <text x="68" y="184" class="banner-text" fill="#1e3a8a">L0 入口 SKILL.md ≤ 5500 B：普通单写 quick（M≤1∧Q≤1）只读本页闭环，多写/多面按规模读 parallel</text>
+    <text x="68" y="184" class="banner-text" fill="#1e3a8a">日常局部改动走全局 AGENTS.md（零技能税）；L0 入口 SKILL.md ≤ 5500 B，单模块 quick 零外链闭环</text>
     <text x="68" y="206" class="banner-text" fill="#1e3a8a">L1/L2 按路径与角色按需读 references/*.md；子代理直读 roles.md 对应小节，不遍历加载表</text>
   </g>
 
@@ -81,7 +81,7 @@
     <rect x="68" y="422" width="34" height="26" rx="8" fill="#059669"/>
     <text x="85" y="440" class="number-badge">02</text>
     <text x="114" y="443" class="card-title">渐进披露与按需加载</text>
-    <text x="68" y="478" class="card-desc">quick：M≤1∧Q≤1 仅读 SKILL.md，M≥2/Q≥2 按规模读 parallel 与环境/角色</text>
+    <text x="68" y="478" class="card-desc">quick：单模块单调查面仅读 SKILL.md，M≥2 或 Q≥2 按规模读 parallel 与环境/角色</text>
     <text x="68" y="502" class="card-desc">normal / full：开工先读 environment 核实模型，再读 triage / full</text>
     <text x="68" y="526" class="card-desc">子代理：按交接直读 roles.md 对应小节与目标模块，零冗余加载</text>
   </g>
@@ -103,9 +103,9 @@
     <rect x="968" y="244" width="424" height="136" rx="16" fill="#eef2ff" stroke="#c7d2fe" stroke-width="1.5"/>
     <rect x="988" y="262" width="34" height="26" rx="8" fill="#4f46e5"/>
     <text x="1005" y="280" class="number-badge">04</text>
-    <text x="1034" y="283" class="card-title">最小实现与端到端验证</text>
+    <text x="1034" y="283" class="card-title">最小实现与公开行为验证</text>
     <text x="988" y="318" class="card-desc">直线式代码：单次内联、≥2 复用才提取，只在系统边界校验防错</text>
-    <text x="988" y="342" class="card-desc">默认用户视角端到端测试（quick 可按仓库约定与失败风险自判层级），不用 mock 隔离内部实现</text>
+    <text x="988" y="342" class="card-desc">测公开行为与真实边界（应用走端到端，纯库直测公开契约），不用 mock 隔离内部</text>
     <text x="988" y="366" class="card-desc">Bug 修复必记修复前失败、修复后通过的红绿证据，交付前跑完整检查</text>
   </g>
 

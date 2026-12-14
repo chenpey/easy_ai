@@ -1,9 +1,11 @@
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import time
+import warnings
 from pathlib import Path
 
 import pytest
@@ -56,13 +58,25 @@ def run_cli(*args, env=None):
     )
 
 
+def _runnable_tasks():
+    """无 node 时只跳过 js-reuse-format：整批 skip 会让门禁的基准覆盖静默归零。"""
+    if shutil.which("node") or "js-reuse-format" not in EXPECTED_TASKS:
+        return EXPECTED_TASKS
+    warnings.warn("缺少 Node.js (≥16)，本次自检跳过 js-reuse-format，其余题照跑", stacklevel=2)
+    return [task for task in EXPECTED_TASKS if task != "js-reuse-format"]
+
+
 def test_unmodified_repos_all_fail(tmp_path):
-    assert len(EXPECTED_TASKS) == 11
+    assert len(EXPECTED_TASKS) == 14
+    tasks = _runnable_tasks()
     out = tmp_path / "base.jsonl"
-    proc = run_cli("--skip-sync-check", "--agent", ": {prompt}", "--label", "noop", "--model", "dummy", "--out", str(out))
+    proc = run_cli(
+        "--skip-sync-check", "--tasks", ",".join(tasks),
+        "--agent", ": {prompt}", "--label", "noop", "--model", "dummy", "--out", str(out),
+    )
     assert proc.returncode == 0, proc.stderr
     records = [json.loads(line) for line in out.read_text(encoding="utf-8").splitlines()]
-    assert [r["task"] for r in records] == EXPECTED_TASKS
+    assert [r["task"] for r in records] == tasks
     assert all(
         r["passed"] is False and r["added"] == 0 and r["label"] == "noop"
         and r["model"] == "dummy" and len(r["rule_sha256"]) == 12
@@ -74,8 +88,9 @@ def test_unmodified_repos_all_fail(tmp_path):
 
 
 def test_reference_solutions_all_pass(tmp_path):
+    tasks = _runnable_tasks()
     out = tmp_path / "solutions.jsonl"
-    for task in EXPECTED_TASKS:
+    for task in tasks:
         sol = shlex.quote(str(TASKS_DIR / task / "solution"))
         proc = run_cli(
             "--skip-sync-check",
@@ -86,7 +101,7 @@ def test_reference_solutions_all_pass(tmp_path):
         )
         assert proc.returncode == 0, f"{task}: {proc.stderr}"
     records = [json.loads(line) for line in out.read_text(encoding="utf-8").splitlines()]
-    assert [r["task"] for r in records] == EXPECTED_TASKS
+    assert [r["task"] for r in records] == tasks
     assert all(r["passed"] is True and r["added"] > 0 for r in records)
     assert "隐藏检查执行异常" not in proc.stderr
 
@@ -196,6 +211,7 @@ def test_added_src_and_test_counts_are_split(tmp_path):
         "Path('app/extra.py').write_text('A = 1\\nB = 2\\nC = 3\\n', encoding='utf-8')\n"
         "Path('tests').mkdir(exist_ok=True)\n"
         "Path('tests/test_extra.py').write_text('def test_ok():\\n    assert True\\n', encoding='utf-8')\n"
+        "Path('app/extra.test.js').write_text('export const ok = true;\\n', encoding='utf-8')\n"
     )
     agent = f"{shlex.quote(sys.executable)} -c {shlex.quote(write)} {{prompt}}"
     proc = run_cli(
@@ -204,8 +220,8 @@ def test_added_src_and_test_counts_are_split(tmp_path):
     assert proc.returncode == 0, proc.stderr
     record = json.loads(out.read_text(encoding="utf-8").splitlines()[-1])
     assert record["added_src"] == 3
-    assert record["added_test"] == 2
-    assert record["added"] == 5
+    assert record["added_test"] == 3
+    assert record["added"] == 6
     # added_bytes 只算 src 新增行、逐行去掉 diff 的 `+` 前缀并补回换行，与写入的源码字节数一致（`A = 1\n` 共 6 B）。
     assert record["added_bytes"] == len("A = 1\nB = 2\nC = 3\n") == 18
     assert record["added_gzip"] > 0

@@ -2,6 +2,17 @@
 
 版本变更记录。最近一次更新见 [README](README.md)。
 
+## 2.29.0 更新说明（2026-12-14）
+
+对照 Ponytail 的低常驻开销与直白纪律，全面削减开发其他仓库时的常驻与技能上下文税，去除跨技术栈摩擦，并补齐双端守卫预筛门禁与开放式/跨栈基准题：常驻 `AGENTS.md` 由 `10,736 B` 降至 **`6,961 B`（-35.2%）**，`agent-rules/antigravity.md` 由 `3,922 B` 降至 **`1,642 B`（-58.1%）**，Antigravity 总常驻开销由 `14,658 B` 降至 **`8,603 B`（-41.3%）**，常驻棘轮 `AGENTS_MAX` 随之由 `11,000` 下调至 **`7,200`**；`easydev` 规则总账 `53932 B ≤ 54200 B`（`SKILL.md` `5393 B ≤ 5500 B`）。
+
+- **常驻规则大幅瘦身与范围划界**（`agent-rules/base.md`、`agent-rules/profiles/default.md`、`agent-rules/antigravity.md`）：移除已被 `check_command.py` / Pi 扩展自动接管的冗长反例教学与宿主专有环境变量细则（保留管道首段封闭/禁放尾段与不假设默认分支叫 `main` 提示），从 `antigravity.md` 剥离 `easydev` 专属并发参数协议；在 §1 增加写前范围划界（盘清目标、调用方、配置、测试与文档，范围外不动），在 §5 吸收「犹豫从简」、删除优先与 `shortcut:` 简化留痕，使日常局部低风险编码仅凭常驻 `AGENTS.md` 即可高质量闭环。
+- **技术栈中立与测试边界校准**（`profiles/default.md` §6、`easydev/SKILL.md`、`easydev/references/engineering.md`）：将全局「默认不写单测 + 统一 pytest」改为技术栈中立的「测公开行为与真实边界、不 mock 内部实现（应用层走 CLI/HTTP/UI 端到端，纯库/算法/SDK 直测公开契约）；沿用仓库既有单一 runner（Python 无约定时用 `python3 -m pytest` 裸 `assert`）」，避免在纯函数库/SDK 或非 Python 仓库产生多余壳代码与上下文干扰。
+- **收敛 `easydev` 自动触发边界与可读性**（`easydev/SKILL.md`、`references/parallel.md`、`references/engineering.md`、`references/roles.md`）：`SKILL.md` 的 `description` 收窄为跨模块/公共契约变更、七类高风险边界、独立审查/审计、系统设计/计划、复杂排障或并发分片时启用（附英文触发关键词，日常局部低风险编码不自动激活，实现 **0 B 技能正文加载（仅常驻 frontmatter 元数据）**；保留 `--skills` 独立安装与显式点名的 `quick` 自包含）；将 `parallel.md` 中的集合代数表达式改写为直白自然语言文件白名单核对规程（保留「有效行」与隔离端口/数据/输出细则），并对 `engineering.md` 做无损精简（保留「先核覆盖缺口」）为总账留出 268 B 余量。
+- **代码库地图按需化与预算减半**（`agent-hooks/codebase_map.py`、`AGENTS.md`、`SKILL.md`、`roles.md`）：默认 `--budget` 由 `4096` 下调至 `2000`，触发条件由“每次开工必跑”收紧为“准备新增函数/组件/模块且未掌握共享目录时跑一次，单点局部改动免跑”。
+- **双端守卫预筛与常驻红线门禁**（`agent-hooks/test_check_command.py`、`scripts/check.sh`）：新增 `test_pi_ts_prefilter_covers_all_python_secret_patterns_and_sensitive_dirs`，动态提取 Python 正则分支（数据库连接串 scheme、高熵令牌关键词）与 `_extract_write_texts` 字段集并限定在 TS `writeTexts` 函数体内核对，静态断言 Pi 侧 `enforce-noninteractive.ts` 与 `check_command.py` 100% 对齐；`scripts/check.sh` §9 新增 `AGENTS.md` 核心安全红线短语防漂移检查。
+- **基准扩容至 14 题**（`bench/`）：新增 2 道开放式防膨胀题（`open-rate-limit` 考察窗口过期与防单客耗尽配额、`open-todo-cli` 考察最小 CLI 脚本防多层抽象并明示缺参/未知子命令非零退出）与 1 道跨栈 JavaScript ES Module 题（`js-reuse-format` 考察按 `src/money.js` 既有金额格式契约输出且零依赖）；`bench/run_bench.py` 扩展 `is_test_path` 识别 `.test.{js,mjs,ts}` 与 `.spec.{js,mjs,ts}`，`bench/test_bench.py` 在缺少 `node` 时只跳过 `js-reuse-format` 并告警，其余 13 题照跑（整批 skip 会让门禁的基准覆盖静默归零）；`bench/README.md` 同步该口径。
+
 ## 2.28.0 更新说明（2026-12-14）
 
 把常驻规则从「长从句堆叠」改成短祈使句，并把 `</dev/null` 治理从「只拦截」推进到「精准豁免 + 报错给可执行改写 + Pi 宿主自动回写」：`AGENTS.md` 13,140 → 10,736 B（**-18.3%**），`AGENTS_MAX` 随之由 13,500 下调至 11,000（余 264 B）。规则正文（`easydev/SKILL.md` + `references/*.md`）未改，`MAX_TOTAL` 保持 54,200。

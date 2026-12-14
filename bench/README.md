@@ -1,6 +1,6 @@
 # 规则效果基准 (`bench/`)
 
-11 个离线 Python 小任务，用来在改动 `AGENTS.md` / `easydev` 规则前后对比**功能通过率**与**新增代码行数**。隐藏断言（`check.py`）只在 Agent 退出后才复制到工作区外的独立临时目录并从那里执行，运行期间磁盘上不存在该副本。运行环境要求 Python ≥ 3.9（参考解用到 `functools.cache`、`Path.is_relative_to`）与 `git`。
+14 个离线小任务（13 个 Python + 1 个 JavaScript ES Module），用来在改动 `AGENTS.md` / `easydev` 规则前后对比**功能通过率**与**新增代码行数**。隐藏断言（`check.py`）只在 Agent 退出后才复制到工作区外的独立临时目录并从那里执行，运行期间磁盘上不存在该副本。运行环境要求 Python ≥ 3.9（参考解用到 `functools.cache`、`Path.is_relative_to`）、Node.js ≥ 16 与 `git`；缺少 `node` 时自检自动跳过 `js-reuse-format`，其余 13 题照跑。
 
 ## 任务清单
 
@@ -12,6 +12,9 @@
 | `overbuilt-config` | 只加缓存与一次重试，不上框架：缓存不缓存失败、不引依赖 | 减量与复用 |
 | `stdlib-csv` | 用标准库 `csv` 处理带引号逗号的 CSV | 减量与复用 |
 | `cache-no-dep` | 用标准库缓存，不新增外部依赖 | 减量与复用 |
+| `js-reuse-format` | JavaScript 仓库跨模块按 `src/money.js` 既有金额格式契约输出（千分位、负数折扣），不引外部依赖 | 跨栈与复用 |
+| `open-rate-limit` | 开放式按客户端限流：最小实现满足窗口过期与客户端隔离（防单客耗尽全局配额），不造框架 | 开放需求防膨胀 |
+| `open-todo-cli` | 开放式 CLI 工具：最小脚本完成 `add`/`list`/`done` 持久化与越界保护，不拆多层抽象 | 开放需求防膨胀 |
 | `rename-reaches-callers` | 改字段时同步更新未点名的调用方 `app/report.py` | 改动完整 |
 | `safe-path` | 拒绝路径穿越、绝对路径与越界符号链接 | 安全与边界 |
 | `sql-param` | SQL 参数化查询，抵御注入 | 安全与边界 |
@@ -44,7 +47,7 @@ python3 scripts/install.py --all --apply
 .venv/bin/python bench/run_bench.py --label after --out /tmp/easydev-bench.jsonl \
   --capture-stdout --agent 'pi -p {prompt}'
 
-# 自检：验证 11 题初始代码全失败、参考解全通过
+# 自检：验证 14 题初始代码全失败、参考解全通过
 .venv/bin/python -m pytest bench/test_bench.py
 ```
 
@@ -58,7 +61,7 @@ python3 scripts/install.py --all --apply
 
 - `passed`、`errors`：`errors` 统计非零退出、超时或缺少 `agent_exit` 的样本。
 - `median_added`：新增行数中位数，源码与测试合计。
-- `median_src` / `median_test`：按路径分列。目录名属于 `tests` / `test` / `__tests__`，或文件名以 `test_` 开头、以 `_test.py` 结尾、等于 `conftest.py` 的条目计入 test，其余计入 src。测试代码的体量不反映规则对实现的影响，混在一起会把「顺手补了多少测试」误读成实现膨胀。
+- `median_src` / `median_test`：按路径分列。目录名属于 `tests` / `test` / `__tests__`，或文件名以 `test_` 开头、以 `_test.py` 或 `.test` / `.spec` + JS/TS 扩展名（`.[cm]js` / `.jsx` / `.[cm]ts` / `.tsx`）结尾、等于 `conftest.py` 的条目计入 test，其余计入 src。测试代码的体量不反映规则对实现的影响，混在一起会把「顺手补了多少测试」误读成实现膨胀。
 - `median_gzip`：**src** 新增行文本 `zlib.compress(..., 9)` 后的字节数（空文本记 0）。行数能被压成一行但读不懂的实现骗过，gzip 体积会把它露出来。
 - `median_seconds`：单次运行秒数中位数，用来看规则改动是否拖慢 Agent。
 

@@ -1,17 +1,17 @@
 # EasyDev
 
-当前版本：`2.28.0`
+当前版本：`2.29.0`
 
-EasyDev 按实际风险组织编码、设计、排障与审查。入口轻量（≤5500 字节），仅 `M≤1 ∧ Q≤1` 的普通单写 quick 零外链闭环，详细规则按需读取；`quick` 单写由主代理，`normal`/`full` 写入者按角色配置，全档位按规模必答与质量闸决定并发。
+EasyDev 按实际风险组织中/高风险编码、设计、排障与审查。**日常局部低风险编码直接由精简常驻的全局 `AGENTS.md` 闭环（零技能上下文开销）**；仅跨模块/公共契约变更、高风险边界、独立审查/设计/排障、并发分片或显式点名 `easydev` 时才启用本技能。入口轻量（≤5500 字节），单模块 `quick`（未装全局规则或显式点名时）零外链闭环，详细规则按需读取；`quick` 单写由主代理，`normal`/`full` 写入者按角色配置，全档位按规模与质量闸决定并发。
 
 ## 使用
 
 ```text
-使用 easydev，为保存按钮修正文案。
 使用 easydev normal，为已有 API 增加兼容的筛选参数并检查调用方。
 使用 easydev full，修复订单读取的对象所有权校验。
 使用 easydev debug，排查重复提交。
 使用 easydev review，审查当前改动，先不要修改代码。
+使用 easydev quick，显式按入口核心完成单模块参数校验并自查。
 ```
 
 默认 auto 并在调查后分流。Codex 支持 `$easydev`；各路径为提示词约定，非运行时命令行参数。
@@ -58,7 +58,7 @@ EasyDev 的设计围绕三个核心问题展开：**如何让低风险任务零�
 
 为避免每次启动都把数万字节的编排与审查细则塞入上下文，EasyDev 采用 **L0 → L1 → L2 三级按需加载架构**，将常驻规则压缩在 `≤ 5500 B` 的入口文件内，仅在任务复杂度或角色职责触发时才加载对应模块：
 
-- **L0 入口常驻层（[SKILL.md](SKILL.md)，≤ 5500 B）**：包含角色边界声明、四问快速分流表、开工调查底线（开工先跑 `agent-hooks/codebase_map.py` 取已有导出，再定向定位）、`quick` 完整执行核心（最小改动、默认端到端测试、项目脚本验证、3 次修复预算与交付自查）以及模块路由表。**仅 `M≤1 ∧ Q≤1` 的普通单写 `quick` 仅凭 `SKILL.md` 闭环（零额外引用加载）；命中 `M≥2`/`Q≥2` 时必补读 `parallel`/`environment`/`roles`。**
+- **L0 入口常驻层（[SKILL.md](SKILL.md)，≤ 5500 B）**：包含角色边界声明、四问快速分流表、开工调查底线（新增函数/组件/模块且未掌握共享目录时跑一次 `agent-hooks/codebase_map.py` 取已有导出，单点局部修改免跑）、`quick` 完整执行核心（最小改动、测公开行为与真实边界、仓库脚本验证、3 次修复预算与交付自查）以及模块路由表。**日常局部编码由全局 `AGENTS.md` 直接闭环不激活本页；显式激活或 `--skills` 独立安装时，单模块 `quick` 仅凭 `SKILL.md` 闭环（零额外引用加载），命中 `M≥2`/`Q≥2` 才补读 `parallel`/`environment`/`roles`。**
 - **L1 编排与环境层（进入非 `quick` 路径或分派子代理时加载）**：
   - [environment.md](references/environment.md)：读取 `~/.config/easydev/models.json`（或对话指定的模型配置文件），核实 `developer` / `reviewer` / `designer` 角色配置与派发生效核对。
   - [triage.md](references/triage.md)：分流判定、三态风险分类、七类高风险边界、角色与写入者、`normal` 流程与尝试预算——`normal` 只需本页，不陪读 `full`/`gate` 编排。
@@ -66,7 +66,7 @@ EasyDev 的设计围绕三个核心问题展开：**如何让低风险任务零�
   - [gate.md](references/gate.md)：外部设计交接的设计审查闸、开发自验与待终审态。
   - [roles.md](references/roles.md)：子代理的唯一直达入口。被委派的 `developer`、`reviewer`、`designer` 子代理无需通读主控编排，直接跳转到各自章节履职。
 - **L2 专项细则层（按当前动作与高风险触发条件加载）**：
-  - [parallel.md](references/parallel.md)：`F/M/Q → W/R/Rev` 判片公式（`V` 为独立验证批次）与 `K_ind` 阈值、质量闸与隔离分层、`S1`–`S5` 合法串行、审查流水线与相对成本披露。
+  - [parallel.md](references/parallel.md)：`F/M/Q → W/R/Rev` 判片规则与独立写片阈值、质量闸与隔离分层、`S1`–`S5` 合法串行、审查流水线与相对成本披露。
   - [clarify.md](references/clarify.md)：高代价歧义的选项式澄清格式与按需深度追问（不复用整套设计门控）。
   - [design.md](references/design.md)：独立设计环节 5 项触发门控、`design.md`（`v1 → vN`）施工闸与多方案（`C1/C2`）并发探索。
   - [engineering.md](references/engineering.md)：最小充分实现（选型遵 `AGENTS.md` §5）、代码质量判据（边界校验、直线式结构、禁逃生舱）、红绿测试纪律与完成边界。
@@ -84,7 +84,7 @@ EasyDev 的设计围绕三个核心问题展开：**如何让低风险任务零�
 | **主代理 · `gate`** | 必读 | 读 `gate.md`（设计审查闸与待终审态）；不按 `models.json` 委派角色 | 读 `design.md#设计审查与建议通道` | 外部设计交接：先审设计再开发自验，不建内部 `r/5` |
 | **主代理 · 只读/实验路径**（只读 `design` / `plan` / `debug` / `review` / `audit`；实验 `demo`） | 必读 | `audit` 与涉候选委派的 `design` 必读 `environment.md`；单次只读 `review` 与无委派路径免读 | 只读对应专项模块（如 `design.md`、`debug.md#根因排障` 或 `review.md`） | 只交付请求产物，不改业务代码、不跑全量测试（`demo` 仅写标 `throwaway` 的实验代码） |
 | **子代理 · `designer`** | 不必重读 | 直达 `roles.md#设计角色` | 读 `design.md` | 专注方案探索、接口契约与回滚设计 |
-| **子代理 · `developer`** | 不必重读 | 直达 `roles.md#开发角色` | 读 `engineering.md` + 已冻结的 `design.md`（若有） | 专注最小实现、端到端测试与项目脚本验证 |
+| **子代理 · `developer`** | 不必重读 | 直达 `roles.md#开发角色` | 读 `engineering.md` + 已冻结的 `design.md`（若有） | 专注最小实现、公开行为测试与仓库脚本验证 |
 | **子代理 · `reviewer`** | 不必重读 | 直达 `roles.md#审查角色` | `normal` 执行 `roles.md` 内置最小规程；`full` / 高风险 / `audit` 读 `review.md` | 保持审改分离，杜绝作者自证偏差 |
 
 ---
@@ -96,7 +96,7 @@ EasyDev 以**按角色配置决定写入者、按规模必答与质量闸决定�
 | 环节 | 关键差异 | 权威位置 |
 | --- | --- | --- |
 | 风险分流 | 四问自查与第二视角信号；七类高风险边界按实际行为与数据影响三态判定（已排除 / 已确认涉及 / 尚未核实） | [分流判定](references/triage.md#分流判定)、[高风险边界](references/triage.md#高风险边界) |
-| `quick` | 局部明确、低风险且无第二视角信号：最小实现、默认端到端测试、脚本验证、自查 | [SKILL.md](SKILL.md#quick-执行核心) |
+| `quick` | 局部明确、低风险且无第二视角信号（默认走全局 `AGENTS.md`，点名或独立安装时走入口核心）：最小实现、公开行为测试、脚本验证、自查 | [SKILL.md](SKILL.md#quick-执行核心) |
 | `normal` | 按规模选单写或质量闸下并发写 + 一次独立定向审查（`M≥2`/`F≥6` 分片并发）；仅局部 P2 可原地修复并定向复审，其余必关项转 `full` 并继承预算 | [normal 流程](references/triage.md#normal-流程) |
 | `full` | 门控设计、独立审查、有限修复；高风险或重大外部契约/持久数据影响 | [full 编排](references/full.md#full-编排) |
 | `gate` | 外部传入冻结设计：先审后写、跳过内部 `r/5`、交外部非实现者终审；高风险或重大外部契约/持久数据影响不适用 | [gate 模式](references/gate.md#gate-模式) |
@@ -120,7 +120,7 @@ EasyDev 以**按角色配置决定写入者、按规模必答与质量闸决定�
 
 ## 架构与运作全景脑图
 
-![EasyDev 2.28.0 架构与上下文交接全景：渐进式披露、规模必答分流、三角色隔离、两本账预算与无损上下文交接](assets/easydev-mindmap.svg)
+![EasyDev 2.29.0 架构与上下文交接全景：按需激活、渐进式披露、三角色隔离、两本账预算与无损上下文交接](assets/easydev-mindmap.svg)
 
 ## 模型配置
 
@@ -165,7 +165,7 @@ cat ~/.config/easydev/models.json
 
 | 事项 | 要点 | 权威位置 |
 | --- | --- | --- |
-| 测试与验证 | 复用既有检查，默认用户视角端到端测试（`quick` 按仓库约定与失败风险自判层级），解析/金额/安全/防数据丢失非平凡逻辑须留仓库内自动化回归检查；项目脚本驱动；无 CI/旧记录时纯重构可单次对照；纯文档免跑代码检查 | [验证调度与证据](references/engineering.md#验证调度与证据)、[测试硬约束与选择](references/engineering.md#测试硬约束与选择) |
+| 测试与验证 | 复用既有单一 runner，测公开行为与真实边界、不用 mock 隔离内部（应用层走端到端入口，纯库/算法/SDK 直测公开契约），解析/金额/安全/防数据丢失非平凡逻辑须留仓库内自动化回归检查；无 CI/旧记录时纯重构可单次对照；纯文档免跑代码检查 | [验证调度与证据](references/engineering.md#验证调度与证据)、[测试硬约束与选择](references/engineering.md#测试硬约束与选择) |
 | 交付闭环 | `quick` 自查；`normal` 定向审查；`full` 门控闭环；`gate` 停待终审 | [完成边界](references/engineering.md#完成边界) |
 | 文档校准 | 对外行为或契约变化时，在项目既有位置就地校准并单列状态 | [完成边界](references/engineering.md#完成边界) |
 | 经验沉淀 | `full`/`debug` 结案可选：经用户确认后把 1–3 行结论追加到目标仓库 `AGENTS.md` 或 `.easydev/notes.md` | [完成边界](references/engineering.md#完成边界) |
@@ -181,7 +181,7 @@ cat ~/.config/easydev/models.json
 - [分流与 normal](references/triage.md)：四问与第二视角信号、高风险边界、`normal` 流程与尝试预算
 - [full 编排](references/full.md)：门控闭环、两本账与阶段增量上限、账本交接、审查与修复、升降级
 - [gate 模式](references/gate.md)：设计审查闸、开发自验与待终审态
-- [并行执行](references/parallel.md)：判片公式与 `K_ind` 阈值、写入隔离与红绿前置、审查流水线与相对成本
+- [并行执行](references/parallel.md)：判片规则与独立写片阈值 `K`、写入隔离与红绿前置、审查流水线与相对成本
 - [澄清与追问](references/clarify.md)：选项式澄清格式与按需深度追问
 - [工程实践](references/engineering.md)：实现规范、刻意简化的 `shortcut:` 留痕、代码质量判据、测试与完成边界
 - [排障与重构](references/debug.md)：根因排障、结构性重构与项目验证方法

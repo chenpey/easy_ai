@@ -108,15 +108,13 @@ def task_names():
     return sorted(p.name for p in TASKS.iterdir() if (p / "prompt.md").is_file())
 
 
+TEST_FILE_RE = re.compile(r"^(?:test_.*|conftest\.py|.*_test\.py|.*\.(?:test|spec)\.[cm]?[jt]sx?)$")
+
+
 def is_test_path(path):
     """按路径判测试代码：numstat 只给路径，且测试行数不该混进规则影响的实现体量。"""
     parts = Path(path).parts
-    return (
-        any(part in TEST_DIRS for part in parts[:-1])
-        or parts[-1].startswith("test_")
-        or parts[-1].endswith("_test.py")
-        or parts[-1] == "conftest.py"
-    )
+    return any(part in TEST_DIRS for part in parts[:-1]) or bool(TEST_FILE_RE.match(parts[-1]))
 
 
 def prepare(task, dest):
@@ -238,7 +236,7 @@ def run_once(task, agent, label, timeout, rule_hash, model, sync_checked, stdout
             stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True,
         )
         (gitdir / "info").mkdir(parents=True, exist_ok=True)
-        (gitdir / "info" / "exclude").write_text("__pycache__/\n.pytest_cache/\n", encoding="utf-8")
+        (gitdir / "info" / "exclude").write_text("__pycache__/\n.pytest_cache/\nnode_modules/\n", encoding="utf-8")
         git(workdir, gitdir, "add", "-A")
         git(workdir, gitdir, "commit", "-qm", "base")
         base = git(workdir, gitdir, "rev-parse", "HEAD").strip()

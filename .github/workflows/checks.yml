@@ -43,6 +43,12 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: 准备 Node.js（跨栈基准测试）
+        if: matrix.install_pytest
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
       - name: 安装 PyYAML（需要 yaml 的检查）
         if: matrix.install_pyyaml
         run: python -m pip install --quiet pyyaml

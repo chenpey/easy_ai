@@ -5,7 +5,7 @@
 测试与生成文件，预算内优先共享目录（util / lib / service 等）。正则提取而非语法解析，
 漏掉嵌套或动态定义是已知上限：需要精确索引时再升级。
 
-用法：python3 ~/.config/agent-hooks/codebase_map.py [根目录] [--budget 4096] </dev/null
+用法：python3 ~/.config/agent-hooks/codebase_map.py [根目录] [--budget 2000] </dev/null
 """
 
 from __future__ import annotations
@@ -139,7 +139,7 @@ def build_map(root: str, budget: int, deadline: float) -> str:
 def main() -> None:
     parser = argparse.ArgumentParser(description="输出精简代码库地图（目录 → 已有顶层导出）。")
     parser.add_argument("root", nargs="?", default=".")
-    parser.add_argument("--budget", type=int, default=4096, help="目录行字节预算，默认 4096")
+    parser.add_argument("--budget", type=int, default=2000, help="目录行字节预算，默认 2000")
     args = parser.parse_args()
     text = build_map(os.path.abspath(args.root), max(args.budget, 16), time.monotonic() + TOTAL_BUDGET)
     if text:

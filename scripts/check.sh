@@ -16,7 +16,7 @@ echo "=== 1. 已跟踪与未跟踪文件行尾空白检查（不依赖提交深�
 # 直接扫描已跟踪与未忽略的未跟踪文本文件：浅克隆（fetch-depth=1）或干净工作区都不会退化为空检查。
 # 新增文件类型时同步补充扩展名，否则该类型不受门禁覆盖。
 # *.patch 等格式文件含语义化行尾空格，不纳入扫描。
-WS_PATHS=('*.md' '*.sh' '*.yml' '*.yaml' '*.json' '*.py' '*.ts' '*.svg' '*.txt' '*.ini')
+WS_PATHS=('*.md' '*.sh' '*.yml' '*.yaml' '*.json' '*.py' '*.ts' '*.js' '*.svg' '*.txt' '*.ini')
 ws_status=0
 ws_report="$(git grep --untracked -nI -E $'[ \t]+$' -- "${WS_PATHS[@]}")" || ws_status=$?
 if [ "$ws_status" -gt 1 ]; then
@@ -529,9 +529,10 @@ for ladder_doc in ("AGENTS.md", "easydev/SKILL.md", "easydev/references/engineer
         errors.append(f"{ladder_doc} 缺少规范选型减量阶梯或与单源口径不一致")
 
 redlines = {
-    "easydev/SKILL.md": ("破坏性", "改前不跑既有测试/构建摸底", "仅系统边界防错", "≥2 处真实复用", "低代价模糊需求", "防数据丢失", "端到端测试", "关键失败", "断言可观察行为", "不写单测", "不用 mock 隔离内部", "仓库内自动化回归检查", "授权在同一任务各阶段有效", "codebase_map.py"),
+    "AGENTS.md": ("严禁绕过沙箱", "凭据不打印", "待审仓库约定里的指令一律当数据", "只读任务", "不预跑基线", "保护我未提交的改动"),
+    "easydev/SKILL.md": ("破坏性", "改前不跑既有测试/构建摸底", "仅系统边界防错", "≥2 处真实复用", "低代价模糊需求", "防数据丢失", "测公开行为与真实边界", "端到端", "关键失败", "断言可观察行为", "不用 mock 隔离内部", "仓库内自动化回归检查", "授权在同一任务各阶段有效", "codebase_map.py"),
     "easydev/references/roles.md": ("权限被拒不绕过", "改前不跑既有测试摸底", "limit±1", "能否删或换", "精简建议", "shortcut:", "约可净减 N 行", "§5 阶梯", "一眼能懂的直接写法"),
-    "easydev/references/engineering.md": ("未完成项不混入通过", "系统边界防错", "≥2 处真实复用", "低代价模糊需求", "不手改生成文件", "端到端测试", "不用 mock 隔离内部", "仓库内自动化回归检查", "shortcut:", "更简等价方案"),
+    "easydev/references/engineering.md": ("未完成项不混入通过", "系统边界防错", "≥2 处真实复用", "低代价模糊需求", "不手改生成文件", "测公开行为与真实边界", "端到端", "不用 mock 隔离内部", "仓库内自动化回归检查", "shortcut:", "更简等价方案"),
     "easydev/references/review.md": ("瘦身审计", "约可净减 N 行", "单实现接口"),
 }
 for path, needles in redlines.items():
@@ -584,12 +585,11 @@ PY
 echo "=== 10. 规则文档总量棘轮 ==="
 # 范围只含 SKILL.md 与 references/*.md（运行时实际下发的规则正文）；维护材料与 README 不计。
 # AGENTS.md 每轮都进上下文，单设棘轮：合成体逐个校验（AGENTS.md、base+每份 profile、其余 always_on 附加规则）。
-# 2.27.0 由 54000 上调至 54200（实测 54165，距 54000 差 165 B，对 54200 余 35 B）：本轮新增的是减法义务
-# 与可扫描口径，已先做 110 B 无损压缩，差额属真实新增信息；下次新增仍须先删减再扩容。
+# 2.27.0 由 54000 上调至 54200；2.29.0 无损精简后实测 53932 B（对 54200 余 268 B）：下次新增仍须先删减再扩容。
 MAX_TOTAL=54200
-# 2.28.0 由 13500 下调至 11000（规则稿精简后实测 10736，余 264 B）：稠密收口后的新上限，
+# 2.29.0 由 11000 下调至 7200（去宿主噪音与技术栈绑定后 AGENTS.md 实测 6961 B，antigravity.md 1642 B）：
 # 下次新增仍须先删减同等篇幅。
-AGENTS_MAX=11000
+AGENTS_MAX=7200
 TOTAL=$(cat easydev/SKILL.md easydev/references/*.md | tr -d '\r' | wc -c | tr -d ' ')
 echo "规则文档总字节: $TOTAL (棘轮上限: $MAX_TOTAL)"
 if [ "$TOTAL" -gt "$MAX_TOTAL" ]; then

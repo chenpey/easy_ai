@@ -1619,3 +1619,125 @@ def test_combined_output_redirection_is_skipped_across_guards(tmp_path: Path) ->
             {"cwd": str(tmp_path), "toolCall": {"name": "run_command", "args": {"CommandLine": allowed}}}
         )
         assert proc.stdout.strip() == "", allowed
+
+
+def test_pi_ts_prefilter_covers_all_python_secret_patterns_and_sensitive_dirs() -> None:
+    import importlib.util
+    import inspect
+    import re
+
+    spec = importlib.util.spec_from_file_location("check_command", SCRIPT)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+
+    ts_text = (SCRIPT.parent / "pi" / "enforce-noninteractive.ts").read_text(encoding="utf-8")
+    markers = [
+        (m.group(1), bool(m.group(2)))
+        for m in re.finditer(r'\{\s*text:\s*"([^"]+)"(?:\s*,\s*ci:\s*(true))?\s*\}', ts_text)
+    ]
+    assert markers, "未能从 enforce-noninteractive.ts 解析 SECRET_MARKERS"
+
+    pattern_map = dict(mod.SECRET_PATTERNS)
+
+    # 动态展开数据库连接串与高熵令牌正则中的所有分支，避免新增 scheme 或关键词时因静态样本列表未更新而漏检。
+    db_group = re.search(r"\(\?:((?:[^()]|\([^()]*\))+)\):\/\/", pattern_map["数据库连接串"].pattern)
+    assert db_group, "未能从 数据库连接串 正则解析 scheme 分支"
+    db_schemes: list[str] = []
+    for branch in db_group.group(1).split("|"):
+        opt = re.search(r"\(\?:([^)]+)\)\?", branch)
+        if opt:
+            base = branch[: opt.start()] + branch[opt.end() :]
+            db_schemes.extend([base, branch[: opt.start()] + opt.group(1).replace("\\", "") + branch[opt.end() :]])
+        else:
+            db_schemes.append(branch.replace("\\", ""))
+
+    he_group = re.search(r"\(\?:([^)]+)\)\\b\\s\*\[:=\]", pattern_map["高熵令牌"].pattern)
+    assert he_group, "未能从 高熵令牌 正则解析关键词分支"
+    high_entropy_keys: list[str] = []
+    for branch in he_group.group(1).split("|"):
+        if "[_-]?" in branch:
+            high_entropy_keys.extend(branch.replace("[_-]?", sep) for sep in ("_", "-", ""))
+        else:
+            high_entropy_keys.append(branch)
+
+    # 每个 SECRET_PATTERNS 代表样本都必须被 TS 预筛命中（即不跳过 Python 扫描），防止新增密钥模式在 Pi 侧漏检。
+    samples = {
+        "Private Key": [
+            "-----BEGIN " + kind + "PRIVATE KEY-----"
+            for kind in ("", "RSA ", "EC ", "OPENSSH ", "DSA ", "PGP ")
+        ],
+        "AWS Access Key": ["AKIA" + "1234567890ABCDEF"],
+        "GitHub Token": [p + "_" + "A" * 36 for p in ("ghp", "gho", "ghu", "ghs", "ghr")],
+        "GitHub Fine-grained PAT": ["github_pat" + "_" + "A" * 24],
+        "Stripe Key": ["sk_live" + "_" + "A" * 24, "sk_test" + "_" + "A" * 24],
+        "API Secret Key": ["sk-proj" + "-" + "A" * 24, "sk-ant" + "-" + "A" * 24, "sk" + "-" + "A" * 24],
+        "Slack Token": ["xoxb" + "-1234567890-abcdef", "xoxp" + "-1234567890-abcdef"],
+        "Google API Key": ["AIza" + "A" * 35],
+        "数据库连接串": [
+            scheme + "://" + "user" + ":" + "demoPass99@db.internal/app"
+            for scheme in db_schemes
+        ],
+        "JWT": ["eyJ" + "hbGciOiJIUzI1NiJ9" + "." + "eyJzdWIiOiIxMjM0NTY3ODkwIn0" + "." + "SflKxwRJSMeKKF2QT4fwpMeJf36POk6y"],
+        "Bearer Token": ["Bearer " + "abcdef0123456789ABCDEF0123", "bearer " + "abcdef0123456789ABCDEF0123"],
+        "高熵令牌": [
+            key + ' = "' + "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9v" + '"'
+            for key in high_entropy_keys
+        ],
+    }
+    assert set(pattern_map) == set(samples), "SECRET_PATTERNS 项变更时须同步更新本测试样本与 enforce-noninteractive.ts"
+
+    for label, cases in samples.items():
+        regex = pattern_map[label]
+        for sample in cases:
+            assert regex.search(sample), f"{label} 样本未命中自身正则: {sample}"
+            lower = sample.lower()
+            assert any(
+                (m_text.lower() in lower if ci else m_text in sample) for m_text, ci in markers
+            ), f"Pi TS 预筛漏掉 {label} 样本: {sample}"
+
+    # 敏感凭据目录词表与 ENV_PATH_RE 语义在 Python 与 TS 预筛正则中必须一致（不硬编码首项词名）。
+    py_dirs = re.search(r"/\\\.\(\?:(.+?)\)\(\?:/", mod.SENSITIVE_DIR_RE.pattern)
+    ts_sens_match = re.search(r"SENSITIVE_PATH_RE\s*=\s*/(.+)/;", ts_text)
+    ts_env_match = re.search(r"ENV_PATH_RE\s*=\s*/(.+)/;", ts_text)
+    assert py_dirs and ts_sens_match and ts_env_match
+    ts_dirs = re.search(r"\\\.\(\?:(.+?)\)\(\?:\[\\\\/\]", ts_sens_match.group(1))
+    assert ts_dirs and py_dirs.group(1).replace("/", r"[\\/]") == ts_dirs.group(1)
+
+    ts_sens_re = re.compile(ts_sens_match.group(1))
+    ts_env_re = re.compile(ts_env_match.group(1))
+    for path in (
+        "/Users/demo/.ssh/id_ed25519",
+        "/home/demo/.config/gcloud/credentials.db",
+        "/Users/demo/.npmrc",
+        "/Users/demo/project/src/index.ts",
+    ):
+        assert bool(mod.SENSITIVE_DIR_RE.search(path)) == bool(ts_sens_re.search(path)), path
+    for env_path in (
+        ".env",
+        "app/.env.local",
+        "config/.env.production",
+        ".env.example",
+        "app/.env.sample",
+        ".env.template",
+        ".env.dist",
+        ".envrc",
+    ):
+        assert bool(mod.ENV_FILE_RE.search(env_path)) == bool(ts_env_re.search(env_path)), env_path
+    assert ts_env_re.search(r"app\.env.local") and not ts_env_re.search(r"app\.env.example")
+
+    # 写入工具的字段名集合从 Python _extract_write_texts 动态提取，并限定在 TS writeTexts 函数体内核对。
+    py_extract_src = inspect.getsource(mod._extract_write_texts)
+    py_keys = {
+        k
+        for k in re.findall(r'["\']([A-Za-z_][A-Za-z0-9_]*)["\']', py_extract_src)
+        if k not in ("toolCall", "args", "input")
+    }
+    ts_fn_match = re.search(r"function writeTexts\b[\s\S]*?\n\}", ts_text)
+    assert py_keys and ts_fn_match, "未能解析 _extract_write_texts 或 TS writeTexts"
+    ts_fn_body = ts_fn_match.group(0)
+    for key in sorted(py_keys):
+        assert f'"{key}"' in ts_fn_body or f"input.{key}" in ts_fn_body, (
+            f"enforce-noninteractive.ts writeTexts 缺少字段 {key}"
+        )
