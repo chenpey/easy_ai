@@ -2,6 +2,17 @@
 
 版本变更记录。最近一次更新见 [README](README.md)。
 
+## 2.31.1 更新说明（2026-12-14）
+
+修复 `stdin.missing` 在命令含 heredoc 时丢失修复建议的问题：此前只要命令里任意位置出现 heredoc，整条命令都拿不到 `fixed_command`，同一链上与之无关的语句（如 `git add`）被拦时只能拿到通用提示，Pi 宿主的自动回写随之失效。规则正文与两处体量阈值未变。
+
+- **根因**（`agent-hooks/check_command.py`）：各语句的起点偏移统一在 `body_stripped` 上定位，而 heredoc 剥体会让它与原文不再等长，原逻辑于是在 `body_stripped != stripped` 时把所有偏移置 `-1`，等于放弃整条命令的改写。
+- **修法**（同上）：新增 `fix_base`——无 heredoc 时仍用剥体文本，有 heredoc 时改在原文中顺序定位；拼接 `fixed_command` 与定位使用同一份文本，避免把偏移打到剥体后的文本上拼出错命令。跨 heredoc 剥除区、因而无法在原文中定位的语句维持原策略（不附改写，只给通用提示），保守边界不变。
+- **影响**：`git add … && git commit -F - <<'EOF'` 这类组合此前只能人工补 `</dev/null`，现在 Pi 宿主自动回写到 `git add … </dev/null`，Antigravity 从 `reason` 拿到同一段改写；其余规则与豁免口径未动。
+- **测试**（`agent-hooks/test_check_command.py`）：新增 `test_heredoc_elsewhere_keeps_repaired_command`，断言 heredoc 正文与定界符在改写后原样保留（315 → 316 项）。红→绿：换回修复前守卫跑该用例报 `KeyError: 'fixed_command'`，修复后通过。
+- **验证**：`bash scripts/check.sh` 全项通过（`§11` pytest **381 项**）。
+- **版本串**：2.31.1 同步 `SKILL.md` 的 `metadata.version`、`easydev/README.md` 的「当前版本」与脑图 alt、根 `README.md` 技能表、`easydev/assets/easydev-mindmap.svg` 的 `<title>` 与 `EASYDEV` 眉标，以及本段。
+
 ## 2.31.0 更新说明（2026-12-14）
 
 移除可选展示与策略元数据 `agents/openai.yaml`（该文件为 Codex 专有的显示元数据与隐式调用策略入口，非必需；移除后 Codex 缺省回退读取 `SKILL.md` 的 `name` / `description`，Pi 与 Antigravity 均直接读取 `SKILL.md` frontmatter），收敛运行时分发文件集为 `SKILL.md`、`references/` 与 `scripts/`；规则正文与双上限未变。

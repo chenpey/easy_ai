@@ -1623,11 +1623,13 @@ def evaluate_command(
     statements = _split_outside_quotes(body_stripped, ("&&", "||", "&", ";", "\n"))
 
     # 各语句在原文中的起点：豁免不成立时用它拼出「只改这一处的完整命令」。
-    # heredoc 正文被剥掉过时两者不再等长，此时不拼修复命令（只给通用提示）。
+    # 无 heredoc 时 body_stripped 与原文等长，直接在它上面定位；有 heredoc 时正文已被剥掉，
+    # 改在原文中顺序定位——只有跨 heredoc 剥除区的语句找不到（那类语句不拼修复命令，退回通用提示）。
+    fix_base = body_stripped if body_stripped == stripped else stripped
     offsets: List[int] = []
     _pos = 0
     for stmt in statements:
-        _start = body_stripped.find(stmt, _pos) if body_stripped == stripped else -1
+        _start = fix_base.find(stmt, _pos)
         offsets.append(_start)
         if _start >= 0:
             _pos = _start + len(stmt)
@@ -1809,7 +1811,7 @@ def evaluate_command(
                     start = offsets[stmt_idx] if report_fix else -1
                     head_fix = _close_head_stage(stmt) if start >= 0 else ""
                     fixed = (
-                        body_stripped[:start] + head_fix + body_stripped[start + len(stmt) :]
+                        fix_base[:start] + head_fix + fix_base[start + len(stmt) :]
                         if head_fix
                         else ""
                     )

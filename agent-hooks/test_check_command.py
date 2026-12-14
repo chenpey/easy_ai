@@ -596,6 +596,20 @@ def test_repaired_command_is_reported(cmd: str, expected: str) -> None:
     assert f"`{expected}`" in data["reason"]
 
 
+def test_heredoc_elsewhere_keeps_repaired_command() -> None:
+    # 回归：命令里任意位置出现 heredoc 时曾统一放弃拼修复命令，被拦时只给通用提示。
+    # 剥体会改变语句与原文的对应，改用原文顺序定位后，非 heredoc 语句仍能拿到精确改写。
+    cmd = "git add README.md && git commit -q -F - <<'MSG'\nmsg\nMSG"
+    data = json.loads(
+        run_hook({"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}}).stdout
+    )
+    assert data["decision"] == "deny"
+    assert data["rule_id"] == "stdin.missing"
+    assert data["fixed_command"] == (
+        "git add README.md </dev/null && git commit -q -F - <<'MSG'\nmsg\nMSG"
+    )
+
+
 @pytest.mark.parametrize(
     "cmd, expected",
     [
