@@ -162,3 +162,18 @@ def test_stage_review_uses_extended_cap(tmp_path: Path) -> None:
     assert run("extend", "--dir", str(tmp_path), "--r-max", "7").returncode == 0
     runtime = json.loads(run("status", "--dir", str(tmp_path)).stdout)
     assert runtime["remaining"]["stage_review"] == 1
+
+
+def test_status_verbose_keeps_remaining_and_event_history(tmp_path: Path) -> None:
+    run("init", "--dir", str(tmp_path))
+    run("bump", "r", "--dir", str(tmp_path))
+
+    verbose = run("status", "--dir", str(tmp_path), "--verbose")
+    assert verbose.returncode == 0
+    payload = json.loads(verbose.stdout)
+    assert payload["remaining"]["r"] == 4
+    assert [event["kind"] for event in payload["ledger"]["events"]] == ["r"]
+
+    compact = run("status", "--dir", str(tmp_path))
+    assert json.loads(compact.stdout)["remaining"]["r"] == 4
+    assert len(compact.stdout) < len(verbose.stdout)

@@ -2,6 +2,19 @@
 
 版本变更记录。最近一次更新见 [README](README.md)。
 
+## 2.26.0 更新说明（2026-12-13）
+
+按**加载路径**而非主题重新切分规则文件：`workflow.md`（12.4 KB 巨石，`normal` 要陪读 60%–89% 无关内容）拆为 `triage.md` / `full.md` / `gate.md`，`environment.md` 只留模型配置、宿主能力与产物目录拆入 `workspace.md`，`design.md` 的选项式澄清与深度追问拆入 `clarify.md`，`engineering.md` 的排障/重构/项目验证拆入 `debug.md`；入口 `SKILL.md` 删去与正文重复的「按需加载」清单，补回原先只能从该清单进入的 `review.md`/`debug.md` 路由。**功能与安全红线未删减**，只改变各文件承载范围与链接指向。单次任务实际加载量：`normal` 36509 → 25060 B（**-31.4%**，工作区无脏改动、不触发基线快照时免读 `workspace.md`；任务涉已有未提交改动而读 `workspace.md#基线与敏感快照` 时为 28392 B / **-22.2%**）、`gate` 38009 → 26916 B（**-29.2%**）、`full` 49339 → 42476 B（-13.9%）、`quick` 5284 → 4871 B（-7.8%）；规则正文总量 53594 → 53939 B（+345 B，全部来自拆分后的标题与互链），`SKILL.md` 4871 B ≤ `5500`、总账 53939 B ≤ `54000`（双上限未调整）。
+
+- **文件粒度按需**（`easydev/references/`，新增 `triage.md`、`full.md`、`gate.md`、`clarify.md`、`workspace.md`、`debug.md`，删除 `workflow.md`）：此前虽有 `#anchor` 链接，读取工具按整文件加载，锚点按需在文件边界处失效；现在每页对应一条真实加载路径——`triage.md` = 分流判定 + 七类高风险边界 + 角色与写入者 + `normal` 流程 + 尝试预算（`normal` 只读本页即够，不再陪读 `full`/`gate` 编排与账本），`full.md` = `full` 编排 + 两本账与阶段增量上限 + 账本与交接 + 审查与修复 + 停止升降级 + 报告，`gate.md` = 设计审查闸与待终审态；写入者选择（①自查/②主代理写/③委派 `developer`）随之从 `full 编排` 移到 `triage.md#角色与写入者`——`normal` 每次都要用它，留在 `full.md` 会让 `normal` 为一行规则加载整页 `full` 编排。`environment.md` 保留模型配置与分派生效核对（每次委派必读），宿主能力降级/基线快照/任务目录/分支收尾移入 `workspace.md`（仅相关阶段读）。反方向的重复仍保留：被单独加载的文件必须能自证（如各文件对 `gate` 两处例外的披露），跨文件的 1 行指针反而比重复更贵。
+- **入口瘦身**（`easydev/SKILL.md`）：删去底部 594 B 的「按需加载」索引（正文已逐个链接），改在入口直接给出 `design`/`plan` → 设计、`review`/`audit` → 审查规程、`debug` → 根因排障 的路由；本次不动 `quick 执行核心`（它是 `quick` 唯一加载页，压它会把成本推给每个任务）。
+- **运行时输出瘦身**（`easydev/scripts/ledger.py`）：`init`/`bump`/`extend`/`status` 默认只回单行摘要（`task`、`counters`、`caps`、`remaining` 含 `stage_review` 与逐问题余量、`events` 条数，约 150 B），加 `--verbose` 才输出全量账本与事件历史。此前每次 `bump` 都 `indent=2` 打印整个 `ledger.json`，一个 `full` 任务十几次调用把持续增长的事件数组反复灌回主代理上下文。账本落盘格式不变（仍为可读的缩进 JSON），`status` 的顶层 `remaining` 键保持兼容。
+- **门禁**（`scripts/check.sh`）：§4 的 Markdown 链接与 Slug 锚点精确检查天然覆盖拆分（任一失效锚点即失败）；§9 的尝试预算提取源由 `workflow.md` 改为 `triage.md`、`gate` 两处例外的核对文件改为 `gate.md`、`gate` 排除条件核对改为 `gate.md` + `triage.md`；选型减量阶梯逐字三处同步、红线短语表与派发重试单源检查保持不变。
+- **独立审查修复**（对照独立 `reviewer` 定向审查）：`easydev/README.md` 矩阵里的内联锚点 `engineering.md#根因排障` 改指 `debug.md#根因排障`（该处用反引号内联，§4 的 Markdown 链检查不覆盖，属拆分后未改使用方）；`triage.md` `normal` 第 1 条的「基线」补挂 `workspace.md#基线与敏感快照`——拆分前这是每个非 `quick` 任务的必读页，移到 `workspace.md` 后需要显式触发点，否则 `.env` 一类的敏感快照红线在 `normal` 默认加载路径上不再被触发；`ledger.py status --verbose` 改为默认输出的超集（同时给 `remaining` 与全量事件历史，并恢复旧 `{"ledger", "remaining"}` 形状），补 1 条 pytest 回归（`scripts/test_ledger.py` 9 → 10 项）。审查另提两条未采纳项：`workspace.md` 的 `0700`/`0600` 无自动门禁（拆分前同样没有，非本次回归）、`clarify.md` 的深度追问需二次加载判据（1 跳、文件很小）。
+- **有意不做的三项**：(1) 让 `scripts/install.py` 按是否已装 `AGENTS.md` 条件拼装「只留增量、底线引用全局规则」——省约 3.7 KB 却引入两份运行时产物与版本偏斜，且会破坏 `--skills` 独立安装下的自包含（这正是 `engineering.md` 保留全文兜底的原因）；(2) 安装期按宿主过滤 `environment.md`/`roles.md` 的宿主映射——省几百字节，代价是规则正文不再可移植、排障时看不到另一宿主口径；(3) 把 `check.sh` 红线门禁从「多文件逐字重复」全面改为「单源存在性」——重复只在**同一加载路径**里才是浪费，跨文件重复是自包含的代价，只改了因拆分而真实搬迁的三处。
+- **验证**：`bash scripts/check.sh`（11 项门禁，含 293 项 pytest）与 `bash scripts/smoke-install.sh` 通过；`scripts/test_install.py` 的合并安装用例改用现存文件 `references/triage.md`。`easydev/README.md` 的 L1/L2 分层、路径×加载矩阵与规则索引同步为 12 个引用文件。
+- **未验证项**：各路径加载量是按「读整文件」估算的字节数，未做真实会话 A/B（宿主需先 `install.py --all --apply` 同步新规则）；12 个文件比 7 个多 5 次「选错文件再补读」的可能，若实测出现误读，应在 `SKILL.md` 路由句上补锚点而不是重新合并文件。总账余量仅 61 B，下次新增条款仍须先删减或明确扩容。
+
 ## 2.25.0 更新说明（2026-12-13）
 
 对照 ponytail v5 的「最少必要代码」实践补四类工程抓手：开工前的代码库地图、让减量阶梯直达开发/审查子代理、允许一句话劝退并给刻意简化留标准锚点、可量化的瘦身审计与多文件基准题。规则正文总量 52357 → 53594 B（`SKILL.md` **-215 B 至 5284 B**（无损压缩）、`engineering.md` +337 B、`roles.md` +460 B、`review.md` +655 B，净增 1237 B）；`SKILL.md` 上限维持 `5500`（余 216 B），总账棘轮 `MAX_TOTAL` 由 `52500` 上调为 `54000`（同步 `easydev/README.md` 与 `easydev/assets/easydev-mindmap.svg`）。2.24.0 收尾余额仅 143 B，已无法在不删安全条款的前提下容纳新条款，故明确扩容并记录理由；全局 `agent-rules/profiles/default.md` §5 同步「更简等价方案先一句话提示」并重新合成 `AGENTS.md`（规则正文之外，不占双上限）。
@@ -368,7 +381,7 @@
 - **静默未收集的测试（P2）**：`engineering.md` 测试入口补「既有入口只收集 `TestCase` 时，新测试须仍能被它执行，否则暂停请示迁移入口」，堵住沿用 `unittest discover` 仓库时 pytest 风格新测试不被执行却报通过。AGENTS.md §6 的「不新写 `unittest.TestCase`」是硬基准，本技能不放宽，只要求暂停请示。
 - **死参数清理（P2）**：删除 `validate_config` 上从未被引用的 `partial_roles` 形参（原注释声称供 machine context 合成校验，实际无条件校验必需角色），仓内五处调用均为单参；JSON schema 本身未变。
 - **normal 转 full 的 `d/3` 继承与重入 `full` 历史设计账（P2）**：`workflow.md` normal 流程改为「继承发现、尝试、已用审查与候选评审（转 full 后记入 `d/3`）」；`design.md` 候选方案评审明确 `quick / normal` 实现路径候选默认最多用 1 轮，第 2 轮须用户明确要求并接受转 `full` 后无升版重审余量（纯 `design` 路径仍按至多 2 轮独立评审执行）；`gate_model.NormalReviewFlow` 与 `Budget` 补齐 `record_candidate()`、`to_full_budget()`、`prior_design_reviews`（`prior_d`）、`prior_r` 与 `prior_candidate_rounds`，覆盖 `normal -> full` 与 `full -> normal -> full` 继承且不把历史设计审查误算为候选轮次。
-- **入口闭环与局部去重**：`SKILL.md` 补 `[选项式澄清](references/design.md#选项式澄清)` 锚点链接并将尝试预算核心语义（「同根因跨阶段最多三次有新证据的候选修复（调查与环境故障不计）；失败先取证，三次仍失败即停」）内联至入口，`workflow.md` 阶段增量审查上限公式由恒等冗余的 `max(0, min(3, 5 - 已用轮数 - 2))` 化简为 `max(0, 3 - 已用轮数)`，合并 `design.md` 设计者暂停重复条款与 `roles.md` 开发者测试冗余修辞。
+- **入口闭环与局部去重**：`SKILL.md` 补 `选项式澄清`（现见 `references/clarify.md`） 锚点链接并将尝试预算核心语义（「同根因跨阶段最多三次有新证据的候选修复（调查与环境故障不计）；失败先取证，三次仍失败即停」）内联至入口，`workflow.md` 阶段增量审查上限公式由恒等冗余的 `max(0, min(3, 5 - 已用轮数 - 2))` 化简为 `max(0, 3 - 已用轮数)`，合并 `design.md` 设计者暂停重复条款与 `roles.md` 开发者测试冗余修辞。
 - **降级句主谓（P2）**：`workflow.md`「重入 full 不退还 `d/3`、`r/5`，也不重新获得 normal 审查」自相矛盾（处于 full 时无「重新获得 normal 审查」对象），改为「重入 full 不退还……，降级回 normal 也不重新获得已用的 normal 审查」。
 - **quick 生成产物与逃生舱（P2）**：`SKILL.md` quick 执行核心补「不手改生成产物，改源头后重生；不用 `any`、空 catch 逃生舱写法」，quick 只读本页时不再缺这两条硬约束。
 - **审查包产物名（P3）**：`environment.md` 产物清单补 `review_pack.md`，自查降级审查包不再缺固定名、不会被当 throwaway 清理。

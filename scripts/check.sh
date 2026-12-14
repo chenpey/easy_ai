@@ -486,10 +486,10 @@ limits = {
     "AGENTS.md": extract(
         r"同一问题累计修复\s*(\d+)\s*次仍未解决", read("AGENTS.md"), "AGENTS.md"
     ),
-    "easydev/references/workflow.md": extract(
+    "easydev/references/triage.md": extract(
         r"最多\s*([一二三四五六七八九十\d]+)\s*次有新证据的候选修复尝试",
-        read("easydev/references/workflow.md"),
-        "easydev/references/workflow.md「尝试预算」",
+        read("easydev/references/triage.md"),
+        "easydev/references/triage.md「尝试预算」",
     ),
     "easydev/SKILL.md": extract(
         r"([一二三四五六七八九十\d]+)\s*次仍失败即停",
@@ -507,7 +507,7 @@ else:
 
 # gate 跨文件口径一致性：两处例外与重大外部契约/持久数据影响排除条件不得漂移。
 for gate_doc in (
-    "easydev/references/workflow.md",
+    "easydev/references/gate.md",
     "easydev/references/roles.md",
     "easydev/references/design.md",
 ):
@@ -516,7 +516,8 @@ for gate_doc in (
 for gate_scope_doc in (
     "easydev/SKILL.md",
     "easydev/README.md",
-    "easydev/references/workflow.md",
+    "easydev/references/gate.md",
+    "easydev/references/triage.md",
 ):
     if "重大外部契约/持久数据影响" not in read(gate_scope_doc):
         errors.append(f"{gate_scope_doc} 缺少 gate 对重大外部契约/持久数据影响的排除条件")

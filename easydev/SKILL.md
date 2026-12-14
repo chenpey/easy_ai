@@ -3,16 +3,16 @@ name: easydev
 description: >-
   编码、修复、重构、设计、计划、排障与审查；按风险选择 quick / normal / full / gate。适用于 coding 或显式调用；纯解释及非编码请求不启动开发流程。
 metadata:
-  version: "2.25.0"
+  version: "2.26.0"
 ---
 
 # easydev
 
-`quick` 单写由主代理；`normal`/`full` 写入者见 [workflow](references/workflow.md#full-编排)；子代理直达 [roles.md](references/roles.md)。
+`quick` 单写由主代理；`normal`/`full` 写入者见 [角色与写入者](references/triage.md#角色与写入者)；子代理直达 [roles.md](references/roles.md)。
 
 ## 入口与任务分流
 
-默认 auto。仅 `design`/`plan`/`debug`/`review`/`audit`（只读）或 `demo`（`throwaway`）只交产物，不改业务代码、不跑全量检查。自问：**≥2 调用方？改共享契约且有未改方？无改前检查拦回归？要独立审查？** 任一成立读 [workflow](references/workflow.md)。
+默认 auto。仅 `design`/`plan`/`debug`/`review`/`audit`（只读）或 `demo`（`throwaway`）只交产物，不改业务代码、不跑全量检查；`design`/`plan` 读 [设计](references/design.md)，`review`/`audit` 读 [审查规程](references/review.md)，`debug` 读 [根因排障](references/debug.md#根因排障)。自问：**≥2 调用方？改共享契约且有未改方？无改前检查拦回归？要独立审查？** 任一成立读 [triage](references/triage.md#分流判定)。
 
 **规模必答**（`F` 写文件/`M` 写集/`Q` 调查面/`V` 验证）：`M≥2`、`Q≥2` 或 `normal`/`full` `F≥6` 必读 [parallel](references/parallel.md#并行执行) 算 `W/R/Rev` 按质量闸并发，禁无据串行；`M≤1 ∧ Q≤1` 的 `quick` 零外链单写。
 
@@ -21,13 +21,13 @@ metadata:
 | quick | 局部低风险、无第二视角信号：实施、验证、自查 |
 | normal | 影响有界、具第二视角信号、非 full：独立定向审查，至多一次局部 P2 修复复审 |
 | full | 高风险、重大外部契约/持久数据影响、关键不明或要闭环：门控设计、独立审查、有限修复 |
-| gate | 外部传入设计：先审设计无分歧再开发自验，跳 `r/5` 交外部终审；高风险或重大外部契约/持久数据影响走 full（[gate 模式](references/workflow.md#gate-模式)） |
+| gate | 外部传入设计：先审设计无分歧再开发自验，跳 `r/5` 交外部终审；高风险或重大外部契约/持久数据影响走 full（[gate 模式](references/gate.md#gate-模式)） |
 
-高风险边界（鉴权/支付/敏感数据/并发/破坏性/密码学/CI/供应链/生产日志等）见 [workflow](references/workflow.md#高风险边界)。
+高风险边界（鉴权/支付/敏感数据/并发/破坏性/密码学/CI/供应链/生产日志等）见 [triage](references/triage.md#高风险边界)。
 
 ## 开始工作
 
-读仓库约定、授权、Git 基线（提交与脏文件原内容）、目标、调用方与测试；开工先跑 `python3 ~/.config/agent-hooks/codebase_map.py </dev/null`（≤1 秒）取导出（不可用则 `git ls-files` + `rg`）；**改前不跑既有测试/构建摸底**（新红测与无 CI/旧记录的[纯重构](references/engineering.md#测试硬约束与选择)单次对照除外）。护未提交改动；高代价歧义走 [澄清](references/design.md#选项式澄清)。
+读仓库约定、授权、Git 基线（提交与脏文件原内容）、目标、调用方与测试；开工先跑 `python3 ~/.config/agent-hooks/codebase_map.py </dev/null`（≤1 秒）取导出（不可用则 `git ls-files` + `rg`）；**改前不跑既有测试/构建摸底**（新红测与无 CI/旧记录的[纯重构](references/engineering.md#测试硬约束与选择)单次对照除外）。护未提交改动；高代价歧义走 [澄清](references/clarify.md#选项式澄清)。
 
 ## quick 执行核心
 
@@ -38,16 +38,6 @@ metadata:
 3. **验证调度**：用项目脚本；独立项并行，同区在跑/已过未失效检查不重跑；阻塞设硬超时，纯文档免跑代码检查；改后跑受影响检查，交前跑完整检查。
 4. **修复上限**：同根因限 3 次有新证据修复（调查/环境不计），3 次仍失败即停。
 5. **交付自查**：核调用方、证据、文档校准与风险；报改动、验证、未独立审查与限制，禁虚报。
-
-## 按需加载
-
-- [workflow](references/workflow.md)：分流、normal/full/gate、预算与账本
-- [environment](references/environment.md)：模型配置、能力降级、基线与工作树
-- [roles](references/roles.md)：子代理角色卡
-- [engineering](references/engineering.md)：实现、测试、排障、重构与完成边界
-- [design](references/design.md)：澄清、设计门控、冻结产物与施工闸
-- [review](references/review.md)：独立审查、全仓审计与 `lean` 瘦身
-- [parallel](references/parallel.md#并行执行)：规模判片、并发写、只读与审查分片
 
 ## 全程约束
 

@@ -259,10 +259,10 @@ def test_merge_preserves_unmanaged_same_name_file(tmp_path: Path) -> None:
     state_path.write_text(json.dumps(state), encoding="utf-8")
     conflict = skill / "references" / "design.md"
     conflict.write_text("自建同名\n", encoding="utf-8")
-    (skill / "references" / "workflow.md").unlink()
+    (skill / "references" / "triage.md").unlink()
 
     proc = run(tmp_path, "--skills", "--hosts", "pi", "--apply")
     assert proc.returncode == 0, proc.stderr
     assert "CONFLICT" in proc.stderr
     assert conflict.read_text(encoding="utf-8") == "自建同名\n"
-    assert (skill / "references" / "workflow.md").is_file()
+    assert (skill / "references" / "triage.md").is_file()

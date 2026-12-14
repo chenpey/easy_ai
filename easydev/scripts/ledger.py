@@ -53,7 +53,29 @@ def save(directory: str, data: dict) -> None:
         raise
 
 
-def bump(directory: str, kind: str, issue: str, note: str) -> int:
+def summary(data: dict) -> dict:
+    """单行摘要：只有计数、上限、余量与事件条数。"""
+    caps, counters = data["caps"], data["counters"]
+    return {
+        "task": data.get("task", ""),
+        "counters": counters,
+        "caps": caps,
+        "remaining": {
+            "d": caps["d"] - counters["d"],
+            "r": caps["r"] - counters["r"],
+            "stage_review": max(0, caps["r"] - 2 - counters["r"]),
+            "attempt": {issue: caps["attempt"] - used for issue, used in data["attempts"].items()},
+        },
+        "events": len(data["events"]),
+    }
+
+
+def emit(data: dict, verbose: bool) -> None:
+    """默认只回单行摘要，避免多轮 bump 把持续增长的 events 反复灌回主代理上下文。"""
+    print(json.dumps(data if verbose else summary(data), ensure_ascii=False, indent=2 if verbose else None))
+
+
+def bump(directory: str, kind: str, issue: str, note: str, verbose: bool) -> int:
     """读-改-写在文件锁内完成，并发递增不会丢计数。"""
     lock_path = os.path.join(directory, ".ledger.lock")
     with open(lock_path, "a") as lock:
@@ -82,7 +104,7 @@ def bump(directory: str, kind: str, issue: str, note: str) -> int:
              "issue": issue if kind == "attempt" else None, "note": note}
         )
         save(directory, data)
-    print(json.dumps(data, ensure_ascii=False, indent=2))
+    emit(data, verbose)
     return 0
 
 
@@ -95,28 +117,31 @@ def main() -> int:
     init_cmd.add_argument("--task", default="", help="任务摘要")
     init_cmd.add_argument("--d", type=int, default=0, help="继承的已用设计审查轮次（如 normal 转 full）")
     init_cmd.add_argument("--r", type=int, default=0, help="继承的已用施工审核轮次（如 normal 转 full）")
-    init_cmd.add_argument(
-        "--attempt",
+    init_cmd.add_argument("--attempt",
         action="append",
         default=[],
         metavar="ISSUE=USED",
         help="继承的已用尝试次数，可重复（如 normal 转 full）",
     )
+    init_cmd.add_argument("--verbose", action="store_true", help="输出全量账本（含事件历史）")
 
     bump_cmd = sub.add_parser("bump", help="递增计数，达上限时以 3 退出")
     bump_cmd.add_argument("kind", choices=("d", "r", "attempt"))
     bump_cmd.add_argument("--dir", required=True, help="任务目录")
     bump_cmd.add_argument("--issue", help="尝试计数的问题标识（attempt 必填）")
     bump_cmd.add_argument("--note", default="", help="事件备注")
+    bump_cmd.add_argument("--verbose", action="store_true", help="输出全量账本（含事件历史）")
 
-    status_cmd = sub.add_parser("status", help="输出账本与剩余额度")
+    status_cmd = sub.add_parser("status", help="输出账本摘要与剩余额度")
     status_cmd.add_argument("--dir", required=True, help="任务目录")
+    status_cmd.add_argument("--verbose", action="store_true", help="输出全量账本（含事件历史）")
 
     extend_cmd = sub.add_parser("extend", help="经用户授权上调上限（沿用原账本）")
     extend_cmd.add_argument("--dir", required=True, help="任务目录")
     extend_cmd.add_argument("--d-max", type=int)
     extend_cmd.add_argument("--r-max", type=int)
     extend_cmd.add_argument("--attempt-max", type=int)
+    extend_cmd.add_argument("--verbose", action="store_true", help="输出全量账本（含事件历史）")
 
     args = parser.parse_args()
     if not os.path.isdir(args.dir):
@@ -166,13 +191,13 @@ def main() -> int:
                 }
             )
         save(args.dir, data)
-        print(json.dumps(data, ensure_ascii=False, indent=2))
+        emit(data, args.verbose)
         return 0
 
     if args.cmd == "bump":
         if args.kind == "attempt" and not args.issue:
             sys.exit("Error: bump attempt 需要 --issue <问题号>")
-        return bump(args.dir, args.kind, args.issue or "", args.note)
+        return bump(args.dir, args.kind, args.issue or "", args.note, args.verbose)
 
     if args.cmd == "extend":
         updates = {"d": args.d_max, "r": args.r_max, "attempt": args.attempt_max}
@@ -197,18 +222,15 @@ def main() -> int:
                 {"at": data["updated_at"], "kind": "extend", "issue": None, "note": str(updates)}
             )
             save(args.dir, data)
-        print(json.dumps(data, ensure_ascii=False, indent=2))
+        emit(data, args.verbose)
         return 0
 
     data = load(args.dir)
-    caps = data["caps"]
-    remaining = {
-        "d": caps["d"] - data["counters"]["d"],
-        "r": caps["r"] - data["counters"]["r"],
-        "stage_review": max(0, caps["r"] - 2 - data["counters"]["r"]),
-        "attempt": {issue: caps["attempt"] - used for issue, used in data["attempts"].items()},
-    }
-    print(json.dumps({"ledger": data, "remaining": remaining}, ensure_ascii=False, indent=2))
+    if args.verbose:
+        # verbose 是默认输出的超集：既给事件历史，也保留 remaining。
+        print(json.dumps({"ledger": data, "remaining": summary(data)["remaining"]}, ensure_ascii=False, indent=2))
+    else:
+        emit(data, False)
     return 0
 
 
