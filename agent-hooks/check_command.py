@@ -3,9 +3,13 @@
 
 Enforces deterministic rules from AGENTS.md / antigravity.md:
 - Non-interactive stdin closure (`</dev/null`, on the pipeline head only) & blocking interactive
-  command denial; a `</dev/null` on a later pipe stage that reads stdin severs the pipe there and is
-  denied outright (`stdin.pipe_truncated`) — a misplaced redirect has exactly one fix, so it never
-  asks the user
+  command denial; commands that provably do not read stdin are exempt (a trailing path argument for
+  `grep`/`rg`/`sed`/`awk`/`jq`, read-only `git` subcommands, `pytest`). A `</dev/null` on a later pipe
+  stage that reads stdin severs the pipe there and is denied outright (`stdin.pipe_truncated`) — a
+  misplaced redirect has exactly one fix, so it never asks the user. Both stdin rules report the
+  repaired command: `stdin.missing` on a top-level statement also carries `fixed_command` (hosts that
+  can rewrite the tool input, i.e. Pi, apply it after re-checking), while `stdin.pipe_truncated` and
+  nested fragments only write it into `reason`.
 - High-impact Git / destructive `rm -rf` confirmation (`force_ask`)
 - Secret / credential scanning on writes, commands, `.env` reads and `git commit` staged diffs (`deny` / `force_ask`)
 - Publish / cloud destroy confirmation (`force_ask`)
@@ -45,6 +49,12 @@ class Decision(NamedTuple):
     reason: str
     rule_id: str
     category: str
+    # 可直接执行的修复版命令；宿主支持改写入参时用它替换原命令，否则只写进 reason 供模型照抄。
+    fixed_command: str = ""
+
+
+# Pi 宿主自动补齐 `</dev/null` 的轮次上限：每轮都按修好的命令重算，收敛不了就交回原判定。
+PI_FIX_ROUNDS = 8
 
 
 def _deny(reason: str, rule_id: str, category: str) -> Decision:
@@ -111,6 +121,42 @@ INTERACTIVE_CMDS = {
     "ftp",
 }
 
+# 只读查询类子命令：不接受 stdin 输入（`--stdin`、裸 `-` 与 `cat-file` 批处理另按非豁免处理）。
+# 它们被豁免 `stdin.missing`，否则 `git status` 这类高频只读命令会被逼着结尾贴 `</dev/null`。
+# `shortlog` 不在豁免里：非 TTY 且不带修订参数时它从 stdin 读 `git log` 输出，会挂到超时。
+GIT_READ_SUBCMDS = {
+    "status",
+    "diff",
+    "log",
+    "show",
+    "branch",
+    "rev-parse",
+    "rev-list",
+    "grep",
+    "ls-files",
+    "blame",
+    "config",
+    "remote",
+    "tag",
+    "describe",
+    "reflog",
+    "ls-tree",
+    "cat-file",
+    "merge-base",
+    "for-each-ref",
+}
+
+# grep/rg/sed/awk/jq 中带值的选项：其后的 token 是值，不能当作模式或路径。
+# 刻意只收无歧义的：`-E`/`-v`/`-i` 这类在 sed 与 grep 里含义不同（布尔 vs 取值），进来会把
+# 模式当成选项值而漏掉真实路径，宁可少跳一步。
+SEARCH_VALUE_FLAGS = (
+    "-e", "-f", "-g", "-m", "-A", "-B", "-C", "-d", "-t", "-T",
+    "--regexp", "--file", "--glob", "--iglob", "--type", "--type-not",
+    "--encoding", "--max-depth", "--max-count", "--include", "--exclude",
+    "--exclude-dir", "--context", "--after-context", "--before-context", "--delimiter",
+)
+
+
 NO_STDIN_CMDS = {
     "cd",
     "pushd",
@@ -120,6 +166,10 @@ NO_STDIN_CMDS = {
     "alias",
     "mkdir",
     "rmdir",
+    "rm",
+    "unlink",
+    "pkill",
+    "pgrep",
     "touch",
     "cp",
     "mv",
@@ -485,28 +535,56 @@ def _mask_quotes(text: str) -> str:
     return QUOTED_STR_RE.sub("Q", text)
 
 
-def _mask_substitutions(text: str) -> str:
-    """Blank unquoted `$(...)` / backtick spans so a nested redirect is not read as ours."""
+def _mask_substitutions(text: str, placeholder: str = "S") -> str:
+    """Blank unquoted `$(...)` / backtick spans so a nested redirect is not read as ours.
+
+    `placeholder` 只影响替换后的文本：默认 `S` 把整段压成单个无意义字符（重定向类扫描用，
+    调用方先过 `_mask_quotes`，所以那里根本不剩引号）；分词传 `$(_)`：保留 `$`，
+    `rm -rf $(...)` 仍命中高危展开判定，且不含空白不会被 shlex 拆开。
+
+    引号内不动：单引号里本就不发生命令替换，双引号里的替换已被 shlex 当作一个 token，
+    压掉只会让 `.env` 这类字面量在参数级检查里消失（`python3 -c 'x = "$(.env)"'`）。
+    """
     out: List[str] = []
     i = 0
     n = len(text)
     while i < n:
+        if text[i] in "'\"":
+            quote = text[i]
+            j = i + 1
+            while j < n and text[j] != quote:
+                j += 2 if (quote == '"' and text[j] == "\\") else 1
+            j = min(j + 1, n)
+            out.append(text[i:j])
+            i = j
+            continue
         if text.startswith("$(", i):
             depth = 1
             j = i + 2
             while j < n and depth:
-                if text[j] == "(":
+                ch = text[j]
+                if ch == "\\":
+                    j += 2
+                    continue
+                if ch in "'\"":
+                    # 替换内部的引号内容不参与括号计数（`$(echo ")")` 算不对深度会截错）。
+                    k = j + 1
+                    while k < n and text[k] != ch:
+                        k += 2 if (ch == '"' and text[k] == "\\") else 1
+                    j = min(k + 1, n)
+                    continue
+                if ch == "(":
                     depth += 1
-                elif text[j] == ")":
+                elif ch == ")":
                     depth -= 1
                 j += 1
-            out.append("S")
+            out.append(placeholder)
             i = j
             continue
         if text[i] == "`":
             j = text.find("`", i + 1)
             if j != -1:
-                out.append("S")
+                out.append(placeholder)
                 i = j + 1
                 continue
         out.append(text[i])
@@ -593,20 +671,133 @@ def _iter_process_substitutions(text: str) -> List[str]:
     return found
 
 
+# 重定向 token：`> out`、`2>&1`、`&> out`、`&>> out`。目标不是输入文件。
+# 带 `(?|&)` 分支：`_split_outside_quotes` 故意不拆 `&>`，否则 `grep foo &> /dev/null`
+# 的 `/dev/null` 会被当成末位输入路径而放行一条会挂死的命令。
+REDIRECT_TOKEN_RE = re.compile(r"(?:\d*|&)[<>]+")
+REDIRECT_PREFIX_RE = re.compile(r"^(?:\d*|&)[<>]")
+# 紧贴与等号形式的自带模式选项：`-efoo`、`-ffile`、`--regexp=foo`。
+ATTACHED_PATTERN_RE = re.compile(r"^-[ef].+|^--(?:regexp|file|expression)=")
+
+
 def _has_path_arg(args: List[str], cwd: str) -> bool:
     """True when some non-flag argument names an existing path, i.e. input comes from a file."""
     i = 0
     while i < len(args):
         arg = args[i]
         i += 1
-        if re.fullmatch(r"\d*[<>]+", arg):
+        if REDIRECT_TOKEN_RE.fullmatch(arg):
             i += 1  # 重定向目标不是输入文件
             continue
-        if re.match(r"^\d*[<>]", arg) or arg.startswith("-"):
+        if REDIRECT_PREFIX_RE.match(arg) or arg.startswith("-"):
             continue
         if os.path.exists(arg if os.path.isabs(arg) else os.path.join(cwd, arg)):
             return True
     return False
+
+
+# 自己带模式/脚本的选项：出现它们时位置参数全是路径，阈值因此可降到 1 个。
+PATTERN_SOURCE_FLAGS = ("-e", "-f", "--regexp", "--file")
+
+
+def _has_trailing_path_arg(args: List[str], cwd: str) -> bool:
+    """`grep/rg/sed/awk/jq` 的模式/脚本是首个位置参数，路径在最后。
+
+    位置参数 ≥2 个且末位是现存路径时，输入来自文件；只有 1 个时它是模式
+    （`rg foo.txt` 不会搜索 `foo.txt`），仍按读 stdin 处理。模式由 `-e`/`-f` 显式给出时门槛降为 1。
+    带值选项的值与重定向目标都不是输入文件：不跳值会把 `awk -f lib.awk` 的脚本当路径，
+    不跳重定向目标会把 `grep foo > /dev/null` 的 `/dev/null` 当路径（那会放一条会挂死的命令）。
+    """
+    operands: List[str] = []
+    skip_next = False
+    pattern_supplied = False
+    for arg in args:
+        if skip_next:
+            skip_next = False
+            continue
+        if REDIRECT_TOKEN_RE.fullmatch(arg):
+            skip_next = True
+            continue
+        if arg in SEARCH_VALUE_FLAGS:
+            skip_next = True
+            pattern_supplied = pattern_supplied or arg in PATTERN_SOURCE_FLAGS
+            continue
+        if ATTACHED_PATTERN_RE.match(arg):
+            pattern_supplied = True
+            continue
+        if arg.startswith("-") or REDIRECT_PREFIX_RE.match(arg):
+            continue
+        operands.append(arg)
+    if len(operands) < (1 if pattern_supplied else 2):
+        return False
+    last = operands[-1]
+    return os.path.exists(last if os.path.isabs(last) else os.path.join(cwd, last))
+
+
+def _git_reads_stdin(args: List[str], cwd: str) -> bool:
+    """`git` 的只读查询子命令不读 stdin；`--stdin`、裸 `-` 与 `cat-file --batch` 会读。
+
+    `git config -e`、`git tag -a`（无 `-m`/`-F`）会开门户编辑器，但那是读 tty 不是读 stdin，
+    要求 `</dev/null` 既拦不住也不变安全，故仍按只读豁免：编辑器类命令由 `INTERACTIVE_CMDS`
+    （显式 `vim`/`less` 等）与 OS 沙箱兜底。
+    """
+    _, sub_idx = _split_git_global_args(cwd, args)
+    if sub_idx >= len(args):
+        return True
+    sub, rest = args[sub_idx], args[sub_idx + 1 :]
+    if sub not in GIT_READ_SUBCMDS:
+        return True
+    if any(a in ("--stdin", "-") or a.startswith("--stdin=") for a in rest):
+        return True
+    return sub == "cat-file" and any(a.startswith("--batch") for a in rest)
+
+
+def _needs_stdin_closure(base: str, args: List[str], cwd: str) -> bool:
+    """True 表示该命令可能读 stdin，必须显式封闭；只在能证明「不读 stdin」时返回 False。"""
+    if base in ENV_SEARCH_CMDS:
+        return not _has_trailing_path_arg(args, cwd)
+    if base in FILE_OPERAND_CMDS:
+        return not _has_path_arg(args, cwd)
+    if base == "git":
+        return _git_reads_stdin(args, cwd)
+    # `pytest -s` / `--capture=no` 关掉捕获，被测代码调 `input()` 会读继承的 stdin。
+    if base == "pytest" or args[:2] == ["-m", "pytest"]:
+        return any(
+            a in ("-s", "--capture=no")
+            or (a.startswith("-") and not a.startswith("--") and "s" in a)
+            for a in args
+        )
+    return True
+
+
+def _close_head_stage(stmt: str) -> str:
+    r"""把 `</dev/null` 插到首段末尾（管道最左一条命令之后），返回可直接执行的写法。
+
+    只动一个位置：其余字符（含行尾空白与后续 `&&` 分隔）原样保留。
+    字符串重写无法精确落位的情形一律返回空串（调用方退回通用提示，不给出会改错语义的命令）：
+    行内注释（会插进注释里）、反引号（`_split_outside_quotes` 不跟踪它，插入点可能落进替换内部）、
+    `\` 续行（插入后反斜杠改义），以及尾段已有 `</dev/null`（只加不减会拼出静默空结果的命令）。
+    """
+    stages = _split_outside_quotes(stmt, ("|",))
+    if STDIN_DEVNULL_RE.search("|".join(stages[1:])):
+        return ""
+    if _strip_comments(stmt) != stmt or "`" in _strip_single_quotes(stmt):
+        return ""
+    head = stages[0]
+    if re.search(r"(?<!\\)\\\s*$", head):
+        return ""
+    cut = len(head.rstrip())
+    return f"{stmt[:cut]} </dev/null{stmt[cut:]}"
+
+
+def _drop_late_stage_redirect(stmt: str) -> str:
+    """去掉管道非首段的 `</dev/null`，返回修复后的写法（仅用于提示）。"""
+    stages = _split_outside_quotes(stmt, ("|",))
+    if len(stages) < 2:
+        return stmt
+    return " | ".join(
+        [stages[0].strip()] + [STDIN_DEVNULL_RE.sub("", s).strip() for s in stages[1:]]
+    )
 
 
 def _split_outside_quotes(text: str, seps: Tuple[str, ...]) -> List[str]:
@@ -690,8 +881,14 @@ def _split_outside_quotes(text: str, seps: Tuple[str, ...]) -> List[str]:
 
 
 def _tokenize(segment: str) -> List[str]:
+    """按 shell 规则分词；未加引号的 `$(...)` / 反引号先压成一个不含空白的占位。
+
+    不压的话 `f=$(ls -t x | head -1)` 会被 shlex 拆成 `['f=$(ls', '-t', ...]`，紧随的 `-t`
+    被 `_unwrap_prefixes` 当成命令名，看不出它只是个赋值。代价是替换里的文本对参数级检查
+    （如 `.env` 字面量）不可见：`cat $(echo .env)` 不再命中 `.env` 读取提示。
+    """
     try:
-        return shlex.split(segment)
+        return shlex.split(_mask_substitutions(segment, "$(_)"))
     except ValueError:
         return segment.split()
 
@@ -731,11 +928,11 @@ def _unwrap_prefixes(tokens: List[str]) -> Tuple[str, List[str], bool, bool]:
                 i += 1
                 continue
             tokens[i] = tok = stripped
-        if re.fullmatch(r"\d*[<>]+", tok):
+        if REDIRECT_TOKEN_RE.fullmatch(tok):
             # 独立的重定向符：紧跟其后的 token 是重定向目标，不是命令。
             i += 2 if i + 1 < len(tokens) else 1
             continue
-        if re.match(r"^\d*[<>]", tok):
+        if REDIRECT_PREFIX_RE.match(tok):
             i += 1
             continue
         if "=" in tok and not tok.startswith("-") and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tok):
@@ -783,10 +980,10 @@ def _unwrap_prefixes(tokens: List[str]) -> Tuple[str, List[str], bool, bool]:
         index = 0
         while index < len(rest):
             token = rest[index]
-            if re.fullmatch(r"\d*[<>]+", token):
+            if REDIRECT_TOKEN_RE.fullmatch(token):
                 index += 2
                 continue
-            if re.match(r"^\d*[<>]", token) or token.startswith("-"):
+            if REDIRECT_PREFIX_RE.match(token) or token.startswith("-"):
                 index += 1
                 continue
             if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", token):
@@ -868,10 +1065,10 @@ def _scan_git_commit_diff(cwd: str, args: List[str]) -> Optional[Decision]:
         if arg in COMMIT_VALUE_OPTS:
             j += 2
             continue
-        if re.fullmatch(r"\d*[<>]+", arg):
+        if REDIRECT_TOKEN_RE.fullmatch(arg):
             j += 2
             continue
-        if re.match(r"^\d*[<>]", arg):
+        if REDIRECT_PREFIX_RE.match(arg):
             j += 1
             continue
         if arg.startswith("-") and not arg.startswith("--"):
@@ -1138,9 +1335,9 @@ def _check_rm_force(args: List[str], cwd: str) -> Optional[Decision]:
     for arg in args:
         if skip_next:
             skip_next = False
-        elif re.fullmatch(r"\d*[<>]+", arg):
+        elif REDIRECT_TOKEN_RE.fullmatch(arg):
             skip_next = True  # 重定向目标不是删除目标
-        elif re.match(r"^\d*[<>]", arg):
+        elif REDIRECT_PREFIX_RE.match(arg):
             continue
         elif arg == "--":
             after_double_dash = True  # 此后连 `-x` 也是删除目标
@@ -1313,11 +1510,17 @@ def _env_file_arg(base: str, args: List[str]) -> Optional[str]:
     index = 0
     while index < len(args):
         arg = args[index]
+        if REDIRECT_TOKEN_RE.fullmatch(arg):
+            index += 2
+            continue
+        if REDIRECT_PREFIX_RE.match(arg):
+            index += 1
+            continue
         if arg in PATTERN_VALUE_OPTS:
             pattern_given = True
             index += 2  # 选项与其后的模式/脚本值都不是路径
             continue
-        if re.match(r"^-[ef].+", arg) or re.match(r"^--(?:regexp|file|expression)=", arg):
+        if ATTACHED_PATTERN_RE.match(arg):
             pattern_given = True
             index += 1
             continue
@@ -1325,17 +1528,26 @@ def _env_file_arg(base: str, args: List[str]) -> Optional[str]:
         index += 1
     if not pattern_given:
         for position, arg in enumerate(candidates):
-            if not arg.startswith("-") and not re.match(r"^\d*[<>]", arg):
+            if not arg.startswith("-"):
                 del candidates[position]  # 首个位置参数是模式/脚本，不是文件
                 break
     return next((arg for arg in candidates if ENV_FILE_RE.search(arg)), None)
 
 
 def _printenv_dumps(args: List[str]) -> bool:
-    names = [arg for arg in args if not arg.startswith("-") and not re.match(r"^\d*[<>]", arg)]
     if any(arg in ("--help", "-h", "--version") for arg in args):
         return False
-    return not names
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if REDIRECT_TOKEN_RE.fullmatch(arg):
+            index += 2
+            continue
+        if REDIRECT_PREFIX_RE.match(arg) or arg.startswith("-"):
+            index += 1
+            continue
+        return False
+    return True
 
 
 def _ledger_extend(base: str, args: List[str]) -> bool:
@@ -1346,10 +1558,10 @@ def _ledger_extend(base: str, args: List[str]) -> bool:
     index = 0
     while index < len(args):
         token = args[index]
-        if re.fullmatch(r"\d*[<>]+", token):
+        if REDIRECT_TOKEN_RE.fullmatch(token):
             index += 2
             continue
-        if re.match(r"^\d*[<>]", token):
+        if REDIRECT_PREFIX_RE.match(token):
             index += 1
             continue
         tokens.append(token)
@@ -1382,11 +1594,15 @@ def _inline_code_hit(base: str, args: List[str]) -> bool:
     )
 
 
-def evaluate_command(cmd: str, cwd: str, host: str, check_stdin: bool = True) -> Optional[Decision]:
+def evaluate_command(
+    cmd: str, cwd: str, host: str, check_stdin: bool = True, report_fix: bool = True
+) -> Optional[Decision]:
     """Evaluate a shell command; returns a Decision (deny | force_ask) or None.
 
     `check_stdin=False` is used for commands whose stdin is the shell's own (command substitution),
     where the outer `</dev/null` does not apply; only deny / force_ask rules are enforced there.
+    `report_fix=False` 用于递归进来的内层片段（子 shell、`sh -c`、`$(...)`）：那里拼出的修复命令只是
+    内层片段，拿它替换整条命令会丢掉外层包装（`bash -c '…'`、`echo $(…)`），因此不附 `fixed_command`。
     """
     stripped = cmd.strip()
     if not stripped:
@@ -1395,7 +1611,9 @@ def evaluate_command(cmd: str, cwd: str, host: str, check_stdin: bool = True) ->
     # 子 shell / 花括号组先剥外壳：否则 `(git push)` 的子命令会被解析成 `push)`。
     group_inner = _unwrap_group(stripped)
     if group_inner != stripped:
-        return evaluate_command(group_inner, cwd=cwd, host=host, check_stdin=check_stdin)
+        return evaluate_command(
+            group_inner, cwd=cwd, host=host, check_stdin=check_stdin, report_fix=False
+        )
 
     secret_hit = scan_secrets([stripped], "命令行参数", "secret.command", "secret")
     if secret_hit:
@@ -1403,6 +1621,16 @@ def evaluate_command(cmd: str, cwd: str, host: str, check_stdin: bool = True) ->
 
     body_stripped, unquoted_heredoc_bodies = _strip_heredoc_bodies(stripped)
     statements = _split_outside_quotes(body_stripped, ("&&", "||", "&", ";", "\n"))
+
+    # 各语句在原文中的起点：豁免不成立时用它拼出「只改这一处的完整命令」。
+    # heredoc 正文被剥掉过时两者不再等长，此时不拼修复命令（只给通用提示）。
+    offsets: List[int] = []
+    _pos = 0
+    for stmt in statements:
+        _start = body_stripped.find(stmt, _pos) if body_stripped == stripped else -1
+        offsets.append(_start)
+        if _start >= 0:
+            _pos = _start + len(stmt)
 
     best: Optional[Decision] = None
     # `stdin.pipe_truncated` 只解释写法（直接 deny），但仍走低优先级通道：
@@ -1427,11 +1655,15 @@ def evaluate_command(cmd: str, cwd: str, host: str, check_stdin: bool = True) ->
             if best is not None and best.decision == "deny":
                 return best
 
-    for stmt in statements:
+    for stmt_idx, stmt in enumerate(statements):
         # 链条后段的组（`cd x && (git push)`）先剥外壳再递归，组内多语句与多层括号一并覆盖。
         unwrapped = _unwrap_group(stmt)
         if unwrapped != stmt:
-            record(evaluate_command(unwrapped, cwd=cwd, host=host, check_stdin=check_stdin))
+            record(
+                evaluate_command(
+                    unwrapped, cwd=cwd, host=host, check_stdin=check_stdin, report_fix=False
+                )
+            )
             if best is not None and best.decision == "deny":
                 return best
             continue
@@ -1466,8 +1698,8 @@ def evaluate_command(cmd: str, cwd: str, host: str, check_stdin: bool = True) ->
                 record(
                     _deny(
                         f"`{label}` 在管道非首段带 `</dev/null`：命令级重定向覆盖管道连接，"
-                        "上一段输出被丢弃，命令只会读到空输入（静默空结果）。请把 `</dev/null` 移到首段"
-                        "（`git log </dev/null | grep fix`），或删掉该重定向后重写命令。",
+                        "上一段输出被丢弃，命令只会读到空输入（静默空结果）。"
+                        f"请改用：`{_drop_late_stage_redirect(stmt)}`。",
                         "stdin.pipe_truncated",
                         "stdin",
                     )
@@ -1508,6 +1740,7 @@ def evaluate_command(cmd: str, cwd: str, host: str, check_stdin: bool = True) ->
                             cwd=cwd,
                             host=host,
                             check_stdin=check_stdin and not seg_has_stdin and seg_idx == 0,
+                            report_fix=False,
                         )
                     )
                     if best is not None and best.decision == "deny":
@@ -1570,17 +1803,29 @@ def evaluate_command(cmd: str, cwd: str, host: str, check_stdin: bool = True) ->
                     )
 
             # Stdin check applies only to the head of each pipeline, using that segment's own redirects.
+            # 能证明不读 stdin 的命令（带路径参数的 grep/rg/sed、git 只读子命令、pytest 等）不要求封闭。
             if check_stdin and seg_idx == 0 and base not in NO_STDIN_CMDS:
-                if not seg_has_stdin and not (
-                    base in FILE_OPERAND_CMDS and _has_path_arg(args, cwd)
-                ):
-                    return _deny(
-                        "无前置数据输入的命令必须显式封闭 stdin，严禁悬空 stdin 等待输入："
-                        "请在命令首段加 `</dev/null`（管道里加在最左一条，如 `git log </dev/null | grep fix`）；"
-                        "加在 `| grep …` 之后会覆盖管道连接、把上一段输出截成空。请重写命令后重试。",
-                        "stdin.missing",
-                        "stdin",
+                if not seg_has_stdin and _needs_stdin_closure(base, args, cwd):
+                    start = offsets[stmt_idx] if report_fix else -1
+                    head_fix = _close_head_stage(stmt) if start >= 0 else ""
+                    fixed = (
+                        body_stripped[:start] + head_fix + body_stripped[start + len(stmt) :]
+                        if head_fix
+                        else ""
                     )
+                    hint = (
+                        f"请改用：`{fixed}`。"
+                        if fixed
+                        else "请在首段加 `</dev/null`（如 `git log </dev/null | grep fix`）。"
+                    )
+                    reason = (
+                        f"`{base}` 没有前置输入，必须显式封闭 stdin，否则会悬空等待输入。{hint}"
+                        "`</dev/null` 只能放在管道首段，放在 `| grep` 之后会把上一段输出截成空。"
+                    )
+                    if weak is not None:
+                        # 同一语句里尾段还粘着 `</dev/null`：一并报出，否则修完一处仍是空结果。
+                        reason = f"{reason} 另：{weak.reason}"
+                    return _deny(reason, "stdin.missing", "stdin")._replace(fixed_command=fixed)
 
             # Sensitive credential directory check (allow `ssh -i` / `scp -i` / `ssh-add` / `ssh-keygen`).
             key_command = (base in ("ssh", "scp") and "-i" in args) or base in ("ssh-add", "ssh-keygen")
@@ -1694,23 +1939,34 @@ def evaluate_payload(payload: dict, host: str) -> Optional[Decision]:
         return None
 
     cmd = _extract_command(payload)
-    return evaluate_command(cmd, cwd=cwd, host=host)
+    decision = evaluate_command(cmd, cwd=cwd, host=host)
+    if host != "pi" or decision is None or decision.rule_id != "stdin.missing" or not decision.fixed_command:
+        return decision
+    # Pi 的 tool_call 可改写入参：把 `</dev/null` 补齐后直接回写，省掉一轮往返与再错一次。
+    # 但 stdin 检查命中时后面的语句还没评估（`npm test && git push`），所以必须按修好的命令重算：
+    # 只有在“除了补齐重定向之外没有任何其它判定”时才自动生效，否则交回那份判定（force_ask 照旧弹确认）。
+    for _ in range(PI_FIX_ROUNDS):
+        cmd = decision.fixed_command
+        decision = evaluate_command(cmd, cwd=cwd, host=host)
+        if decision is None:
+            return Decision("fix", "已在管道首段补齐 `</dev/null` 后执行。", "stdin.missing", "stdin", cmd)
+        if decision.rule_id != "stdin.missing" or not decision.fixed_command:
+            return decision
+    return decision
 
 
 def _emit(mode: str, decision: Optional[Decision]) -> int:
     if mode == "json":
         if decision is not None:
-            print(
-                json.dumps(
-                    {
-                        "decision": decision.decision,
-                        "reason": decision.reason,
-                        "rule_id": decision.rule_id,
-                        "category": decision.category,
-                    },
-                    ensure_ascii=False,
-                )
-            )
+            payload = {
+                "decision": decision.decision,
+                "reason": decision.reason,
+                "rule_id": decision.rule_id,
+                "category": decision.category,
+            }
+            if decision.fixed_command:
+                payload["fixed_command"] = decision.fixed_command
+            print(json.dumps(payload, ensure_ascii=False))
         return 0
 
     if decision is not None:

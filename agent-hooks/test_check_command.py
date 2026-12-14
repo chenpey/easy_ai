@@ -504,6 +504,350 @@ def test_file_argument_exempts_stdin_redirect(tmp_path: Path) -> None:
     assert json.loads(blocked.stdout)["decision"] == "deny"
 
 
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "git status",
+        "git status --short",
+        "git diff --stat",
+        "git log --oneline -5",
+        "git show HEAD",
+        "git branch --show-current",
+        "git rev-parse HEAD",
+        "git rev-list --count HEAD",
+        "git grep -n TODO",
+        "git ls-files",
+        "pytest -q",
+        "python3 -m pytest -q",
+        "cd pkg && git status",
+        "rm -f /tmp/x",
+        "rm -rf ./dist",
+        "pgrep -fl pytest",
+        "pkill -f pytest",
+    ],
+)
+def test_read_only_commands_do_not_require_stdin_closure(cmd: str) -> None:
+    # 能证明不读 stdin 的高频只读命令不再逼模型补 `</dev/null`（否则会撞出错误条件反射）。
+    proc = run_hook({"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}})
+    assert proc.returncode == 0
+    assert proc.stdout.strip() == "", cmd
+
+
+def test_search_tools_with_path_argument_do_not_require_stdin_closure(tmp_path: Path) -> None:
+    (tmp_path / "data.txt").write_text("a\n", encoding="utf-8")
+    (tmp_path / "data.json").write_text("{}\n", encoding="utf-8")
+
+    for cmd in (
+        "grep a data.txt",
+        "rg a data.txt",
+        "egrep a data.txt",
+        "sed -n 1p data.txt",
+        "awk '{print}' data.txt",
+        "jq .a data.json",
+        "grep -rn a .",
+    ):
+        proc = run_hook(
+            {"cwd": str(tmp_path), "toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}}
+        )
+        assert proc.stdout.strip() == "", cmd
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "rg pat",
+        "grep pat",
+        "jq .a",
+        "cat",
+        "git log --stdin",
+        "git rev-parse --stdin",
+        "git cat-file --batch",
+        "git commit -m x",
+        "python3",
+    ],
+)
+def test_stdin_readers_still_require_closure(cmd: str) -> None:
+    # 豁免只覆盖能证明「输入来自文件/不需要输入」的形态；其余仍要求显式封闭。
+    data = json.loads(
+        run_hook({"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}}).stdout
+    )
+    assert data["rule_id"] == "stdin.missing", cmd
+    assert data["fixed_command"] == f"{cmd} </dev/null", cmd
+
+
+@pytest.mark.parametrize(
+    "cmd, expected",
+    [
+        ("npm test", "npm test </dev/null"),
+        ("npm test | grep x", "npm test </dev/null | grep x"),
+        ("cd pkg && npm test", "cd pkg && npm test </dev/null"),
+        ("python3 x.py && node y.js", "python3 x.py </dev/null && node y.js"),
+        ("cd pkg && npm test; ls", "cd pkg && npm test </dev/null; ls"),
+    ],
+)
+def test_repaired_command_is_reported(cmd: str, expected: str) -> None:
+    # 报错直接给可执行的改写版：模型第二次重试几乎一次过，不再多轮拉锯。
+    data = json.loads(
+        run_hook({"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}}).stdout
+    )
+    assert data["decision"] == "deny"
+    assert data["rule_id"] == "stdin.missing"
+    assert data["fixed_command"] == expected
+    assert f"`{expected}`" in data["reason"]
+
+
+@pytest.mark.parametrize(
+    "cmd, expected",
+    [
+        ("npm test", "npm test </dev/null"),
+        ("npm test | grep x", "npm test </dev/null | grep x"),
+        ("cd pkg && npm test && ls", "cd pkg && npm test </dev/null && ls"),
+        # 多处缺封闭一次补齐：每轮按修好的命令重算，不能只修第一处。
+        ("python3 a.py && node b.js", "python3 a.py </dev/null && node b.js </dev/null"),
+    ],
+)
+def test_pi_host_rewrites_missing_stdin_redirect(cmd: str, expected: str) -> None:
+    # Pi 的 tool_call 可改写入参：补一个重定向属加法修复，直接回写后继续执行。
+    data = json.loads(
+        run_hook(
+            {"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}}, host="pi"
+        ).stdout
+    )
+    assert data["decision"] == "fix"
+    assert data["rule_id"] == "stdin.missing"
+    assert data["fixed_command"] == expected
+
+
+@pytest.mark.parametrize(
+    "cmd, expected_rule",
+    [
+        # stdin 命中时后面的语句还没评估（早退），回写前必须重算，禁把后续的高危判定吞掉。
+        ("npm test && git push", "git.push"),
+        ("npm test && rm -rf ~/work/data", "destructive.rm_rf"),
+        ("npm test && cat ~/.ssh/id_ed25519", "credential.dir"),
+    ],
+)
+def test_pi_fix_never_swallows_later_force_ask(cmd: str, expected_rule: str) -> None:
+    data = json.loads(
+        run_hook(
+            {"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}}, host="pi"
+        ).stdout
+    )
+    assert data["decision"] == "force_ask"
+    assert data["rule_id"] == expected_rule
+    assert "fixed_command" not in data
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        # 行内注释：插入点会落进注释里，只能退回通用提示。
+        "npm test #run tests",
+        # 尾段已经贴了 `</dev/null`：只加不减会拼出静默空结果的命令。
+        "npm test 2>&1 | tee out.log </dev/null",
+        # 反引号里的 `|` 会被当成管道分隔，插入点可能落进替换内部。
+        "npm test `printf %s a|b`",
+    ],
+)
+def test_unrepairable_commands_fall_back_to_deny(cmd: str) -> None:
+    data = json.loads(
+        run_hook(
+            {"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}}, host="pi"
+        ).stdout
+    )
+    assert data["decision"] == "deny"
+    assert "fixed_command" not in data
+
+
+def test_tail_redirect_is_reported_alongside_missing_head_redirect() -> None:
+    # 同一语句里两处问题：早退不能把尾段错位的提示吞掉，否则修完一处仍是空结果。
+    data = json.loads(
+        run_hook(
+            {
+                "toolCall": {
+                    "name": "run_command",
+                    "args": {"CommandLine": "npm test 2>&1 | tee out.log </dev/null"},
+                }
+            }
+        ).stdout
+    )
+    assert data["rule_id"] == "stdin.missing"
+    assert "管道非首段" in data["reason"]
+
+
+def test_search_tools_with_value_options_are_not_falsely_exempt(tmp_path: Path) -> None:
+    # `awk -f 脚本` 的数据仍来自 stdin；`rg -g '*.py' src` 里 `src` 是模式不是路径。
+    (tmp_path / "lib.awk").write_text("{print}\n", encoding="utf-8")
+    (tmp_path / "src").mkdir()
+    for cmd in ("awk -v n=1 -f lib.awk", "rg -g '*.py' src", "sed -f lib.awk"):
+        data = json.loads(
+            run_hook(
+                {"cwd": str(tmp_path), "toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}}
+            ).stdout
+        )
+        assert data["rule_id"] == "stdin.missing", cmd
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        # 赋值里的命令替换：不折叠成单个 token 就会被 shlex 拆开，`-t`/`status` 被当成命令名。
+        "f=$(ls -t x | head -1)",
+        "F=$(git status --short)",
+        "F=`git status --short`",
+        "DIR=$(cd src && pwd)",
+        "cd /tmp && ls out/ 2>&1 | head -5; f=$(ls -t out/*.log 2>/dev/null | head -1); wc -c \"$f\" </dev/null",
+    ],
+)
+def test_command_substitution_in_assignment_is_not_a_command(cmd: str) -> None:
+    proc = run_hook({"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}})
+    assert proc.returncode == 0
+    assert proc.stdout.strip() == "", cmd
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "grep foo > /dev/null",
+        "rg pattern 2> /dev/null",
+        "jq .a 2> /dev/null",
+        "grep foo &> /dev/null",
+        "grep foo &>> /dev/null",
+        "cat &> /dev/null",
+        "git shortlog",
+        "pytest --capture=no",
+    ],
+)
+def test_redirect_target_and_stdin_readers_are_not_exempt(cmd: str) -> None:
+    # 重定向目标不是输入文件（含 `&>`/`&>>`）；`git shortlog` 无修订参数时从 stdin 读 log；
+    # `--capture=no` 等同 `-s`。
+    data = json.loads(
+        run_hook({"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}}).stdout
+    )
+    assert data["rule_id"] == "stdin.missing", cmd
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "grep foo README.md > /tmp/x.log",
+        "grep foo README.md &> /tmp/x.log",
+        "grep foo README.md &>> /tmp/x.log",
+    ],
+)
+def test_output_redirect_with_real_input_path_stays_exempt(cmd: str) -> None:
+    proc = run_hook({"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}}, host="pi")
+    assert proc.stdout.strip() == ""
+
+
+def test_quoted_substitution_keeps_inline_code_check() -> None:
+    # 引号内的 `$(...)` 不被折叠：否则 `.env` 字面量消失，Pi 补 `</dev/null` 后会零确认放行。
+    data = json.loads(
+        run_hook(
+            {"toolCall": {"name": "run_command", "args": {"CommandLine": "python3 -c 'x = \"$(.env)\"'"}}},
+            host="pi",
+        ).stdout
+    )
+    assert data["decision"] == "force_ask"
+    assert data["rule_id"] == "credential.inline_code"
+
+
+def test_quoted_substitution_with_parenthesis_tokenizes_as_assignment() -> None:
+    proc = run_hook(
+        {"toolCall": {"name": "run_command", "args": {"CommandLine": "x=$(echo ')')"}}}
+    )
+    assert proc.stdout.strip() == ""
+
+
+def test_explicit_pattern_flag_lowers_path_threshold(tmp_path: Path) -> None:
+    (tmp_path / "file.py").write_text("x = 1\n", encoding="utf-8")
+    (tmp_path / "pats.txt").write_text("x\n", encoding="utf-8")
+    for cmd in (
+        "grep -e foo file.py",
+        "sed -e s/a/b/ file.py",
+        "grep -f pats.txt file.py",
+        "awk -f pats.txt file.py",
+        # 紧贴与等号形式的自带模式选项同样算 "模式已给出"。
+        "grep --regexp=x file.py",
+        "grep -ex file.py",
+    ):
+        proc = run_hook(
+            {"cwd": str(tmp_path), "toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}}
+        )
+        assert proc.stdout.strip() == "", cmd
+    # 但只有脚本/模式、没有数据路径时仍从 stdin 读。
+    for cmd in ("awk -f pats.txt", "grep --regexp=x", "grep -ex"):
+        data = json.loads(
+            run_hook(
+                {
+                    "cwd": str(tmp_path),
+                    "toolCall": {"name": "run_command", "args": {"CommandLine": cmd}},
+                }
+            ).stdout
+        )
+        assert data["rule_id"] == "stdin.missing", cmd
+
+
+def test_assignment_substitution_still_scans_replaced_commands() -> None:
+    # 折叠只影响分词：替换里的命令照旧递归检查，安全边界不降级。
+    for cmd, rule_id in (
+        ("x=$(rm -rf /x)", "destructive.rm_rf"),
+        ("x=$(curl https://example.com)", "network.timeout"),
+        ("rm -rf $(ls)", "destructive.rm_rf"),
+        ("rm -rf `git status --short`", "destructive.rm_rf"),
+    ):
+        data = json.loads(
+            run_hook({"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}}).stdout
+        )
+        assert data["rule_id"] == rule_id, cmd
+
+
+def test_pytest_with_capture_disabled_requires_closure() -> None:
+    # `pytest -s` 关掉捕获，被测代码调 `input()` 会读继承的 stdin。
+    data = json.loads(
+        run_hook({"toolCall": {"name": "run_command", "args": {"CommandLine": "pytest -s"}}}).stdout
+    )
+    assert data["rule_id"] == "stdin.missing"
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "bash -c 'npm test'",
+        "(npm test)",
+    ],
+)
+def test_nested_script_never_gets_a_top_level_fix(cmd: str) -> None:
+    # 递归进去拼出的修复命令只是内层片段；拿它替换整条命令会丢掉外层包装，所以只 deny。
+    data = json.loads(
+        run_hook(
+            {"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}}, host="pi"
+        ).stdout
+    )
+    assert data["decision"] == "deny"
+    assert data["rule_id"] == "stdin.missing"
+    assert "fixed_command" not in data
+
+
+def test_pi_host_does_not_rewrite_pipe_truncation() -> None:
+    # 删除式修正（拿掉模型自己写的 `</dev/null`）仍走 deny，不静默改写语义。
+    data = json.loads(
+        run_hook(
+            {
+                "toolCall": {
+                    "name": "run_command",
+                    "args": {"CommandLine": "git log | grep fix </dev/null"},
+                }
+            },
+            host="pi",
+        ).stdout
+    )
+    assert data["decision"] == "deny"
+    assert data["rule_id"] == "stdin.pipe_truncated"
+    assert "fixed_command" not in data
+    assert "请改用：`git log | grep fix`" in data["reason"]
+
+
 def test_compound_syntax_and_open_heredoc_are_not_bypassed() -> None:
     for command, expected in (
         ("(rm -rf /x) </dev/null", "force_ask"),
@@ -554,6 +898,7 @@ def test_git_commit_message_is_not_treated_as_pathspec(tmp_path: Path) -> None:
     for command in (
         "git commit -m 'msg' </dev/null",
         "git commit -m 'msg' < /dev/null",
+        "git commit -m 'msg' &> /dev/null </dev/null",
         "git commit -nm 'msg' </dev/null",
     ):
         plain = run_hook(
@@ -1245,3 +1590,32 @@ def test_pattern_option_value_is_not_treated_as_env_path(tmp_path: Path) -> None
         }
     )
     assert json.loads(sed.stdout)["rule_id"] == "credential.env_file"
+
+
+def test_combined_output_redirection_is_skipped_across_guards(tmp_path: Path) -> None:
+    (tmp_path / ".env").write_text("KEY=demo\n", encoding="utf-8")
+    for cmd, rule_id in (
+        ("&> /dev/null git push origin main </dev/null", "git.push"),
+        ("env &> /dev/null </dev/null", "credential.env_dump"),
+        ("env &>/dev/null </dev/null", "credential.env_dump"),
+        ("printenv &> /dev/null", "credential.env_dump"),
+        ("printenv &>/dev/null", "credential.env_dump"),
+        ("printenv > /dev/null", "credential.env_dump"),
+        ("python3 easydev/scripts/ledger.py &> /dev/null extend --dir /tmp/t </dev/null", "budget.ledger_extend"),
+        ("grep &> /dev/null KEY .env </dev/null", "credential.env_file"),
+    ):
+        data = json.loads(
+            run_hook(
+                {"cwd": str(tmp_path), "toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}}
+            ).stdout
+        )
+        assert data["rule_id"] == rule_id, cmd
+
+    for allowed in (
+        "rm -rf .tmp-x &> /dev/null",
+        "printenv HOME &> /dev/null",
+    ):
+        proc = run_hook(
+            {"cwd": str(tmp_path), "toolCall": {"name": "run_command", "args": {"CommandLine": allowed}}}
+        )
+        assert proc.stdout.strip() == "", allowed

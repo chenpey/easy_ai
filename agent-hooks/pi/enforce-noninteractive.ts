@@ -165,15 +165,28 @@ export default function (pi: ExtensionAPI) {
 
     let decision = "";
     let reason = "";
+    let fixedCommand = "";
     try {
-      const parsed = JSON.parse(rawOut) as { decision?: string; reason?: string };
+      const parsed = JSON.parse(rawOut) as { decision?: string; reason?: string; fixed_command?: string };
       decision = parsed.decision ?? "";
       reason = parsed.reason ?? "";
+      fixedCommand = parsed.fixed_command ?? "";
     } catch {
       return {
         block: true,
         reason: "Hook 输出非合法 JSON（fail-closed），已阻断工具调用。",
       };
+    }
+
+    // Python 侧已算好修复版命令：Pi 支持改写入参，直接回写后继续执行，不让模型重写一次。
+    // 回写不了时按 fail-closed 阻断，不静默放行一条已被判定要修的命令。
+    if (decision === "fix") {
+      const input = event.input;
+      if (fixedCommand && event.toolName === "bash" && input && typeof input.command === "string") {
+        input.command = fixedCommand;
+        return;
+      }
+      return { block: true, reason: reason || "Hook 给出的修复命令无法应用，已阻断工具调用。" };
     }
 
     if (decision === "deny") {

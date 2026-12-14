@@ -587,7 +587,9 @@ echo "=== 10. 规则文档总量棘轮 ==="
 # 2.27.0 由 54000 上调至 54200（实测 54165，距 54000 差 165 B，对 54200 余 35 B）：本轮新增的是减法义务
 # 与可扫描口径，已先做 110 B 无损压缩，差额属真实新增信息；下次新增仍须先删减再扩容。
 MAX_TOTAL=54200
-AGENTS_MAX=13500
+# 2.28.0 由 13500 下调至 11000（规则稿精简后实测 10736，余 264 B）：稠密收口后的新上限，
+# 下次新增仍须先删减同等篇幅。
+AGENTS_MAX=11000
 TOTAL=$(cat easydev/SKILL.md easydev/references/*.md | tr -d '\r' | wc -c | tr -d ' ')
 echo "规则文档总字节: $TOTAL (棘轮上限: $MAX_TOTAL)"
 if [ "$TOTAL" -gt "$MAX_TOTAL" ]; then
