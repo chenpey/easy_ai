@@ -6,7 +6,7 @@
 
 | 名称 | 版本 | 说明 |
 | --- | --- | --- |
-| [EasyDev](easydev/README.md) | 2.29.0 | 面向跨模块/公共契约变更、高风险边界、独立审查/设计与排障的按需开发编排（日常局部编码直接走全局 `AGENTS.md`）。 |
+| [EasyDev](easydev/README.md) | 2.30.0 | 面向跨模块/公共契约变更、高风险边界、独立审查/设计与排障的按需开发编排（日常局部编码直接走全局 `AGENTS.md`）。 |
 
 - 技能按标准 `SKILL.md` 分发，安装与使用见对应目录的 README。
 - `agents/openai.yaml` 仅作为 OpenAI/Codex 界面的可选展示元数据，其他宿主可忽略。
