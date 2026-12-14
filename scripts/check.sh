@@ -583,13 +583,50 @@ PY
 
 echo "=== 10. 规则文档总量棘轮 ==="
 # 范围只含 SKILL.md 与 references/*.md（运行时实际下发的规则正文）；维护材料与 README 不计。
-MAX_TOTAL=54000
+# AGENTS.md 每轮都进上下文，单设棘轮：合成体逐个校验（AGENTS.md、base+每份 profile、其余 always_on 附加规则）。
+# 2.27.0 由 54000 上调至 54200（实测 54165，距 54000 差 165 B，对 54200 余 35 B）：本轮新增的是减法义务
+# 与可扫描口径，已先做 110 B 无损压缩，差额属真实新增信息；下次新增仍须先删减再扩容。
+MAX_TOTAL=54200
+AGENTS_MAX=13500
 TOTAL=$(cat easydev/SKILL.md easydev/references/*.md | tr -d '\r' | wc -c | tr -d ' ')
 echo "规则文档总字节: $TOTAL (棘轮上限: $MAX_TOTAL)"
 if [ "$TOTAL" -gt "$MAX_TOTAL" ]; then
   echo "Error: 规则文档总量超过棘轮 ($TOTAL > $MAX_TOTAL)；先删减同等篇幅再新增，或显式调整 MAX_TOTAL。" >&2
   exit 1
 fi
+AGENTS_BYTES=$(cat AGENTS.md | tr -d '\r' | wc -c | tr -d ' ')
+BASE_BYTES=$(cat agent-rules/base.md | tr -d '\r' | wc -c | tr -d ' ')
+echo "常驻规则字节: AGENTS.md ${AGENTS_BYTES}、base.md $BASE_BYTES (棘轮上限: $AGENTS_MAX)"
+if [ "$AGENTS_BYTES" -gt "$AGENTS_MAX" ] || [ "$BASE_BYTES" -gt "$AGENTS_MAX" ]; then
+  echo "Error: 常驻规则超过棘轮 (AGENTS.md $AGENTS_BYTES / base.md $BASE_BYTES > $AGENTS_MAX)；先删减同等篇幅再新增，或显式调整 AGENTS_MAX。" >&2
+  exit 1
+fi
+# 合成体按 `install.py --compose` 的真实输出逐个校验（含 GENERATED 头部）：以后新增第二份 profile 时逐份量，不把多份相加误报。
+for profile in agent-rules/profiles/*.md; do
+  [ -f "$profile" ] || continue
+  profile_file="${profile##*/}"
+  profile_name="${profile_file%.md}"
+  if ! COMPOSED_BYTES=$("$PYTHON_BIN" scripts/install.py --compose --profile "$profile_name" </dev/null | tr -d '\r' | wc -c | tr -d ' '); then
+    echo "Error: 无法合成 profile ${profile_name}（scripts/install.py --compose 失败）；先修好 base.md 或该 profile 再跑门禁。" >&2
+    exit 1
+  fi
+  echo "常驻规则字节: install.py --compose --profile ${profile_name} $COMPOSED_BYTES (棘轮上限: $AGENTS_MAX)"
+  if [ "$COMPOSED_BYTES" -gt "$AGENTS_MAX" ]; then
+    echo "Error: 合成体 ${profile_name} 超过常驻棘轮 ($COMPOSED_BYTES > $AGENTS_MAX)；先删减同等篇幅再新增，或显式调整 AGENTS_MAX。" >&2
+    exit 1
+  fi
+done
+# 其余 always_on 附加规则（如 antigravity.md）不参与合成但同样下发，逐个查同一上限。
+for extra in agent-rules/*.md; do
+  [ -f "$extra" ] || continue
+  case "$extra" in agent-rules/base.md) continue ;; esac
+  EXTRA_BYTES=$(cat "$extra" | tr -d '\r' | wc -c | tr -d ' ')
+  echo "常驻规则字节: $extra $EXTRA_BYTES (棘轮上限: $AGENTS_MAX)"
+  if [ "$EXTRA_BYTES" -gt "$AGENTS_MAX" ]; then
+    echo "Error: $extra 超过常驻棘轮 ($EXTRA_BYTES > $AGENTS_MAX)；先删减同等篇幅再新增，或显式调整 AGENTS_MAX。" >&2
+    exit 1
+  fi
+done
 if ! grep -q "规则总账 ≤ ${MAX_TOTAL} B" easydev/assets/easydev-mindmap.svg \
   || ! grep -q "L0 入口 SKILL.md ≤ ${EASYDEV_MAX_SIZE} B" easydev/assets/easydev-mindmap.svg \
   || ! grep -q "入口 ≤ ${EASYDEV_MAX_SIZE} B" easydev/assets/easydev-mindmap.svg; then
@@ -608,7 +645,7 @@ for cap in "$EASYDEV_MAX_SIZE" "$MAX_TOTAL"; do
     exit 1
   fi
 done
-echo "OK: 规则文档总量未超棘轮，脑图/README/CHANGELOG 上限一致 ($TOTAL ≤ $MAX_TOTAL)"
+echo "OK: 规则文档总量未超棘轮，常驻规则与脑图/README/CHANGELOG 上限一致 ($TOTAL ≤ ${MAX_TOTAL}、AGENTS.md 与合成体 ≤ ${AGENTS_MAX})"
 
 echo "=== 11. Agent Hooks、账本、安装器与基准 CLI 测试 ==="
 "$PYTHON_BIN" -c 'import json; json.load(open("agent-hooks/antigravity/hooks.json", encoding="utf-8"))'

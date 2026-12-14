@@ -40,10 +40,30 @@ python3 scripts/install.py --all --apply
 # 只跑单个或多个任务（省略 --tasks 表示全量；--timeout 为单次 Agent 运行上限，默认 900s）
 .venv/bin/python bench/run_bench.py --tasks reuse-slug,safe-path --label after --agent 'codex exec {prompt}'
 
+# 抓取每次运行的 Agent 输出（含 stderr）：须同时给 --out，日志落在其同目录的 stdout/ 下
+.venv/bin/python bench/run_bench.py --label after --out /tmp/easydev-bench.jsonl \
+  --capture-stdout --agent 'pi -p {prompt}'
+
 # 自检：验证 11 题初始代码全失败、参考解全通过
 .venv/bin/python -m pytest bench/test_bench.py
 ```
 
 `--agent` 命令中的 `{prompt}` 会替换为已 shell 转义的任务描述（**不要再套引号**，写成 `'cli "{prompt}"'` 会破坏转义），并在每次运行的隔离临时 git 仓库根目录执行。`git` 元数据放在工作区外、仓库内只留 `.git` 指针文件：Agent 仍可正常用 `git`，但删掉 `.git` 或残留 `index.lock` 不会打断整批测量。
 
-超时或异常退出的样本仍会运行隐藏检查并计入 `passed`（因此 `passed` 与 `errors` 可能同时非零）；汇总表中的 `errors` 统计非零退出、超时或缺少 `agent_exit` 的样本，`median_added` 仅统计 `agent_exit == 0` 且 `added` 有限的样本新增行数中位数（无干净样本时显示 `-`）。隐藏检查自身执行失败（pytest 退出码 ≥ 2 或超时）会在 stderr 报 `隐藏检查执行异常`：此时 `passed=false` 不代表题做错，需先修检查或环境。同一 `label` 下混入多组 `rule_sha256` 会告警，因为跨规则版本不可直接对比。
+超时或异常退出的样本仍会运行隐藏检查并计入 `passed`（因此 `passed` 与 `errors` 可能同时非零）。隐藏检查自身执行失败（pytest 退出码 ≥ 2 或超时）会在 stderr 报 `隐藏检查执行异常`：此时 `passed=false` 不代表题做错，需先修检查或环境。同一 `label` 下混入多组 `rule_sha256` 会告警，因为跨规则版本不可直接对比。
+
+## 汇总表与记录字段
+
+汇总表头为 `label/task/passed/errors/median_added/median_src/median_test/median_gzip/median_seconds`：
+
+- `passed`、`errors`：`errors` 统计非零退出、超时或缺少 `agent_exit` 的样本。
+- `median_added`：新增行数中位数，源码与测试合计。
+- `median_src` / `median_test`：按路径分列。目录名属于 `tests` / `test` / `__tests__`，或文件名以 `test_` 开头、以 `_test.py` 结尾、等于 `conftest.py` 的条目计入 test，其余计入 src。测试代码的体量不反映规则对实现的影响，混在一起会把「顺手补了多少测试」误读成实现膨胀。
+- `median_gzip`：**src** 新增行文本 `zlib.compress(..., 9)` 后的字节数（空文本记 0）。行数能被压成一行但读不懂的实现骗过，gzip 体积会把它露出来。
+- `median_seconds`：单次运行秒数中位数，用来看规则改动是否拖慢 Agent。
+
+上列 median 口径统一：只统计 `agent_exit == 0` 且该键为有限数值的样本，无干净样本时显示 `-`。记录里另有 `added_bytes`（**src** 新增行的原始 utf-8 字节数）与 `added_gzip`（同一段文本的压缩体积）：两者都只算 **src**、不含测试行与二进制条目，且按 hunk 逐行去掉 diff 的 `+` 前缀并补回行尾换行，所以 `added_bytes` 与源码字节数可比。`numstat` 与 `-U0` 都带 `--no-renames` 与 `core.quotePath=false`：重命名按「新增+删除」计入，中文路径保持原样（否则 C 转义路径会让上文 test/src 判定与 pathspec 匹配失准，静默丢掉 `added_bytes`）。二进制条目的行数为 `-`，只计入 `files`。
+
+记录中出现 ≥ 2 个 `label` 时，表后多出一行 `对比 <label>/<基线>`：基线取**首个有干净 `added_src` 样本**的 label（旧 JSONL 里缺该字段的旧标签跳过），逐 task 比 `added_src` 中位数，给出中位比值与「更低题数/参与题数」；基线中位数为 0 或缺干净样本的 task 不进比值分母，其中「基线 0 且新规则新增 >0」的题另在行尾附加 `（另有 N 题基线 0 且新增 >0）`；行尾再并列 `通过 基线/总数→本组/总数`（与汇总表同口径，按全部运行记录求和），任一 task 的通过率低于基线时紧跟 `（通过下降 N 题）`（逐题交叉相乘比较，`--runs` 不等的试跑不误报）——行数更少但测试挂了不能读成净胜；全部可比题基线都是 0 时该行仍会输出，中位比值列显示 `-`；没有任何可比的 task 就不出这行。
+
+`--capture-stdout` 把每次运行的 Agent stdout（合并 stderr）写到 `--out` 同目录下的 `stdout/<label>-<task>-<批次时间戳>-<pid>-<运行序号>.log`；其中 `<label>` 只用于文件名，会先清洗成 `[A-Za-z0-9._-]`（其余字符换成 `_`，如 `feat/v2` → `feat_v2`），并加 `pid` 后缀避免同秒重跑互相覆盖；JSONL 记录与汇总表仍用原始 label。不加该参数时输出仍进 `DEVNULL`，不会混进汇总输出。时间戳每批只取一次，便于把同一批运行归到一起。

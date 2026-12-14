@@ -188,6 +188,116 @@ def test_creates_missing_out_parent_dir(tmp_path):
     assert out.is_file()
 
 
+def test_added_src_and_test_counts_are_split(tmp_path):
+    # 测试行数单列：混进 add 行数会把「写了多少测试」误读成规则影响的实现体量。
+    out = tmp_path / "split.jsonl"
+    write = (
+        "from pathlib import Path\n"
+        "Path('app/extra.py').write_text('A = 1\\nB = 2\\nC = 3\\n', encoding='utf-8')\n"
+        "Path('tests').mkdir(exist_ok=True)\n"
+        "Path('tests/test_extra.py').write_text('def test_ok():\\n    assert True\\n', encoding='utf-8')\n"
+    )
+    agent = f"{shlex.quote(sys.executable)} -c {shlex.quote(write)} {{prompt}}"
+    proc = run_cli(
+        "--skip-sync-check", "--tasks", "reuse-slug", "--label", "split", "--agent", agent, "--out", str(out)
+    )
+    assert proc.returncode == 0, proc.stderr
+    record = json.loads(out.read_text(encoding="utf-8").splitlines()[-1])
+    assert record["added_src"] == 3
+    assert record["added_test"] == 2
+    assert record["added"] == 5
+    # added_bytes 只算 src 新增行、逐行去掉 diff 的 `+` 前缀并补回换行，与写入的源码字节数一致（`A = 1\n` 共 6 B）。
+    assert record["added_bytes"] == len("A = 1\nB = 2\nC = 3\n") == 18
+    assert record["added_gzip"] > 0
+
+
+def test_capture_stdout_writes_agent_logs(tmp_path):
+    out = tmp_path / "records.jsonl"
+    agent = "echo bench-capture-marker {prompt}"
+    # label 只用于日志文件名：带 / 的 label 必须被清洗，否则建文件会失败；记录与汇总表仍用原 label。
+    proc = run_cli(
+        "--skip-sync-check", "--tasks", "reuse-slug", "--label", "feat/v2",
+        "--agent", agent, "--out", str(out), "--capture-stdout",
+    )
+    assert proc.returncode == 0, proc.stderr
+    logs = sorted((tmp_path / "stdout").glob("*.log"))
+    assert len(logs) == 1
+    assert logs[0].name.startswith("feat_v2-reuse-slug-")
+    assert "feat/v2\treuse-slug" in proc.stdout
+    assert "bench-capture-marker" in logs[0].read_text(encoding="utf-8")
+    # 日志目录取 --out 所在目录：缺 --out 时必须直接拒绝，不能静默丢弃 Agent 输出
+    missing_out = run_cli("--skip-sync-check", "--tasks", "reuse-slug", "--agent", agent, "--capture-stdout")
+    assert missing_out.returncode != 0
+
+
+def test_comparison_row_prints_when_all_baselines_are_zero(tmp_path):
+    # 全部可比题基线为 0 时，退化计数不能因为中位比值无意义就被静默丢弃（单题运行很容易踩到）。
+    out = tmp_path / "zero-base.jsonl"
+    base = run_cli(
+        "--skip-sync-check", "--tasks", "reuse-slug", "--label", "base", "--agent", ": {prompt}", "--out", str(out)
+    )
+    assert base.returncode == 0, base.stderr
+    write = "from pathlib import Path\nPath('app/extra.py').write_text('A = 1\\n', encoding='utf-8')\n"
+    grew = run_cli(
+        "--skip-sync-check", "--tasks", "reuse-slug", "--label", "grew",
+        "--agent", f"{shlex.quote(sys.executable)} -c {shlex.quote(write)} {{prompt}}", "--out", str(out),
+    )
+    assert grew.returncode == 0, grew.stderr
+    assert "对比 grew/base\t中位比值 -\t更低 0/0 题\t（另有 1 题基线 0 且新增 >0）" in grew.stdout
+    assert "nan" not in grew.stdout and "inf" not in grew.stdout
+
+
+def test_comparison_row_reports_pass_regression(tmp_path):
+    # 行数更少但测试挂了不算「更省」：对比行必须并列通过率并标注下降题数。
+    out = tmp_path / "regression.jsonl"
+    sol = shlex.quote(str(TASKS_DIR / "reuse-slug" / "solution"))
+    good = run_cli(
+        "--skip-sync-check", "--tasks", "reuse-slug", "--label", "good",
+        "--agent", f"cp -R {sol}/. . && : {{prompt}}", "--out", str(out),
+    )
+    assert good.returncode == 0, good.stderr
+    write = "from pathlib import Path\nPath('app/extra.py').write_text('A = 1\\n', encoding='utf-8')\n"
+    bad = run_cli(
+        "--skip-sync-check", "--tasks", "reuse-slug", "--label", "bad",
+        "--agent", f"{shlex.quote(sys.executable)} -c {shlex.quote(write)} {{prompt}}", "--out", str(out),
+    )
+    assert bad.returncode == 0, bad.stderr
+    assert "通过 1/1→0/1" in bad.stdout
+    assert "（通过下降 1 题）" in bad.stdout
+
+
+def test_comparison_row_uses_pass_rate_across_unequal_runs(tmp_path):
+    # 逐题回归按通过率比较：`--runs` 不等时 2/2 对 1/1 都是全通过，不能报「通过下降」。
+    out = tmp_path / "unequal-runs.jsonl"
+    sol = shlex.quote(str(TASKS_DIR / "reuse-slug" / "solution"))
+    good = run_cli(
+        "--skip-sync-check", "--tasks", "reuse-slug", "--label", "good", "--runs", "2",
+        "--agent", f"cp -R {sol}/. . && : {{prompt}}", "--out", str(out),
+    )
+    assert good.returncode == 0, good.stderr
+    # 仍通过但更短：单行 lambda 顶掉 solution 的空白行与方法体（2 行新增 vs 5 行）。
+    short_impl = (
+        "from dataclasses import dataclass\n"
+        "from app.text import slugify\n"
+        "\n"
+        "\n"
+        "@dataclass\n"
+        "class Article:\n"
+        "    title: str\n"
+        "    body: str\n"
+        "    url_path = lambda self: f\"/posts/{slugify(self.title)}\"\n"
+    )
+    write = "from pathlib import Path; import sys; Path('app/models.py').write_text(sys.argv[1], encoding='utf-8')"
+    bad = run_cli(
+        "--skip-sync-check", "--tasks", "reuse-slug", "--label", "bad", "--runs", "1",
+        "--agent", f"{shlex.quote(sys.executable)} -c {shlex.quote(write)} {shlex.quote(short_impl)} {{prompt}}",
+        "--out", str(out),
+    )
+    assert bad.returncode == 0, bad.stderr
+    assert "通过 2/2→1/1" in bad.stdout
+    assert "通过下降" not in bad.stdout
+
+
 def test_check_isolation_ignores_decoy_modules_and_invalid_legacy_records(tmp_path):
     out = tmp_path / "records.jsonl"
     # 非字符串 label/task 被跳过；缺 agent_exit 的旧记录计入 errors 且不拉低 median_added
