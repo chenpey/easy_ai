@@ -142,6 +142,7 @@ HOME="$INSTALL_HOME" "$PYTHON_BIN" "$ROOT_DIR/scripts/install.py" --skills --app
 [ -L "$INSTALL_HOME/.pi/agent/skills/easydev" ] || fail "安装器未创建 pi 技能软链"
 [ -f "$INSTALL_HOME/.agents/skills/easyresearch/SKILL.md" ] || fail "安装器未落盘 easyresearch/SKILL.md"
 [ -f "$INSTALL_HOME/.agents/skills/easyresearch/LICENSE" ] || fail "安装器未落盘 easyresearch/LICENSE"
+[ -f "$INSTALL_HOME/.agents/skills/easyresearch/references/host-adaptation.md" ] || fail "安装器未落盘 easyresearch/references/host-adaptation.md"
 [ ! -e "$INSTALL_HOME/.agents/skills/easyresearch/README.md" ] || fail "安装器错误落盘了 easyresearch/README.md"
 [ -L "$INSTALL_HOME/.pi/agent/skills/easyresearch" ] || fail "安装器未创建 easyresearch pi 技能软链"
 HOME="$INSTALL_HOME" "$PYTHON_BIN" "$ROOT_DIR/scripts/install.py" --skills --check >"$TMP_HOME/install-check.log" 2>&1 || fail "安装器 --check 未通过：$(cat "$TMP_HOME/install-check.log")"

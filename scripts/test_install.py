@@ -34,6 +34,7 @@ def test_explicit_hosts_install_and_check(tmp_path: Path) -> None:
     research_skill = tmp_path / ".agents" / "skills" / "easyresearch"
     assert (research_skill / "SKILL.md").is_file()
     assert (research_skill / "LICENSE").is_file()
+    assert (research_skill / "references" / "host-adaptation.md").is_file()
     assert not (research_skill / "README.md").exists()
     assert (tmp_path / ".pi" / "agent" / "skills" / "easyresearch").is_symlink()
     assert (tmp_path / ".gemini" / "config" / "skills" / "easyresearch").is_symlink()
@@ -43,6 +44,20 @@ def test_explicit_hosts_install_and_check(tmp_path: Path) -> None:
     assert not (tmp_path / ".codex").exists()
 
     check = run(tmp_path, "--all", "--hosts", "pi,antigravity", "--check")
+    assert check.returncode == 0, check.stdout + check.stderr
+
+
+def test_codex_host_uses_shared_skill_root(tmp_path: Path) -> None:
+    proc = run(tmp_path, "--skills", "--hosts", "codex", "--apply")
+    assert proc.returncode == 0, proc.stderr
+
+    for name in ("easydev", "easyresearch"):
+        assert (tmp_path / ".agents" / "skills" / name / "SKILL.md").is_file()
+    research_skill = tmp_path / ".agents" / "skills" / "easyresearch"
+    assert (research_skill / "references" / "host-adaptation.md").is_file()
+    assert not (tmp_path / ".codex").exists()
+
+    check = run(tmp_path, "--skills", "--hosts", "codex", "--check")
     assert check.returncode == 0, check.stdout + check.stderr
 
 

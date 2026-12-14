@@ -2,6 +2,8 @@
 
 14 个离线小任务（13 个 Python + 1 个 JavaScript ES Module），用来在改动 `AGENTS.md` / `easydev` 规则前后对比**功能通过率**与**新增代码行数**。隐藏断言（`check.py`）只在 Agent 退出后才复制到工作区外的独立临时目录并从那里执行，运行期间磁盘上不存在该副本。运行环境要求 Python ≥ 3.9（参考解用到 `functools.cache`、`Path.is_relative_to`）、Node.js ≥ 16 与 `git`；缺少 `node` 时自检自动跳过 `js-reuse-format`，其余 13 题照跑。
 
+研究技能 EasyResearch 另有一个固定证据集的离线验收 fixture，覆盖单轨失败、预算耗尽与引用忠实三类退化行为，见 [研究离线验收](research/README.md)。
+
 ## 任务清单
 
 | 任务 | 考察点 | 类别 |

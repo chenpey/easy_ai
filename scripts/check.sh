@@ -285,7 +285,7 @@ echo "=== 5. README bash 代码块语法检查 (bash -n) ==="
 "$PYTHON_BIN" -c '
 import re, subprocess, sys
 
-for readme in ("README.md", "easydev/README.md", "easyresearch/README.md", "bench/README.md"):
+for readme in ("README.md", "easydev/README.md", "easyresearch/README.md", "bench/README.md", "bench/research/README.md"):
     with open(readme, "r", encoding="utf-8") as f:
         content = f.read()
 
@@ -625,6 +625,14 @@ if [ "$TOTAL" -gt "$MAX_TOTAL" ]; then
   echo "Error: 规则文档总量超过棘轮 ($TOTAL > $MAX_TOTAL)；先删减同等篇幅再新增，或显式调整 MAX_TOTAL。" >&2
   exit 1
 fi
+# EasyResearch 按需参考总量上限；2026-12 实测 1630 B，余 418 B（约 2 个宿主条目），再扩需先删减。
+EASYRESEARCH_REFS_MAX=2048
+EASYRESEARCH_REFS_TOTAL=$(cat easyresearch/references/*.md | tr -d '\r' | wc -c | tr -d ' ')
+echo "EasyResearch references 总字节: $EASYRESEARCH_REFS_TOTAL (上限: $EASYRESEARCH_REFS_MAX)"
+if [ "$EASYRESEARCH_REFS_TOTAL" -gt "$EASYRESEARCH_REFS_MAX" ]; then
+  echo "Error: easyresearch/references 超过体量上限 ($EASYRESEARCH_REFS_TOTAL > $EASYRESEARCH_REFS_MAX)；先删减再新增" >&2
+  exit 1
+fi
 # 按场景计量的加载闭包：全部文件相加没有一次任务会加载，它是库存而非开销；
 # 真正要控的是单个任务实际读到的字节（常驻另有 AGENTS_MAX 单设）。
 # 每个场景取该族的最大闭包，子集不重复设限：normal 自查 ⊂ normal 单写（委派审查）⊂ normal 并发；
@@ -739,6 +747,6 @@ echo "OK: 规则文档总量未超棘轮，常驻规则与脑图/README/CHANGELO
 
 echo "=== 11. Agent Hooks、账本、安装器与基准 CLI 测试 ==="
 "$PYTHON_BIN" -c 'import json; json.load(open("agent-hooks/antigravity/hooks.json", encoding="utf-8"))'
-PYTHONDONTWRITEBYTECODE=1 "$PYTHON_BIN" -m pytest agent-hooks/test_check_command.py agent-hooks/test_codebase_map.py scripts/test_ledger.py scripts/test_install.py bench/test_bench.py </dev/null
+PYTHONDONTWRITEBYTECODE=1 "$PYTHON_BIN" -m pytest agent-hooks/test_check_command.py agent-hooks/test_codebase_map.py scripts/test_ledger.py scripts/test_install.py bench/test_bench.py bench/test_research.py </dev/null
 
 echo "=== 全部自动化门禁检查通过 ==="

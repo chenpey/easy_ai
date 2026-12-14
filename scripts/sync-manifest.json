@@ -60,7 +60,7 @@
     },
     "easyresearch": {
       "source": "easyresearch",
-      "include": ["SKILL.md", "LICENSE"],
+      "include": ["SKILL.md", "LICENSE", "references"],
       "target": "~/.agents/skills/easyresearch",
       "links": {
         "pi": "~/.pi/agent/skills/easyresearch",
