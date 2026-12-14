@@ -15,7 +15,7 @@ fi
 echo "=== 1. 已跟踪与未跟踪文件行尾空白检查（不依赖提交深度） ==="
 # 直接扫描已跟踪与未忽略的未跟踪文本文件：浅克隆（fetch-depth=1）或干净工作区都不会退化为空检查。
 # 新增文件类型时同步补充扩展名，否则该类型不受门禁覆盖。
-# *.patch 等格式文件含语义化行尾空格，不纳入扫描。
+# *.patch 等格式文件含语义化行尾空格，不纳入扫描；两份 LICENSE 无扩展名，不在 WS_PATHS 覆盖范围，其内容完整性由 §7c 的官方 sha256 校验兜底。
 WS_PATHS=('*.md' '*.sh' '*.yml' '*.yaml' '*.json' '*.py' '*.ts' '*.js' '*.svg' '*.txt' '*.ini')
 ws_status=0
 ws_report="$(git grep --untracked -nI -E $'[ \t]+$' -- "${WS_PATHS[@]}")" || ws_status=$?
@@ -34,6 +34,7 @@ echo "OK: 已跟踪文件与工作区均无行尾空白或冲突标记"
 echo "=== 2. SKILL.md 体量与 Frontmatter 校验 ==="
 # 体量上限包含 UTF-8 正文和 frontmatter，防止入口重新膨胀。
 EASYDEV_MAX_SIZE=5350
+EASYRESEARCH_MAX_SIZE=4096
 for SKILL_FILE in */SKILL.md; do
   SKILL_NAME="${SKILL_FILE%/SKILL.md}"
   if [ ! -f "$SKILL_FILE" ]; then
@@ -43,6 +44,7 @@ for SKILL_FILE in */SKILL.md; do
   SKILL_SIZE=$(tr -d '\r' < "$SKILL_FILE" | wc -c | tr -d ' ')
   case "$SKILL_NAME" in
     easydev) MAX_SIZE="$EASYDEV_MAX_SIZE" ;;
+    easyresearch) MAX_SIZE="$EASYRESEARCH_MAX_SIZE" ;;
     *) MAX_SIZE=0 ;;
   esac
   if [ "$MAX_SIZE" -gt 0 ]; then
@@ -77,7 +79,8 @@ except Exception as exc:
 if not isinstance(data, dict):
     print(f"Error: {path} frontmatter 必须是 YAML 映射", file=sys.stderr)
     sys.exit(1)
-unknown = set(data) - {"name", "description", "metadata"}
+# 仅放行 Agent Skills 规范顶层字段，不引入单宿主专有扩展键。
+unknown = set(data) - {"name", "description", "license", "compatibility", "allowed-tools", "metadata"}
 if unknown:
     print(f"Error: {path} frontmatter 含未知顶层字段: {sorted(unknown)}", file=sys.stderr)
     sys.exit(1)
@@ -118,6 +121,11 @@ groups = {
         "CHANGELOG.md": ("easydev/CHANGELOG.md", r"^##\s*([0-9]+\.[0-9]+\.[0-9]+)\s*更新说明"),
         "mindmap title": ("easydev/assets/easydev-mindmap.svg", r"<title[^>]*>EasyDev\s+([0-9]+\.[0-9]+\.[0-9]+)\s"),
         "mindmap eyebrow": ("easydev/assets/easydev-mindmap.svg", r">EASYDEV\s+([0-9]+\.[0-9]+\.[0-9]+)\s"),
+    },
+    "easyresearch": {
+        "root README": ("README.md", r"\|\s*\[EasyResearch\]\(easyresearch/README\.md\)\s*\|\s*([0-9]+\.[0-9]+\.[0-9]+)\s*\|"),
+        "README.md": ("easyresearch/README.md", r"^当前版本：`([0-9]+\.[0-9]+\.[0-9]+)`"),
+        "SKILL.md": ("easyresearch/SKILL.md", None),
     },
 }
 
@@ -237,6 +245,7 @@ files = (
     ["README.md", "AGENTS.md"]
     + sorted(glob.glob("agent-rules/**/*.md", recursive=True))
     + sorted(glob.glob("easydev/**/*.md", recursive=True))
+    + sorted(glob.glob("easyresearch/**/*.md", recursive=True))
     + sorted(glob.glob("bench/**/*.md", recursive=True))
 )
 
@@ -276,7 +285,7 @@ echo "=== 5. README bash 代码块语法检查 (bash -n) ==="
 "$PYTHON_BIN" -c '
 import re, subprocess, sys
 
-for readme in ("README.md", "easydev/README.md", "bench/README.md"):
+for readme in ("README.md", "easydev/README.md", "easyresearch/README.md", "bench/README.md"):
     with open(readme, "r", encoding="utf-8") as f:
         content = f.read()
 
@@ -422,6 +431,25 @@ composed_tmp="$(mktemp "${TMPDIR:-/tmp}/agents-composed.XXXXXX")"
 diff -u AGENTS.md "$composed_tmp"
 rm -f -- "$composed_tmp"
 echo "OK: AGENTS.md 与 agent-rules/base.md + profiles/default.md 合成结果一致"
+
+# 7c. 许可协议原文完整性校验：确保根 LICENSE 与随技能分发的 easyresearch/LICENSE 均为官方 Apache-2.0 原文。
+"$PYTHON_BIN" - <<'PY_LICENSE'
+import hashlib, sys
+
+EXPECTED_SHA256 = "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+for path in ("LICENSE", "easyresearch/LICENSE"):
+    try:
+        with open(path, "rb") as handle:
+            data = handle.read().replace(b"\r\n", b"\n")
+        digest = hashlib.sha256(data).hexdigest()
+    except OSError as exc:
+        print(f"Error: 无法读取 {path}: {exc}", file=sys.stderr)
+        sys.exit(1)
+    if digest != EXPECTED_SHA256:
+        print(f"Error: {path} 不是官方 Apache-2.0 原文 (sha256={digest} != {EXPECTED_SHA256})", file=sys.stderr)
+        sys.exit(1)
+print("OK: LICENSE 与 easyresearch/LICENSE 均为官方 Apache-2.0 原文")
+PY_LICENSE
 
 echo "=== 8. 宿主规则文件 frontmatter 校验 ==="
 "$PYTHON_BIN" - <<'PY'

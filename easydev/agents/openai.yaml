@@ -1,5 +1,0 @@
-# 面向识别 interface 字段的 CLI（如 Codex）的展示元数据；pi 以 /skill:easydev 加载，忽略本文件。
-interface:
-  display_name: "easydev · 按风险编码与独立审查"
-  short_description: "面向跨模块契约变更、高风险边界、独立审查、系统设计与排障的按需开发编排"
-  default_prompt: "使用 $easydev 完成当前任务，按实际风险选择必要流程，交付最小完整改动、验证证据与真实审查状态。"

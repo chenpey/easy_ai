@@ -2,6 +2,14 @@
 
 版本变更记录。最近一次更新见 [README](README.md)。
 
+## 2.31.0 更新说明（2026-12-14）
+
+移除可选展示与策略元数据 `agents/openai.yaml`（该文件为 Codex 专有的显示元数据与隐式调用策略入口，非必需；移除后 Codex 缺省回退读取 `SKILL.md` 的 `name` / `description`，Pi 与 Antigravity 均直接读取 `SKILL.md` frontmatter），收敛运行时分发文件集为 `SKILL.md`、`references/` 与 `scripts/`；规则正文与双上限未变。
+
+- **下线 `agents/openai.yaml`**：删除 `easydev/agents/openai.yaml` 及 `scripts/sync-manifest.json`、`scripts/smoke-install.sh`、根 `README.md` 与 `easydev/README.md` 中的 `agents/` 分发项。
+- **补充开源许可**：新增仓库根目录 Apache-2.0 `LICENSE`，在 `easydev/SKILL.md` frontmatter 补充 `license: Apache-2.0`，并在根 `README.md` 新增许可协议说明。
+- **升级说明**：通过 `python3 scripts/install.py --skills --apply` 更新时，安装器会按 `.install-state.json` 自动删除本地未修改的旧 `agents/openai.yaml`（本地修改过的副本仍会保留）。
+
 ## 2.30.0 更新说明（2026-12-14）
 
 把“以重复驱动一致性”的门禁改为“入口携带规则、引用只写增量”：删掉分流与工程实践两页对常驻 `AGENTS.md` §5/§6 的复述，并反转两条**强制复制**门禁。规则正文 `53932 B → 51757 B`（`MAX_TOTAL` 54200 → **51900**）；`normal` 并发闭包 `32167 B → 30061 B`（-6.5%）；`full` 并发闭包 `49856 B → 47681 B`（-4.4%）；常驻 `AGENTS.md` `6961 B → 6796 B`（`AGENTS_MAX` 7200 → **6900**）；`SKILL.md` `5393 B → 5279 B`（`EASYDEV_MAX_SIZE` 5500 → **5350**）。

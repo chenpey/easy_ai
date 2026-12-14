@@ -31,6 +31,12 @@ def test_explicit_hosts_install_and_check(tmp_path: Path) -> None:
     skill = tmp_path / ".agents" / "skills" / "easydev"
     assert (skill / "SKILL.md").is_file()
     assert (skill / "scripts" / "ledger.py").is_file()
+    research_skill = tmp_path / ".agents" / "skills" / "easyresearch"
+    assert (research_skill / "SKILL.md").is_file()
+    assert (research_skill / "LICENSE").is_file()
+    assert not (research_skill / "README.md").exists()
+    assert (tmp_path / ".pi" / "agent" / "skills" / "easyresearch").is_symlink()
+    assert (tmp_path / ".gemini" / "config" / "skills" / "easyresearch").is_symlink()
     assert (tmp_path / ".pi" / "agent" / "AGENTS.md").is_symlink()
     assert (tmp_path / ".gemini" / "config" / "hooks.json").is_file()
     assert (tmp_path / ".config" / "agent-hooks" / "codebase_map.py").is_file()

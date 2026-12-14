@@ -6,10 +6,10 @@
 
 | 名称 | 版本 | 说明 |
 | --- | --- | --- |
-| [EasyDev](easydev/README.md) | 2.30.0 | 面向跨模块/公共契约变更、高风险边界、独立审查/设计与排障的按需开发编排（日常局部编码直接走全局 `AGENTS.md`）。 |
+| [EasyDev](easydev/README.md) | 2.31.0 | 面向跨模块/公共契约变更、高风险边界、独立审查/设计与排障的按需开发编排（日常局部编码直接走全局 `AGENTS.md`）。 |
+| [EasyResearch](easyresearch/README.md) | 1.0.0 | 面向复杂主题的通用多代理并行深度调研技能（子问题拆解、一手来源核验、防拖尾与带引用综合报告）。 |
 
 - 技能按标准 `SKILL.md` 分发，安装与使用见对应目录的 README。
-- `agents/openai.yaml` 仅作为 OpenAI/Codex 界面的可选展示元数据，其他宿主可忽略。
 
 ## 全局规则 (Agent Rules)
 
@@ -69,3 +69,7 @@ bash scripts/smoke-install.sh
 # 运行规则效果基准（详见 bench/README.md；需该解释器已装 pytest）
 .venv/bin/python bench/run_bench.py --label default --agent 'pi -p {prompt}'
 ```
+
+## 许可协议
+
+本仓库基于 [Apache-2.0](LICENSE) 协议开源。

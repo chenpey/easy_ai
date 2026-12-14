@@ -51,11 +51,20 @@
   "skills": {
     "easydev": {
       "source": "easydev",
-      "include": ["SKILL.md", "references", "agents", "scripts"],
+      "include": ["SKILL.md", "references", "scripts"],
       "target": "~/.agents/skills/easydev",
       "links": {
         "pi": "~/.pi/agent/skills/easydev",
         "antigravity": "~/.gemini/config/skills/easydev"
+      }
+    },
+    "easyresearch": {
+      "source": "easyresearch",
+      "include": ["SKILL.md", "LICENSE"],
+      "target": "~/.agents/skills/easyresearch",
+      "links": {
+        "pi": "~/.pi/agent/skills/easyresearch",
+        "antigravity": "~/.gemini/config/skills/easyresearch"
       }
     }
   }
