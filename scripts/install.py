@@ -16,7 +16,6 @@ import sys
 import tempfile
 import urllib.request
 from datetime import datetime, timezone
-from typing import Dict, List, Optional
 
 MANIFEST = "sync-manifest.json"
 PROFILE_MARK = "<!-- PROFILE -->"
@@ -48,7 +47,7 @@ def load_manifest(script_dir: str) -> dict:
     return data
 
 
-def read_source(root: str, remote_base: Optional[str], relpath: str) -> bytes:
+def read_source(root: str, remote_base: str | None, relpath: str) -> bytes:
     local = os.path.join(root, relpath)
     if os.path.isfile(local):
         with open(local, "rb") as handle:
@@ -71,13 +70,13 @@ def compose(base_text: str, profile_text: str) -> bytes:
 
 def build_actions(
     manifest: dict,
-    hosts: List[str],
+    hosts: list[str],
     component: str,
     root: str,
-    remote_base: Optional[str],
+    remote_base: str | None,
     profile: str,
-) -> List[dict]:
-    actions: List[dict] = []
+) -> list[dict]:
+    actions: list[dict] = []
     if component in ("rules", "all"):
         spec = manifest["rules"]["compose"]
         base = read_source(root, remote_base, spec["base"]).decode("utf-8")
@@ -154,9 +153,9 @@ def build_actions(
     return actions
 
 
-def tree_files(action: dict) -> Dict[str, str]:
+def tree_files(action: dict) -> dict[str, str]:
     """返回 {相对路径: 源文件}；目录递归展开，缺失条目直接失败。"""
-    files: Dict[str, str] = {}
+    files: dict[str, str] = {}
     for item in action["include"]:
         source = os.path.join(action["source"], item)
         if os.path.isfile(source):
@@ -201,11 +200,11 @@ def _read_bytes(path: str) -> bytes:
         return handle.read()
 
 
-def _expected_files(action: dict) -> Dict[str, bytes]:
+def _expected_files(action: dict) -> dict[str, bytes]:
     return {relative: _read_bytes(source) for relative, source in tree_files(action).items()}
 
 
-def _read_skill_state(target: str) -> Optional[dict]:
+def _read_skill_state(target: str) -> dict | None:
     path = os.path.join(target, SKILL_STATE)
     if not os.path.isfile(path):
         return None
@@ -238,9 +237,12 @@ def _check_tree(action: dict) -> bool:
         if relative in expected:
             continue
         path = os.path.join(target, relative)
-        if os.path.isfile(path) and not os.path.islink(path):
-            if _sha256(_read_bytes(path)) == recorded:
-                return False  # 上游已移除但本地仍是未改旧文件，apply 会清理
+        if (
+            os.path.isfile(path)
+            and not os.path.islink(path)
+            and _sha256(_read_bytes(path)) == recorded
+        ):
+            return False  # 上游已移除但本地仍是未改旧文件，apply 会清理
     return True
 
 
@@ -258,7 +260,7 @@ def _apply_tree(action: dict) -> None:
             f"MIGRATE {shorten(target)}：首次接管现有目录，已备份；未记录的文件按新版覆盖",
             file=sys.stderr,
         )
-    state: Dict[str, str] = {}
+    state: dict[str, str] = {}
     for relative, data in expected.items():
         path = os.path.join(target, relative)
         digest = _sha256(data)
@@ -332,7 +334,7 @@ def host_installed(entry: str) -> bool:
     return False
 
 
-def run_check(actions: List[dict]) -> int:
+def run_check(actions: list[dict]) -> int:
     failures = 0
     for action in actions:
         if check_action(action):
@@ -382,7 +384,7 @@ def snapshot(target: str) -> dict:
     return {"prior": None}
 
 
-def create_backup(actions: List[dict]) -> str:
+def create_backup(actions: list[dict]) -> str:
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%f")
     backup_dir = os.path.join(expand(BACKUP_ROOT), stamp)
     os.makedirs(os.path.join(backup_dir, "files"), exist_ok=True)
@@ -440,7 +442,7 @@ def validate_action(action: dict) -> None:
         raise ValueError(f"技能目标是文件或软链，请先核对或移走：{target}")
 
 
-def run_apply(actions: List[dict]) -> int:
+def run_apply(actions: list[dict]) -> int:
     pending = [action for action in actions if not check_action(action)]
     if not pending:
         print("OK: 所有目标已是最新，无需写入")
@@ -581,7 +583,7 @@ def main() -> int:
         ]
         if not hosts:
             sys.exit(
-                "Error: 未检测到已安装宿主（~/.pi、~/.codex、~/.gemini）；"
+                "Error: 未检测到已安装宿主（~/.pi、~/.codex、~/.gemini、~/.dsh）；"
                 "用 --hosts 显式指定要同步的宿主"
             )
 

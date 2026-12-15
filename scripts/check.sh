@@ -627,7 +627,7 @@ if [ "$TOTAL" -gt "$MAX_TOTAL" ]; then
   echo "Error: 规则文档总量超过棘轮 ($TOTAL > $MAX_TOTAL)；先删减同等篇幅再新增，或显式调整 MAX_TOTAL。" >&2
   exit 1
 fi
-# EasyResearch 按需参考总量上限；1.1.3 实测 1761 B，余 287 B（约 1 个宿主条目），再扩需先删减。
+# EasyResearch 按需参考总量上限；1.1.4 实测 2019 B，余 29 B，再扩需先删减。
 EASYRESEARCH_REFS_MAX=2048
 EASYRESEARCH_REFS_TOTAL=$(cat easyresearch/references/*.md | tr -d '\r' | wc -c | tr -d ' ')
 echo "EasyResearch references 总字节: $EASYRESEARCH_REFS_TOTAL (上限: $EASYRESEARCH_REFS_MAX)"

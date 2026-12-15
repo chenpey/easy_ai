@@ -1,12 +1,12 @@
 # EasyResearch
 
-当前版本：`1.1.3`
+当前版本：`1.1.4`
 
 面向复杂主题的多代理并行深度调研技能，适用于宽泛综述、多角度调查与深度横向对比（简单事实查询或日常编码直接处理即可）。
 
 ## 安装
 
-安装器会将 `SKILL.md`、`LICENSE` 与 `references/` 部署到 `~/.agents/skills/easyresearch`，并自动为 Pi、Antigravity 创建软链；Codex 直接读取 `~/.agents/skills`（Codex CLI 官方 USER 技能目录，本机 0.177.4 实测），无需额外软链。
+安装器会将 `SKILL.md`、`LICENSE` 与 `references/` 部署到 `~/.agents/skills/easyresearch`，并自动为 Pi、Antigravity 创建软链；Codex 与 DSH 直接读取 `~/.agents/skills`（Codex CLI 官方 USER 技能目录，本机 0.177.4 实测；DSH 官方 user-agents 根），无需额外软链。
 
 ### 本地安装
 
@@ -22,6 +22,7 @@ python3 scripts/install.py --skills --apply
 | Pi | `/skill:easyresearch <主题>` | 也支持自然语言触发 |
 | Antigravity | `/easyresearch <主题>` | 也支持自然语言触发 |
 | Codex | `$easyresearch <主题>` 或 `/skills` | 也支持自然语言触发 |
+| DSH | `/easyresearch <主题>` | 也支持自然语言触发 |
 
 ## 核心流程
 

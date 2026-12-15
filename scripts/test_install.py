@@ -61,11 +61,28 @@ def test_codex_host_uses_shared_skill_root(tmp_path: Path) -> None:
     assert check.returncode == 0, check.stdout + check.stderr
 
 
+def test_dsh_host_uses_shared_skill_root(tmp_path: Path) -> None:
+    proc = run(tmp_path, "--all", "--hosts", "dsh", "--apply")
+    assert proc.returncode == 0, proc.stderr
+
+    assert (tmp_path / ".dsh" / "AGENTS.md").is_symlink()
+    for name in ("easydev", "easyresearch"):
+        assert (tmp_path / ".agents" / "skills" / name / "SKILL.md").is_file()
+    research_skill = tmp_path / ".agents" / "skills" / "easyresearch"
+    assert (research_skill / "references" / "host-adaptation.md").is_file()
+    assert not (tmp_path / ".dsh" / "skills").exists()
+
+    check = run(tmp_path, "--all", "--hosts", "dsh", "--check")
+    assert check.returncode == 0, check.stdout + check.stderr
+
+
 def test_detected_host_is_synced_without_creating_absent_hosts(tmp_path: Path) -> None:
     (tmp_path / ".pi").mkdir()
+    (tmp_path / ".dsh").mkdir()
     proc = run(tmp_path, "--rules", "--apply")
     assert proc.returncode == 0, proc.stderr
     assert (tmp_path / ".pi" / "agent" / "AGENTS.md").is_symlink()
+    assert (tmp_path / ".dsh" / "AGENTS.md").is_symlink()
     assert not (tmp_path / ".codex").exists()
     assert not (tmp_path / ".gemini").exists()
 
@@ -248,7 +265,7 @@ def test_rollback_refuses_incomplete_backup_before_touching_targets(tmp_path: Pa
     assert run(tmp_path, "--rules", "--hosts", "pi", "--apply").returncode == 0
     current = target.read_text(encoding="utf-8")
 
-    backup = sorted((tmp_path / ".config" / "agent-rules" / ".backups").iterdir())[0]
+    backup = min((tmp_path / ".config" / "agent-rules" / ".backups").iterdir())
     (backup / "files" / "0").unlink()
 
     proc = run(tmp_path, "--rollback")

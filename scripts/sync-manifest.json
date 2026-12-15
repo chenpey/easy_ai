@@ -33,6 +33,10 @@
         "entry": "~/.codex/AGENTS.md",
         "files": []
       },
+      "dsh": {
+        "entry": "~/.dsh/AGENTS.md",
+        "files": []
+      },
       "antigravity": {
         "entry": "~/.gemini/config/AGENTS.md",
         "files": [

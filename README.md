@@ -7,11 +7,11 @@
 | 名称 | 版本 | 说明 |
 | --- | --- | --- |
 | [EasyDev](easydev/README.md) | 2.31.1 | 跨模块/高风险开发、独立设计与审查、排障的按需编排（日常局部编码直接走全局 `AGENTS.md`）。 |
-| [EasyResearch](easyresearch/README.md) | 1.1.3 | 面向复杂主题的多代理并行深度调研技能（子问题拆解、一手核验与带引用综合报告）。 |
+| [EasyResearch](easyresearch/README.md) | 1.1.4 | 面向复杂主题的多代理并行深度调研技能（子问题拆解、一手核验与带引用综合报告）。 |
 
 ## 安装
 
-宿主与路径由 [`scripts/sync-manifest.json`](scripts/sync-manifest.json) 统一声明（支持 Pi、Antigravity、Codex）；写入前自动备份，可按需改用 `--rules` / `--skills`、`--hosts`、`--check` 核对或 `--rollback` 回滚。
+宿主与路径由 [`scripts/sync-manifest.json`](scripts/sync-manifest.json) 统一声明（支持 Pi、Antigravity、Codex、DSH）；写入前自动备份，可按需改用 `--rules` / `--skills`、`--hosts`、`--check` 核对或 `--rollback` 回滚。DSH 从 `~/.dsh/AGENTS.md` 读取全局规则，并直接扫描共享技能目录 `~/.agents/skills`。
 
 ### 本地安装
 
@@ -25,7 +25,7 @@ python3 scripts/install.py --all --apply
 直接将以下提示词发给 Agent：
 
 ```text
-请从 https://github.com/chenpey/easy_ai 安装或更新全局规则与 EasyDev、EasyResearch 技能：按仓库 scripts/sync-manifest.json 部署，保留本地修改并自动为当前宿主创建软链。
+请从 https://github.com/chenpey/easy_ai 安装或更新全局规则与 EasyDev、EasyResearch 技能：按仓库 scripts/sync-manifest.json 部署，保留本地修改并按宿主创建所需软链。
 ```
 
 ## 仓库结构
