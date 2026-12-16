@@ -6,10 +6,9 @@ Enforces deterministic rules from AGENTS.md / antigravity.md:
   command denial; commands that provably do not read stdin are exempt (a trailing path argument for
   `grep`/`rg`/`sed`/`awk`/`jq`, read-only `git` subcommands, `pytest`). A `</dev/null` on a later pipe
   stage that reads stdin severs the pipe there and is denied outright (`stdin.pipe_truncated`) — a
-  misplaced redirect has exactly one fix, so it never asks the user. Both stdin rules report the
-  repaired command: `stdin.missing` on a top-level statement also carries `fixed_command` (hosts that
-  can rewrite the tool input, i.e. Pi, apply it after re-checking), while `stdin.pipe_truncated` and
-  nested fragments only write it into `reason`.
+  misplaced redirect has exactly one fix, so it never asks the user. A top-level stdin hit carries
+  the full repaired command in `reason` and `fixed_command` (hosts that can rewrite the tool input,
+  i.e. Pi, apply it after re-checking); recursive fragments never get a top-level rewrite.
 - High-impact Git / destructive `rm -rf` confirmation (`force_ask`); recursive deletes are
   auto-allowed only for bounded rebuildable targets (temp dirs, cache/build outputs, empty dirs,
   clean `.gitignore`d trees, clean tracked files). A leading `~` is expanded against HOME before
@@ -62,7 +61,7 @@ class Decision(NamedTuple):
     fixed_command: str = ""
 
 
-# Pi 宿主自动补齐 `</dev/null` 的轮次上限：每轮都按修好的命令重算，收敛不了就交回原判定。
+# Pi 宿主自动修正 `</dev/null` 写法的轮次上限：每轮都按修好的命令重算，收敛不了就交回原判定。
 PI_FIX_ROUNDS = 8
 
 
@@ -261,7 +260,7 @@ ENV_SEARCH_CMDS = {"grep", "egrep", "fgrep", "rg", "sed", "awk", "jq"}
 STDIN_FILTER_CMDS = FILE_OPERAND_CMDS | ENV_SEARCH_CMDS | {"tr", "tee", "xargs"}
 
 # 只看 `</dev/null`：`< file`/`<<<`/`<<EOF`/`<&-` 是有意换输入；`N</dev/null` 是别的 FD。
-STDIN_DEVNULL_RE = re.compile(r"(?<![<>&0-9])0?<\s*/dev/null\b")
+STDIN_DEVNULL_RE = re.compile(r"(?<![<>&0-9])0?<\s*/dev/null(?=$|[\s;|&)<>])")
 
 # `rtk` 是原生命令的代理：`rtk git commit` 实际执行 `git commit`，必须解包后按真实命令判定。
 PREFIX_WRAPPERS = {"sudo", "env", "command", "exec", "nohup", "nice", "time", "xargs", "rtk"}
@@ -800,19 +799,42 @@ def _needs_stdin_closure(base: str, args: List[str], cwd: str) -> bool:
     return True
 
 
+def _pipe_redirect_label(seg: str) -> str:
+    """返回这段会因 `</dev/null` 截断管道的 stdin 过滤命令名；没有则返回空串。
+
+    检测前先剥注释：`grep fix # </dev/null` 的 `#` 之后是注释，不是重定向。
+    归属命令由 `_unwrap_prefixes` 解析（`/usr/bin/xargs`、`sudo -u x grep`、`env LANG=C xargs`
+    都能落到真实命令）；只有 `xargs` 例外——它是 `PREFIX_WRAPPERS`，剥前缀后看不见，但它自己读 stdin。
+    扫全部 token 会把参数里的同名文件（`npm run sort`、`node x.js file`）也算成归属命令。
+    """
+    cleaned = _strip_comments(seg)
+    if not STDIN_DEVNULL_RE.search(_mask_substitutions(_mask_quotes(cleaned))):
+        return ""
+    tokens = _tokenize(cleaned)
+    seg_base, _, _, _ = _unwrap_prefixes(tokens)
+    if seg_base in STDIN_FILTER_CMDS:
+        return seg_base
+    return next((b for b in map(os.path.basename, tokens) if b == "xargs"), "")
+
+
 def _close_head_stage(stmt: str) -> str:
     r"""把 `</dev/null` 插到首段末尾（管道最左一条命令之后），返回可直接执行的写法。
 
-    只动一个位置：其余字符（含行尾空白与后续 `&&` 分隔）原样保留。
+    只改需要的位置：其余字符（含行尾空白与后续 `&&` 分隔）原样保留。尾段已有 `</dev/null` 时，
+    先用 `_drop_late_stage_redirect` 只删过滤命令上的误贴，再给首段补封闭；删除不安全就返回空串。
     字符串重写无法精确落位的情形一律返回空串（调用方退回通用提示，不给出会改错语义的命令）：
     行内注释（会插进注释里）、反引号（`_split_outside_quotes` 不跟踪它，插入点可能落进替换内部）、
-    `\` 续行（插入后反斜杠改义），以及尾段已有 `</dev/null`（只加不减会拼出静默空结果的命令）。
+    `\` 续行（插入后反斜杠改义）。
     """
-    stages = _split_outside_quotes(stmt, ("|",))
-    if STDIN_DEVNULL_RE.search("|".join(stages[1:])):
-        return ""
     if _strip_comments(stmt) != stmt or "`" in _strip_single_quotes(stmt):
         return ""
+    stages = _split_outside_quotes(stmt, ("|",))
+    if STDIN_DEVNULL_RE.search("|".join(stages[1:])):
+        fixed = _drop_late_stage_redirect(stmt)
+        if not fixed:
+            return ""
+        stmt = fixed
+        stages = _split_outside_quotes(stmt, ("|",))
     head = stages[0]
     if re.search(r"(?<!\\)\\\s*$", head):
         return ""
@@ -821,13 +843,43 @@ def _close_head_stage(stmt: str) -> str:
 
 
 def _drop_late_stage_redirect(stmt: str) -> str:
-    """去掉管道非首段的 `</dev/null`，返回修复后的写法（仅用于提示）。"""
+    """去掉管道非首段的 `</dev/null`，保留其余字符；不能确认删得安全时返回空串。
+
+    检测在掩码后的文本上做，删除却要落在原文：引号或命令替换里也可能有同形的 `</dev/null`
+    （如 `head "</dev/null" </dev/null`），原文命中数多于掩码命中数时说明有这种伪重定向，
+    直接 sub 会误删参数，宁可退回通用提示、不做自动改写。
+    """
+    if _strip_comments(stmt) != stmt or "`" in _strip_single_quotes(stmt):
+        return ""
     stages = _split_outside_quotes(stmt, ("|",))
     if len(stages) < 2:
-        return stmt
-    return " | ".join(
-        [stages[0].strip()] + [STDIN_DEVNULL_RE.sub("", s).strip() for s in stages[1:]]
-    )
+        return ""
+    pieces: List[str] = []
+    pos = 0
+    changed = False
+    for idx, stage in enumerate(stages):
+        start = stmt.find(stage, pos)
+        if start < 0:
+            return ""
+        pieces.append(stmt[pos:start])
+        pos = start + len(stage)
+        if idx == 0:
+            pieces.append(stage)
+            continue
+        if not _pipe_redirect_label(stage):
+            pieces.append(stage)
+            continue
+        masked = _mask_substitutions(_mask_quotes(stage))
+        if len(list(STDIN_DEVNULL_RE.finditer(stage))) != len(
+            list(STDIN_DEVNULL_RE.finditer(masked))
+        ):
+            return ""
+        pieces.append(re.sub(r"[ \t]*" + STDIN_DEVNULL_RE.pattern, "", stage))
+        changed = True
+    if not changed:
+        return ""
+    pieces.append(stmt[pos:])
+    return "".join(pieces)
 
 
 def _split_outside_quotes(text: str, seps: Tuple[str, ...]) -> List[str]:
@@ -1360,12 +1412,24 @@ def _audit_exempt(decision: Decision, cmd: str, cwd: str) -> None:
 
 
 def _apply_confirm_exempt(
-    decision: Optional[Decision], cmd: str, cwd: str
+    decision: Optional[Decision],
+    cmd: str,
+    cwd: str,
+    pending_audits: Optional[List[Tuple[Decision, str, str]]] = None,
 ) -> Optional[Decision]:
     if decision is None or decision.decision != "force_ask" or not _confirm_exempt(decision.rule_id):
         return decision
-    _audit_exempt(decision, cmd, cwd)
+    if pending_audits is None:
+        _audit_exempt(decision, cmd, cwd)
+    else:
+        pending_audits.append((decision, cmd, cwd))
     return None
+
+
+def _flush_exempt_audits(pending_audits: List[Tuple[Decision, str, str]]) -> None:
+    """把一轮评估收集到的豁免审计统一落盘（Pi 多轮自动修正只保留最终放行那一轮的记录）。"""
+    for decision, cmd, cwd in pending_audits:
+        _audit_exempt(decision, cmd, cwd)
 
 
 def _rm_allow_prefixes() -> Tuple[str, ...]:
@@ -1757,6 +1821,7 @@ def evaluate_command(
     check_stdin: bool = True,
     report_fix: bool = True,
     tilde_known: bool = True,
+    pending_audits: Optional[List[Tuple[Decision, str, str]]] = None,
 ) -> Optional[Decision]:
     """Evaluate a shell command; returns a Decision (deny | force_ask) or None.
 
@@ -1765,6 +1830,8 @@ def evaluate_command(
     `report_fix=False` 用于递归进来的内层片段（子 shell、`sh -c`、`$(...)`）：那里拼出的修复命令只是
     内层片段，拿它替换整条命令会丢掉外层包装（`bash -c '…'`、`echo $(…)`），因此不附 `fixed_command`。
     `tilde_known=False` 表示外层已改写 HOME 或换用户执行，`~` 不再静态展开，递归片段继承该标记。
+    `pending_audits` 收集 `confirm_exempt` 的审计记录；由 evaluate_payload 在最终允许执行时统一落盘，
+    避免 Pi 自动修正的多轮重算重复写同一命令的豁免日志。
     """
     stripped = cmd.strip()
     if not stripped:
@@ -1781,6 +1848,7 @@ def evaluate_command(
             check_stdin=check_stdin,
             report_fix=False,
             tilde_known=tilde_known,
+            pending_audits=pending_audits,
         )
 
     secret_hit = scan_secrets([stripped], "命令行参数", "secret.command", "secret")
@@ -1803,7 +1871,7 @@ def evaluate_command(
             _pos = _start + len(stmt)
 
     best: Optional[Decision] = None
-    # `stdin.pipe_truncated` 只解释写法（直接 deny），但仍走低优先级通道：
+    # `stdin.pipe_truncated` 是写法错误（直接 deny，可附整条 fixed_command），但仍走低优先级通道：
     # 命中真安全/破坏性确认时只追加提示，不抢规则身份。
     weak: Optional[Decision] = None
 
@@ -1815,7 +1883,7 @@ def evaluate_command(
             if weak is None:
                 weak = decision
             return
-        decision = _apply_confirm_exempt(decision, stripped, cwd)
+        decision = _apply_confirm_exempt(decision, stripped, cwd, pending_audits)
         if decision is None:
             return
         if decision.decision == "deny" or best is None:
@@ -1824,7 +1892,17 @@ def evaluate_command(
     # 未加引号定界符的 heredoc 正文仍是数据，只有其中的替换会被执行。
     for heredoc_body in unquoted_heredoc_bodies:
         for inner in _iter_substitutions(heredoc_body):
-            record(evaluate_command(inner, cwd=cwd, host=host, check_stdin=False, tilde_known=tilde_known))
+            record(
+                evaluate_command(
+                    inner,
+                    cwd=cwd,
+                    host=host,
+                    check_stdin=False,
+                    report_fix=False,
+                    tilde_known=tilde_known,
+                    pending_audits=pending_audits,
+                )
+            )
             if best is not None and best.decision == "deny":
                 return best
 
@@ -1840,6 +1918,7 @@ def evaluate_command(
                     check_stdin=check_stdin,
                     report_fix=False,
                     tilde_known=tilde_known,
+                    pending_audits=pending_audits,
                 )
             )
             if best is not None and best.decision == "deny":
@@ -1852,35 +1931,50 @@ def evaluate_command(
         # Hidden commands: `$(...)`、反引号与进程替换先于外层命令执行。
         probe = _strip_single_quotes(_strip_comments(stmt))
         for inner in _iter_substitutions(probe) + _iter_process_substitutions(probe):
-            record(evaluate_command(inner, cwd=cwd, host=host, check_stdin=False, tilde_known=tilde_known))
+            record(
+                evaluate_command(
+                    inner,
+                    cwd=cwd,
+                    host=host,
+                    check_stdin=False,
+                    report_fix=False,
+                    tilde_known=tilde_known,
+                    pending_audits=pending_audits,
+                )
+            )
             if best is not None and best.decision == "deny":
                 return best
 
-        pipe_segments = _split_outside_quotes(stmt, ("|",))
+        # 注释不是语法：先剥注释再按管道切，避免注释里的 `|` / `</dev/null` 被当成命令段。
+        pipe_segments = _split_outside_quotes(_strip_comments(stmt), ("|",))
 
         # `</dev/null` 落在管道非首段的输入型命令上，等于把上一段输出丢掉并读到 EOF。
         for seg_idx, seg in enumerate(pipe_segments):
-            if seg_idx == 0 or not STDIN_DEVNULL_RE.search(_mask_substitutions(_mask_quotes(seg))):
+            if seg_idx == 0:
                 continue
-            tokens = _tokenize(seg)
-            seg_base, _, _, _ = _unwrap_prefixes(tokens)
-            # 归属命令由 `_unwrap_prefixes` 解析（`/usr/bin/xargs`、`sudo -u x grep`、`env LANG=C xargs`
-            # 都能落到真实命令）；只有 `xargs` 例外——它是 PREFIX_WRAPPERS，剥前缀后看不见，但它自己读 stdin。
-            # 扫全部 token 会把参数里的同名文件（`npm run sort`、`node x.js file`）也算成归属命令。
-            label = (
-                seg_base
-                if seg_base in STDIN_FILTER_CMDS
-                else next((b for b in map(os.path.basename, tokens) if b == "xargs"), "")
-            )
+            label = _pipe_redirect_label(seg)
             if label:
+                fixed_stmt = _drop_late_stage_redirect(stmt)
+                start = offsets[stmt_idx] if report_fix else -1
+                fixed = (
+                    fix_base[:start] + fixed_stmt + fix_base[start + len(stmt) :]
+                    if fixed_stmt and start >= 0
+                    else ""
+                )
+                if fixed:
+                    hint = f"请改用：`{fixed}`。"
+                elif fixed_stmt and report_fix:
+                    hint = f"请改用：`{fixed_stmt.strip()}`。"
+                else:
+                    hint = "请去掉管道非首段的 `</dev/null`，或把它移到管道首段。"
                 record(
                     _deny(
                         f"`{label}` 在管道非首段带 `</dev/null`：命令级重定向覆盖管道连接，"
                         "上一段输出被丢弃，命令只会读到空输入（静默空结果）。"
-                        f"请改用：`{_drop_late_stage_redirect(stmt)}`。",
+                        f"{hint}",
                         "stdin.pipe_truncated",
                         "stdin",
-                    )
+                    )._replace(fixed_command=fixed)
                 )
                 break
 
@@ -1920,6 +2014,7 @@ def evaluate_command(
                             check_stdin=check_stdin and not seg_has_stdin and seg_idx == 0,
                             report_fix=False,
                             tilde_known=tilde_known and not QUOTED_TILDE_RE.search(seg),
+                            pending_audits=pending_audits,
                         )
                     )
                     if best is not None and best.decision == "deny":
@@ -2003,7 +2098,15 @@ def evaluate_command(
                     )
                     if weak is not None:
                         # 同一语句里尾段还粘着 `</dev/null`：一并报出，否则修完一处仍是空结果。
-                        reason = f"{reason} 另：{weak.reason}"
+                        # 已有完整 fixed 时不能附 weak 自己的「请改用」（那只删尾段、不含首段封闭），
+                        # 两条建议并列会自相矛盾；这里只保留风险说明，完整改写以上面的 hint 为准。
+                        if fixed:
+                            reason = (
+                                f"{reason} 另：管道非首段带 `</dev/null` 也会截断输入，"
+                                "需一并去掉或移到首段。"
+                            )
+                        else:
+                            reason = f"{reason} 另：{weak.reason}"
                     return _deny(reason, "stdin.missing", "stdin")._replace(fixed_command=fixed)
 
             # Sensitive credential directory check (allow `ssh -i` / `scp -i` / `ssh-add` / `ssh-keygen`).
@@ -2130,19 +2233,39 @@ def evaluate_payload(payload: dict, host: str) -> Optional[Decision]:
         return None
 
     cmd = _extract_command(payload)
-    decision = evaluate_command(cmd, cwd=cwd, host=host)
-    if host != "pi" or decision is None or decision.rule_id != "stdin.missing" or not decision.fixed_command:
-        return decision
-    # Pi 的 tool_call 可改写入参：把 `</dev/null` 补齐后直接回写，省掉一轮往返与再错一次。
+    auto_fix_rules = ("stdin.missing", "stdin.pipe_truncated")
+    pending_audits: List[Tuple[Decision, str, str]] = []
+    decision = evaluate_command(
+        cmd, cwd=cwd, host=host, pending_audits=pending_audits
+    )
+    first_rule = decision.rule_id if decision is not None else ""
+    # Pi 的 tool_call 可改写入参：把 `</dev/null` 的写法修正后直接回写，省掉一轮往返与再错一次。
     # 但 stdin 检查命中时后面的语句还没评估（`npm test && git push`），所以必须按修好的命令重算：
-    # 只有在“除了补齐重定向之外没有任何其它判定”时才自动生效，否则交回那份判定（force_ask 照旧弹确认）。
+    # 只有在“除了修正重定向之外没有任何其它判定”时才自动生效，否则交回那份判定（force_ask 照旧弹确认）。
     for _ in range(PI_FIX_ROUNDS):
-        cmd = decision.fixed_command
-        decision = evaluate_command(cmd, cwd=cwd, host=host)
-        if decision is None:
-            return Decision("fix", "已在管道首段补齐 `</dev/null` 后执行。", "stdin.missing", "stdin", cmd)
-        if decision.rule_id != "stdin.missing" or not decision.fixed_command:
+        if (
+            host != "pi"
+            or decision is None
+            or decision.rule_id not in auto_fix_rules
+            or not decision.fixed_command
+        ):
+            if decision is None:
+                _flush_exempt_audits(pending_audits)
             return decision
+        cmd = decision.fixed_command
+        pending_audits = []
+        decision = evaluate_command(cmd, cwd=cwd, host=host, pending_audits=pending_audits)
+        if decision is None:
+            _flush_exempt_audits(pending_audits)
+            return Decision(
+                "fix",
+                "已自动修正 `</dev/null` 的 stdin 写法后执行。",
+                first_rule,
+                "stdin",
+                cmd,
+            )
+    if decision is None:
+        _flush_exempt_audits(pending_audits)
     return decision
 
 

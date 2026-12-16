@@ -2,6 +2,17 @@
 
 版本变更记录。最近一次更新见 [README](README.md)。
 
+## 2.35.0 更新说明（2026-12-16）
+
+让 Pi 宿主对 stdin `</dev/null` 写法错误（首段缺封闭、管道尾段误贴）直接回写完整修复命令；审计后补齐嵌套命令与边界安全，避免内层片段被当成整条命令。新增自动回写能力，按中版本从 2.34.0 升至 2.35.0。
+
+- **Pi 自动修正 stdin 写法**（`agent-hooks/check_command.py`）：`stdin.pipe_truncated` 携带整条 `fixed_command`，`reason` 给完整改写命令（保留 `; echo ...` 等后续语句）；Pi 按修好的命令重算，只有除写法修正外无其它判定才返回 `fix` 直接执行，命中 `git.push` 等 `force_ask` 时不自动改写。首段缺 stdin 且尾段误贴时，`_close_head_stage` 先用同一套安全删除去尾段再补首段，一次收敛为 `cmd </dev/null | ...`；混合修正的 `fix` 文案统一为「已自动修正 stdin 写法」。
+- **嵌套与边界审计修复**（同上）：所有递归 `evaluate_command`（heredoc、`$()`、反引号、`<()`/`>()`、子 shell、`sh -c`）显式 `report_fix=False`，内层 `stdin.pipe_truncated` 不再携带可被顶层回写的 `fixed_command`。管道检测先剥注释，带注释或反引号的语句不做字符串改写；`STDIN_DEVNULL_RE` 尾部收紧为 `(?=$|[\s;|&)<>])`，不误伤 `</dev/null.bak`；`_drop_late_stage_redirect` 只删被判为 stdin 过滤命令的尾段，保留非过滤段的显式重定向；引号内同形文本与掩码命中数不一致时退回 deny。
+- **豁免审计去重与放行口径**（同上）：`evaluate_command` 用 `pending_audits` 收集 `confirm_exempt`，`evaluate_payload` 只在最终 `decision is None`（含返回 `fix` 之前）统一落盘一次；最终被 deny / force_ask 阻断的命令，即使中间某条语句命中了豁免也不记审计。写工具路径不变。
+- **测试**（`agent-hooks/test_check_command.py`）：`agent-hooks/test_check_command.py` 352 项通过；新增嵌套五形态、注释/反引号边界、`/dev/null.bak`、多段过滤/非过滤、missing+tail 一次修复、混合修正文案、Pi 审计去重与阻断时不写审计的用例。
+- **版本串**：2.35.0 同步 `SKILL.md` 的 `metadata.version`、`easydev/README.md` 的「当前版本」与脑图 alt、根 `README.md` 技能表、`easydev/assets/easydev-mindmap.svg` 的 `<title>` 与 `EASYDEV` 眉标，以及本段。规则正文未变，规则总账与场景闭包棘轮不变。
+- **验证**：`bash scripts/check.sh` 全项通过（`§11` pytest **419 项**）；`bash scripts/smoke-install.sh` 通过。
+
 ## 2.34.0 更新说明（2026-12-16）
 
 补齐 EasyDev 与 EasyResearch 在 Pi 宿主的并发派发口径，避免同一轮多个前台 `subagent` 调用被单派发守卫拒绝，或长任务列表超过 16 KiB `args` 上限；规则正文略增，场景闭包、总账与 EasyResearch references 上限小幅放宽。

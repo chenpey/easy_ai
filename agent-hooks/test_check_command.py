@@ -665,8 +665,6 @@ def test_pi_fix_never_swallows_later_force_ask(cmd: str, expected_rule: str) -> 
     [
         # 行内注释：插入点会落进注释里，只能退回通用提示。
         "npm test #run tests",
-        # 尾段已经贴了 `</dev/null`：只加不减会拼出静默空结果的命令。
-        "npm test 2>&1 | tee out.log </dev/null",
         # 反引号里的 `|` 会被当成管道分隔，插入点可能落进替换内部。
         "npm test `printf %s a|b`",
     ],
@@ -695,6 +693,41 @@ def test_tail_redirect_is_reported_alongside_missing_head_redirect() -> None:
     )
     assert data["rule_id"] == "stdin.missing"
     assert "管道非首段" in data["reason"]
+
+
+@pytest.mark.parametrize(
+    "cmd, expected",
+    [
+        (
+            'python3 -c "print(1)" | head -5 </dev/null',
+            'python3 -c "print(1)" </dev/null | head -5',
+        ),
+        (
+            "npm test 2>&1 | tee out.log </dev/null",
+            "npm test 2>&1 </dev/null | tee out.log",
+        ),
+    ],
+)
+def test_missing_head_and_tail_redirect_are_repaired_together(cmd: str, expected: str) -> None:
+    generic = json.loads(
+        run_hook(
+            {"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}}
+        ).stdout
+    )
+    assert generic["rule_id"] == "stdin.missing"
+    assert generic["fixed_command"] == expected
+    assert f"请改用：`{expected}`" in generic["reason"]
+    # 旧提示只删尾段、没有给首段补封闭，照抄仍会被拒；现在不能同时出现两条相悖的建议。
+    wrong = expected.replace(" </dev/null", "", 1)
+    assert f"请改用：`{wrong}`" not in generic["reason"]
+
+    fixed = json.loads(
+        run_hook(
+            {"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}}, host="pi"
+        ).stdout
+    )
+    assert fixed["decision"] == "fix"
+    assert fixed["fixed_command"] == expected
 
 
 def test_search_tools_with_value_options_are_not_falsely_exempt(tmp_path: Path) -> None:
@@ -851,8 +884,31 @@ def test_nested_script_never_gets_a_top_level_fix(cmd: str) -> None:
     assert "fixed_command" not in data
 
 
-def test_pi_host_does_not_rewrite_pipe_truncation() -> None:
-    # 删除式修正（拿掉模型自己写的 `</dev/null`）仍走 deny，不静默改写语义。
+def test_pipe_truncation_reports_the_full_repaired_command(tmp_path: Path) -> None:
+    # 提示与 fixed_command 都要给整条命令，不能只给命中的那一句——
+    # 否则模型照抄时会把 `; echo ...` 等后续语句一并丢掉。
+    (tmp_path / "README.md").write_text("x\n", encoding="utf-8")
+    cmd = (
+        'grep -n -i "x" README.md | head -30 </dev/null; echo "===UV==="; '
+        "command -v uv </dev/null; ls missing 2>/dev/null </dev/null"
+    )
+    expected = (
+        'grep -n -i "x" README.md | head -30; echo "===UV==="; '
+        "command -v uv </dev/null; ls missing 2>/dev/null </dev/null"
+    )
+    data = json.loads(
+        run_hook(
+            {"cwd": str(tmp_path), "toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}}
+        ).stdout
+    )
+    assert data["decision"] == "deny"
+    assert data["rule_id"] == "stdin.pipe_truncated"
+    assert data["fixed_command"] == expected
+    assert f"请改用：`{expected}`" in data["reason"]
+
+
+def test_pi_host_rewrites_pipe_truncation() -> None:
+    # 与 stdin.missing 同口径：删除尾段误贴的 `</dev/null` 后重算是唯一判定才自动回写。
     data = json.loads(
         run_hook(
             {
@@ -864,10 +920,165 @@ def test_pi_host_does_not_rewrite_pipe_truncation() -> None:
             host="pi",
         ).stdout
     )
+    assert data["decision"] == "fix"
+    assert data["rule_id"] == "stdin.pipe_truncated"
+    assert data["fixed_command"] == "git log | grep fix"
+    assert "已自动修正" in data["reason"]
+
+
+def test_pi_host_rewrites_every_pipe_truncation_before_running() -> None:
+    data = json.loads(
+        run_hook(
+            {
+                "toolCall": {
+                    "name": "run_command",
+                    "args": {
+                        "CommandLine": "git log | grep fix </dev/null; git log | grep other </dev/null"
+                    },
+                }
+            },
+            host="pi",
+        ).stdout
+    )
+    assert data["decision"] == "fix"
+    assert data["fixed_command"] == "git log | grep fix; git log | grep other"
+
+
+def test_pi_pipe_fix_never_swallows_later_force_ask() -> None:
+    data = json.loads(
+        run_hook(
+            {
+                "toolCall": {
+                    "name": "run_command",
+                    "args": {"CommandLine": "git log | grep fix </dev/null; git push"},
+                }
+            },
+            host="pi",
+        ).stdout
+    )
+    assert data["decision"] == "force_ask"
+    assert data["rule_id"] == "git.push"
+    assert "fixed_command" not in data
+
+
+def test_pipe_truncation_never_removes_quoted_lookalikes() -> None:
+    # 引号里带空格的 `</dev/null ` 仍会被正则命中；原文命中数多于掩码命中数时必须放弃改写。
+    cmd = 'printf x | head -1 "</dev/null " </dev/null'
+    data = json.loads(
+        run_hook(
+            {"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}}, host="pi"
+        ).stdout
+    )
     assert data["decision"] == "deny"
     assert data["rule_id"] == "stdin.pipe_truncated"
     assert "fixed_command" not in data
-    assert "请改用：`git log | grep fix`" in data["reason"]
+
+
+def test_quoted_devnull_lookalike_is_kept_when_rewrite_is_safe() -> None:
+    cmd = 'printf x | head -1 "</dev/null" </dev/null'
+    data = json.loads(
+        run_hook(
+            {"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}}, host="pi"
+        ).stdout
+    )
+    assert data["decision"] == "fix"
+    assert data["fixed_command"] == 'printf x | head -1 "</dev/null"'
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        'echo "$(git log | grep fix </dev/null)"',
+        'x=$(git log | grep fix </dev/null); echo "$x"',
+        'diff <(git log | grep fix </dev/null) <(echo ok)',
+        "echo `a | head -1 </dev/null` | grep x",
+        "cat <<EOF\n$(git log | grep fix </dev/null)\nEOF",
+    ],
+)
+def test_nested_pipe_truncation_never_carries_a_top_level_fix(cmd: str) -> None:
+    # 内层片段不是整条命令：不回写 fixed_command，Pi 必须保持 deny 交给外层重写。
+    data = json.loads(
+        run_hook(
+            {"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}}, host="pi"
+        ).stdout
+    )
+    assert data["decision"] == "deny", cmd
+    assert data["rule_id"] == "stdin.pipe_truncated", cmd
+    assert "fixed_command" not in data, cmd
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "git log | grep fix # </dev/null",
+        # 注释里的 `|` 也不能把后半截伪造成独立的管道段。
+        "git log | grep fix # x | head </dev/null",
+    ],
+)
+def test_comment_only_devnull_is_not_a_pipe_redirect(cmd: str) -> None:
+    proc = run_hook(
+        {"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}},
+        host="pi",
+    )
+    assert proc.stdout.strip() == ""
+
+
+def test_pipe_truncation_does_not_rewrite_with_an_inline_comment() -> None:
+    # 有真重定向但整句带注释时不冒险拼改写，退回 deny 的通用提示。
+    data = json.loads(
+        run_hook(
+            {
+                "toolCall": {
+                    "name": "run_command",
+                    "args": {"CommandLine": "printf x | head -1 </dev/null # note"},
+                }
+            },
+            host="pi",
+        ).stdout
+    )
+    assert data["decision"] == "deny"
+    assert data["rule_id"] == "stdin.pipe_truncated"
+    assert "fixed_command" not in data
+
+
+def test_devnull_prefix_filename_is_not_a_stdin_redirect() -> None:
+    # `/dev/null.bak` 是另一个文件，不是 /dev/null；尾部边界收紧后不得误判、误删。
+    proc = run_hook(
+        {
+            "toolCall": {
+                "name": "run_command",
+                "args": {"CommandLine": "echo hi | head -1 </dev/null.bak"},
+            }
+        },
+        host="pi",
+    )
+    assert proc.stdout.strip() == ""
+
+
+def test_pipe_repair_keeps_redirects_on_non_filter_stages() -> None:
+    cmd = "echo x | head -1 </dev/null | python3 -c 'print(1)' </dev/null"
+    expected = "echo x | head -1 | python3 -c 'print(1)' </dev/null"
+    data = json.loads(
+        run_hook(
+            {"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}}, host="pi"
+        ).stdout
+    )
+    assert data["decision"] == "fix"
+    assert data["fixed_command"] == expected
+
+
+def test_pi_fix_reason_covers_mixed_rule_repairs() -> None:
+    cmd = 'python3 -c "print(1)" | head -5; echo y | head -1 </dev/null'
+    data = json.loads(
+        run_hook(
+            {"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}}, host="pi"
+        ).stdout
+    )
+    assert data["decision"] == "fix"
+    assert data["fixed_command"] == (
+        'python3 -c "print(1)" </dev/null | head -5; echo y | head -1'
+    )
+    assert "已自动修正" in data["reason"]
 
 
 def test_compound_syntax_and_open_heredoc_are_not_bypassed() -> None:
@@ -1986,6 +2197,52 @@ def test_confirm_exempt_allows_and_writes_audit_log(tmp_path: Path) -> None:
     )
     data = json.loads(proc.stdout)
     assert (data["decision"], data["rule_id"]) == ("force_ask", "git.push")
+
+
+def test_pi_auto_fix_writes_confirm_exempt_audit_once(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    _write_allow_config(home, json.dumps({"confirm_exempt": ["git.push"]}))
+    cmd = "git log | grep a </dev/null; git log | grep b </dev/null; git push"
+    data = json.loads(
+        run_hook(
+            {"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}},
+            host="pi",
+            env=_home_env(home),
+        ).stdout
+    )
+    assert data["decision"] == "fix"
+    assert data["fixed_command"] == "git log | grep a; git log | grep b; git push </dev/null"
+    audit = home / ".cache" / "agent-hooks" / "audit.jsonl"
+    entries = [json.loads(line) for line in audit.read_text(encoding="utf-8").splitlines()]
+    # 自动修正多轮重算时只在最终放行那一轮留一条记录，命令与 fixed_command 一致。
+    assert [(e["rule_id"], e["command"]) for e in entries] == [
+        ("git.push", data["fixed_command"])
+    ]
+
+
+@pytest.mark.parametrize("host", ["antigravity", "pi"])
+def test_confirm_exempt_does_not_write_audit_when_final_decision_blocks(
+    tmp_path: Path, host: str
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    _write_allow_config(home, json.dumps({"confirm_exempt": ["git.push"]}))
+    data = json.loads(
+        run_hook(
+            {
+                "toolCall": {
+                    "name": "run_command",
+                    "args": {"CommandLine": "git push </dev/null; curl http://example.com"},
+                }
+            },
+            host=host,
+            env=_home_env(home),
+        ).stdout
+    )
+    assert (data["decision"], data["rule_id"]) == ("deny", "network.timeout")
+    # 命令最终被拦截，前面本已豁免的 git.push 没有实际执行，不能留下「已放行」的审计记录。
+    assert not (home / ".cache" / "agent-hooks" / "audit.jsonl").exists()
 
 
 def test_confirm_exempt_wildcard_keeps_protected_and_deny_rules(tmp_path: Path) -> None:
