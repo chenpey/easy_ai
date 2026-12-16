@@ -2,6 +2,16 @@
 
 版本变更记录。最近一次更新见 [README](README.md)。
 
+## 2.33.0 更新说明（2026-12-16）
+
+把“总被无条件点确认”的 `force_ask` 改成可豁免 + 审计留痕：本机 `allow.json` 新增 `confirm_exempt` 键，命中的规则直接放行并写一行审计日志，弹窗只留给真正不可逆或对外的少数操作；`deny` 规则不变（无弹窗，模型自修）。
+
+- **`confirm_exempt` 豁免表**（`agent-hooks/check_command.py`）：支持规则名、`category`、`category.*`、`*` 四种写法；命令侧（`evaluate_command` 的 `record`）与写入侧（`credential.dir` / `credential.env_write`）统一生效。`budget.ledger_extend` 与所有 `deny` 规则永不免（含 `*`）；文件缺失、JSON 损坏、非数组或非字符串条目一律视为空，只收紧不放宽。
+- **审计日志**（同上）：豁免的 `force_ask` 向 `~/.cache/agent-hooks/audit.jsonl` 追加一行（`ts` / `rule_id` / `category` / `cwd` / `command` 截断 300 字）；写失败静默，不影响判定结果。
+- **测试**（`agent-hooks/test_check_command.py`）：329 → 332 条。新增豁免命中放行并落审计、`*` 不免保护规则与 `deny`、坏配置不放宽。
+- **验证**：`bash scripts/check.sh` 全项通过（`§11` pytest **399 项**）。
+- **版本串**：2.33.0 同步 `SKILL.md` 的 `metadata.version`、`easydev/README.md` 的「当前版本」与脑图 alt、根 `README.md` 技能表、`easydev/assets/easydev-mindmap.svg` 的 `<title>` 与 `EASYDEV` 眉标，以及本段。
+
 ## 2.32.0 更新说明（2026-12-16）
 
 降低递归删除确认的误报并增强提示：确定性的 `~` 展开后按既有口径分类，用户可显式声明可信目录前缀，确认信息列出将删目标的解析路径与类型。策略默认不放松，规则正文与两处体量阈值未变。
@@ -9,7 +19,7 @@
 - **`~` 确定性展开**（`agent-hooks/check_command.py`）：`~` / `~/…` 在 HOME 未被命令改写时展开后进入既有分类（临时目录、可重建名、gitignore 干净目录等），`rm -rf ~/proj/node_modules` 不再误报；检测到 `HOME=`、`unset HOME`、`env -i`/`-u`/`-S`、`sudo`/`su`/`doas`/`login`、`sh -l` 或引号/转义内的 `~` 时仍按未知处理，递归子片段（子 shell、`$(…)`、`sh -c`）继承该标记；`~user`/`~+`/`~-` 维持拒绝。
 - **显式白名单**（同上）：读取本机 `~/.config/agent-hooks/allow.json` 的 `rm_allow_prefixes`（目录前缀数组，支持 `~`），`realpath` 严格落在前缀内部时跳过确认；删前缀目录本身、路径含 `.git`、凭据目录仍确认。文件缺失、JSON 损坏或条目越界（`/`、`$HOME` 及其祖先、单段顶层目录、相对路径、含展开符）一律忽略，只收紧不放宽；该配置不进 `sync-manifest.json`，安装器不覆盖。
 - **确认提示带目标**（同上）：`destructive.rm_rf` 的 `reason` 追加目标摘要（原始写法 → 解析路径 + 类型），超过 3 个目标截断并显示总数，用户不必从命令行参数自行推断。
-- **测试**（`agent-hooks/test_check_command.py`）：315 → 371 条。新增 `~` 展开放行/9 种不可信展开写法仍询问、白名单前缀边界（前缀自身、`.git`、越界、坏配置）、白名单条目校验、确认提示含解析路径与类型。
+- **测试**（`agent-hooks/test_check_command.py`）：315 → 329 条。新增 `~` 展开放行/9 种不可信展开写法仍询问、白名单前缀边界（前缀自身、`.git`、越界、坏配置）、白名单条目校验、确认提示含解析路径与类型。
 - **验证**：`bash scripts/check.sh` 全项通过（`§11` pytest **396 项**）。
 - **版本串**：2.32.0 同步 `SKILL.md` 的 `metadata.version`、`easydev/README.md` 的「当前版本」与脑图 alt、根 `README.md` 技能表、`easydev/assets/easydev-mindmap.svg` 的 `<title>` 与 `EASYDEV` 眉标，以及本段。
 

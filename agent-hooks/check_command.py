@@ -15,6 +15,10 @@ Enforces deterministic rules from AGENTS.md / antigravity.md:
   clean `.gitignore`d trees, clean tracked files). A leading `~` is expanded against HOME before
   classifying unless the command reassigns HOME or runs as another user; extra user-owned delete
   prefixes live in `~/.config/agent-hooks/allow.json` (`rm_allow_prefixes`, see `_rm_allow_prefixes`)
+- User-owned `confirm_exempt` list (`allow.json`, rule ids / `category` / `category.*` / `*`) turns
+  matching `force_ask` rules into allow + one audit line in `~/.cache/agent-hooks/audit.jsonl`
+  (see `_confirm_exempt`); missing/broken config never relaxes anything, `budget.ledger_extend` and
+  all `deny` rules are never exempted
 - Secret / credential scanning on writes, commands, `.env` reads and `git commit` staged diffs (`deny` / `force_ask`)
 - Publish / cloud destroy confirmation (`force_ask`)
 - Hard timeout enforcement on network / probe commands (`deny`)
@@ -45,6 +49,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from typing import Iterable, List, NamedTuple, Optional, Tuple
 
 
@@ -335,6 +340,11 @@ RM_TEMP_NAME_RE = re.compile(r"^(?:\.?(?:tmp|temp))(?:[-_.].*)?$")
 RM_EXPANSION_RE = re.compile(r"[$`*?\[\]{}]")
 # 用户声明的递归删除白名单（绝对目录前缀）；文件缺失、损坏或条目越界一律视为空，只收紧不放宽。
 RM_ALLOW_CONFIG = "~/.config/agent-hooks/allow.json"
+# `confirm_exempt` 放行的 force_ask 不再弹窗，改写到这里留痕（一行一条 JSONL）。
+AUDIT_LOG = "~/.cache/agent-hooks/audit.jsonl"
+AUDIT_COMMAND_LIMIT = 300
+# 预算扩口是设计上的“必须用户授权”，任何豁免写法（包括 `*`）都不能绕过它。
+EXEMPT_PROTECTED_RULES = ("budget.ledger_extend",)
 # 命令自己能改写 HOME / 换用户执行时，`~` 展开成什么不可静态确定（如 `HOME=/x rm -rf ~/y`）。
 HOME_SHADOW_RES = (
     re.compile(r"(?:^|[\s;&|(])HOME="),
@@ -1304,14 +1314,63 @@ def _expand_rm_target(target: str, tilde_known: bool) -> Optional[str]:
     return target
 
 
-def _rm_allow_prefixes() -> Tuple[str, ...]:
-    """读取 `rm_allow_prefixes`：绝对目录前缀，删其内部跳过确认；`~` 按当前 HOME 展开。"""
+def _allow_config() -> dict:
+    """读取本机 `allow.json`；缺失、损坏或非对象一律视为空（不放松任何判定）。"""
     try:
         with open(os.path.expanduser(RM_ALLOW_CONFIG), "r", encoding="utf-8") as fh:
             data = json.load(fh)
     except (OSError, ValueError):
-        return ()
-    raw = data.get("rm_allow_prefixes") if isinstance(data, dict) else None
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _confirm_exempt(rule_id: str) -> bool:
+    """`confirm_exempt` 命中：精确规则、`category`、`category.*` 或 `*`（保护规则永不免）。"""
+    if rule_id in EXEMPT_PROTECTED_RULES:
+        return False
+    entries = _allow_config().get("confirm_exempt")
+    if not isinstance(entries, list):
+        return False
+    category = rule_id.split(".", 1)[0]
+    for item in entries:
+        if not isinstance(item, str):
+            continue
+        name = item.strip()
+        if name and (name == rule_id or name in (category, category + ".*", "*")):
+            return True
+    return False
+
+
+def _audit_exempt(decision: Decision, cmd: str, cwd: str) -> None:
+    """豁免的 force_ask 记一行审计，替代弹窗留痕；日志写失败静默，不影响判定结果。"""
+    entry = {
+        "ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        "rule_id": decision.rule_id,
+        "category": decision.category,
+        "cwd": cwd,
+        "command": cmd[:AUDIT_COMMAND_LIMIT],
+    }
+    try:
+        path = os.path.expanduser(AUDIT_LOG)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
+def _apply_confirm_exempt(
+    decision: Optional[Decision], cmd: str, cwd: str
+) -> Optional[Decision]:
+    if decision is None or decision.decision != "force_ask" or not _confirm_exempt(decision.rule_id):
+        return decision
+    _audit_exempt(decision, cmd, cwd)
+    return None
+
+
+def _rm_allow_prefixes() -> Tuple[str, ...]:
+    """读取 `rm_allow_prefixes`：绝对目录前缀，删其内部跳过确认；`~` 按当前 HOME 展开。"""
+    raw = _allow_config().get("rm_allow_prefixes")
     if not isinstance(raw, list):
         return ()
     home_real = os.path.realpath(os.path.expanduser("~"))
@@ -1756,6 +1815,9 @@ def evaluate_command(
             if weak is None:
                 weak = decision
             return
+        decision = _apply_confirm_exempt(decision, stripped, cwd)
+        if decision is None:
+            return
         if decision.decision == "deny" or best is None:
             best = decision
 
@@ -2046,16 +2108,24 @@ def evaluate_payload(payload: dict, host: str) -> Optional[Decision]:
         if hit:
             return hit
         if SENSITIVE_DIR_RE.search(path):
-            return _ask(
-                "写入涉及敏感凭据目录（如 `.ssh`/`.aws`/`.gnupg`），须由用户明确授权（§3）。",
-                "credential.dir",
-                "credential",
+            return _apply_confirm_exempt(
+                _ask(
+                    "写入涉及敏感凭据目录（如 `.ssh`/`.aws`/`.gnupg`），须由用户明确授权（§3）。",
+                    "credential.dir",
+                    "credential",
+                ),
+                f"write {path}",
+                cwd,
             )
         if ENV_FILE_RE.search(path):
-            return _ask(
-                "写入环境变量文件可能落入凭据，请确认（§4）。",
-                "credential.env_write",
-                "credential",
+            return _apply_confirm_exempt(
+                _ask(
+                    "写入环境变量文件可能落入凭据，请确认（§4）。",
+                    "credential.env_write",
+                    "credential",
+                ),
+                f"write {path}",
+                cwd,
             )
         return None
 

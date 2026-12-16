@@ -6,7 +6,7 @@
 
 | 名称 | 版本 | 说明 |
 | --- | --- | --- |
-| [EasyDev](easydev/README.md) | 2.32.0 | 跨模块/高风险开发、独立设计与审查、排障的按需编排（日常局部编码直接走全局 `AGENTS.md`）。 |
+| [EasyDev](easydev/README.md) | 2.33.0 | 跨模块/高风险开发、独立设计与审查、排障的按需编排（日常局部编码直接走全局 `AGENTS.md`）。 |
 | [EasyResearch](easyresearch/README.md) | 1.1.4 | 面向复杂主题的多代理并行深度调研技能（子问题拆解、一手核验与带引用综合报告）。 |
 
 ## 安装
@@ -31,7 +31,7 @@ python3 scripts/install.py --all --apply
 ## 仓库结构
 
 - `agent-rules/`：`base.md`（底线规则）、`profiles/default.md`（工程风格）与宿主适配规则；根 `AGENTS.md` 由 `scripts/install.py --compose` 合成，不手改。
-- `agent-hooks/`：命令与写入守卫（`check_command.py`）、按需代码库地图（`codebase_map.py`）及 Antigravity / Pi 适配器。递归删除的额外白名单属于本机配置，写在 `~/.config/agent-hooks/allow.json` 的 `rm_allow_prefixes`（绝对/`~` 前缀目录数组，默认不存在即不放宽）。
+- `agent-hooks/`：命令与写入守卫（`check_command.py`）、按需代码库地图（`codebase_map.py`）及 Antigravity / Pi 适配器。本机配置写在 `~/.config/agent-hooks/allow.json`（默认不存在即不放宽）：`rm_allow_prefixes` 声明递归删除的额外前缀目录（绝对或 `~` 开头），`confirm_exempt` 列出免弹窗的 `force_ask` 规则（规则名 / `category` / `category.*` / `*`），豁免命中会改写到 `~/.cache/agent-hooks/audit.jsonl` 留痕。
 - `easydev/`、`easyresearch/`：按标准 `SKILL.md` 分发的按需技能。
 - `bench/`：规则效果基准与调研离线验收，见 [bench/README.md](bench/README.md)。
 

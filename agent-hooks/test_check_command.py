@@ -13,6 +13,9 @@ from pathlib import Path
 import pytest
 
 SCRIPT = Path(__file__).resolve().parent / "check_command.py"
+# 默认把 HOME 指向不存在的非临时目录：本机 `~/.config/agent-hooks/allow.json` 不得影响用例，
+# `~/…` 也不会因落在临时目录而被自动放行。
+_ISOLATED_HOME = Path("/agent-hooks-test-home")
 
 
 def run_hook(
@@ -27,6 +30,8 @@ def run_hook(
     if mode is not None:
         argv += ["--mode", mode]
     argv += ["--host", host]
+    if env is None:
+        env = dict(os.environ, HOME=str(_ISOLATED_HOME))
     return subprocess.run(
         argv,
         input=stdin_text,
@@ -1932,3 +1937,103 @@ def test_rm_rf_confirmation_lists_resolved_targets(tmp_path: Path) -> None:
     assert data["decision"] == "force_ask"
     assert f"{guard_dir}/pi" in data["reason"]
     assert "目录" in data["reason"]
+
+
+def test_confirm_exempt_allows_and_writes_audit_log(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    (tmp_path / ".env").write_text("DEMO=1\n", encoding="utf-8")
+    _write_allow_config(
+        home, json.dumps({"confirm_exempt": ["credential.*", "git.reset_hard"]})
+    )
+    env = _home_env(home)
+    for cmd in ("env </dev/null", "cat .env </dev/null", "git reset --hard </dev/null"):
+        proc = run_hook(
+            {"cwd": str(tmp_path), "toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}},
+            env=env,
+        )
+        assert proc.returncode == 0, cmd
+        assert proc.stdout.strip() == "", cmd
+
+    # 写入路径同样走豁免，并留下审计行。
+    proc = run_hook(
+        {
+            "cwd": str(tmp_path),
+            "toolCall": {"name": "write", "args": {"path": str(tmp_path / ".env"), "content": "DEMO=1\n"}},
+        },
+        env=env,
+    )
+    assert proc.stdout.strip() == ""
+
+    audit = home / ".cache" / "agent-hooks" / "audit.jsonl"
+    entries = [json.loads(line) for line in audit.read_text(encoding="utf-8").splitlines()]
+    assert [e["rule_id"] for e in entries] == [
+        "credential.env_dump",
+        "credential.env_file",
+        "git.reset_hard",
+        "credential.env_write",
+    ]
+    assert all(e["ts"] and e["cwd"] for e in entries)
+    assert entries[0]["command"] == "env </dev/null"
+
+    # 未豁免的规则仍要求确认。
+    proc = run_hook(
+        {
+            "cwd": str(tmp_path),
+            "toolCall": {"name": "run_command", "args": {"CommandLine": "git push origin main </dev/null"}},
+        },
+        env=env,
+    )
+    data = json.loads(proc.stdout)
+    assert (data["decision"], data["rule_id"]) == ("force_ask", "git.push")
+
+
+def test_confirm_exempt_wildcard_keeps_protected_and_deny_rules(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    _write_allow_config(home, json.dumps({"confirm_exempt": ["*"]}))
+    env = _home_env(home)
+    for cmd in ("env </dev/null", "rm -rf agent-hooks </dev/null"):
+        proc = run_hook(
+            {
+                "cwd": str(Path(__file__).resolve().parent.parent),
+                "toolCall": {"name": "run_command", "args": {"CommandLine": cmd}},
+            },
+            env=env,
+        )
+        assert proc.stdout.strip() == "", cmd
+
+    proc = run_hook(
+        {
+            "toolCall": {
+                "name": "run_command",
+                "args": {
+                    "CommandLine": "python3 easydev/scripts/ledger.py extend --dir /tmp/t </dev/null"
+                },
+            }
+        },
+        env=env,
+    )
+    data = json.loads(proc.stdout)
+    assert (data["decision"], data["rule_id"]) == ("force_ask", "budget.ledger_extend")
+
+    proc = run_hook(
+        {"toolCall": {"name": "run_command", "args": {"CommandLine": "curl https://example.com"}}},
+        env=env,
+    )
+    data = json.loads(proc.stdout)
+    assert (data["decision"], data["rule_id"]) == ("deny", "network.timeout")
+
+
+def test_confirm_exempt_config_is_fail_safe(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    env = _home_env(home)
+    payload = {
+        "toolCall": {"name": "run_command", "args": {"CommandLine": "env </dev/null"}},
+        "cwd": str(tmp_path),
+    }
+    for content in ("{not json", '{"confirm_exempt": "credential.*"}', '{"confirm_exempt": [1, null]}'):
+        _write_allow_config(home, content)
+        data = json.loads(run_hook(payload, env=env).stdout)
+        assert (data["decision"], data["rule_id"]) == ("force_ask", "credential.env_dump"), content
