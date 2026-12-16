@@ -6,8 +6,8 @@
 
 | 名称 | 版本 | 说明 |
 | --- | --- | --- |
-| [EasyDev](easydev/README.md) | 2.33.0 | 跨模块/高风险开发、独立设计与审查、排障的按需编排（日常局部编码直接走全局 `AGENTS.md`）。 |
-| [EasyResearch](easyresearch/README.md) | 1.1.4 | 面向复杂主题的多代理并行深度调研技能（子问题拆解、一手核验与带引用综合报告）。 |
+| [EasyDev](easydev/README.md) | 2.34.0 | 跨模块/高风险开发、独立设计与审查、排障的按需编排（日常局部编码直接走全局 `AGENTS.md`）。 |
+| [EasyResearch](easyresearch/README.md) | 1.2.0 | 面向复杂主题的多代理并行深度调研技能（子问题拆解、一手核验与带引用综合报告）。 |
 
 ## 安装
 

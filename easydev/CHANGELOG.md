@@ -2,6 +2,17 @@
 
 版本变更记录。最近一次更新见 [README](README.md)。
 
+## 2.34.0 更新说明（2026-12-16）
+
+补齐 EasyDev 与 EasyResearch 在 Pi 宿主的并发派发口径，避免同一轮多个前台 `subagent` 调用被单派发守卫拒绝，或长任务列表超过 16 KiB `args` 上限；规则正文略增，场景闭包、总账与 EasyResearch references 上限小幅放宽。
+
+- **EasyDev Pi 并发**（`references/environment.md#分派与生效核对`）：多片并发只用单次 `subagent` 调用：`workflow:"parallel"` + `args.tasks`，或 `workflow:true` 配同回复 js workflow 块/`workflow:"./x.js"`；同轮多个执行型调用会被前台单派发守卫拒绝；`args` 总 JSON ≤16 KiB，超限将共享 brief 落盘或改脚本文件；审查保持默认异步，不设 `async:false`。
+- **EasyResearch Pi 并发**（`references/host-adaptation.md`）：调研子代理同样只用单次 `subagent`（`workflow:"parallel"` + `args.tasks`，或 `workflow:true` 配同回复 js workflow 块/`workflow:"./x.js"`）；同轮多个执行型调用被前台单派发守卫拒绝，`args` 总 JSON ≤16 KiB，超限将共享 brief 落盘或改脚本文件；不设 `async:false`。
+- **契约核对**：对照本机 pi-subagents 0.90.0 的 `subagent` schema 与源码确认 `workflow`/`args`/`async` 字段、`workflow:"parallel"`、同回复 js workflow 块、脚本路径与 `MAX_ARGS_BYTES = 16 KiB` 一致；该扩展为宿主机外部依赖，仓库不另存其源码。
+- **门禁与预算**（`scripts/check.sh`）：`environment.md` 与 `host-adaptation.md` 红线锁住「前台单派发」「16 KiB」口径；`normal 并发` 30300 → 30700 B、`full 并发` 47900 → 48300 B、`MAX_TOTAL` 51900 → 52300 B；EasyResearch references 2048 → 2400 B；同步脑图总账上限字样。
+- **验证**：`bash scripts/check.sh` 全项通过（`§11` pytest **399 项**）；`bash scripts/smoke-install.sh` 通过。
+- **版本串**：2.34.0 同步 `SKILL.md` 的 `metadata.version`、`easydev/README.md` 的「当前版本」与脑图 alt、根 `README.md` 技能表、`easydev/assets/easydev-mindmap.svg` 的 `<title>` 与 `EASYDEV` 眉标，以及本段；EasyResearch 1.2.0 同步 `SKILL.md`、`easyresearch/README.md` 与根 `README.md`。
+
 ## 2.33.0 更新说明（2026-12-16）
 
 把“总被无条件点确认”的 `force_ask` 改成可豁免 + 审计留痕：本机 `allow.json` 新增 `confirm_exempt` 键，命中的规则直接放行并写一行审计日志，弹窗只留给真正不可逆或对外的少数操作；`deny` 规则不变（无弹窗，模型自修）。

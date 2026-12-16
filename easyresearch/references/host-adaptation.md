@@ -11,6 +11,8 @@
 | DSH | 原生 `subagent`（新开上下文）并发派发，完成通知或 `wait_agent` 收结果 | `web_search` / `web_fetch` | 无子代理或无外网时回退主会话顺序检索并标明局限；直接读取 `~/.agents/skills`，无需额外软链 |
 | Codex / 其他宿主 | 宿主原生调研子代理 | 宿主网页抓取或浏览器工具 | 不支持子代理或无外网时按本地资料或顺序检索并标明局限；Codex 读取 `~/.agents/skills`（官方 USER scope，支持软链技能目录；本机 0.177.4 实测），无需额外软链 |
 
+**Pi 并发**：只用单次 `subagent`（`workflow:"parallel"` + `args.tasks`，或 `workflow:true` 配同回复 js workflow 块/`workflow:"./x.js"`）；同轮多个执行型调用被前台单派发守卫拒绝，`args` 总 JSON ≤16 KiB，超限将共享 brief 落盘或改脚本文件；不设 `async:false`。
+
 ## 派发槽位模板
 
 调研子代理：`角度与子问题：…；时间范围与当前日期：…；来源范围：…；预算与回传：按 SKILL.md 第 2 步执行；写边界：仅临时调研目录或自身产物。`

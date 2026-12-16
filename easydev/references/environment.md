@@ -21,6 +21,8 @@
 ### 分派与生效核对
 派发前 1 次：Pi 调 `subagent({action:"doctor"})` 核 agent 名与目标模型可用；其他宿主核当前工具声明。角色模型以 `subagent.model` 传入（`inherit` 省略）；Pi 无 `designer`，用 `delegate` 承载。派发后必核：Pi 强制核回显 == 请求模型（非 `inherit`），`model_verification_failed` 即停派报受阻（禁重试/改 `inherit`/自干）；不能报的宿主（Antigravity 等）记「不可得」，不阻塞不重试；派发超时或限流重试 1 次；派发失败与宿主熔断零重试，均停派报受阻。
 
+Pi 多片并发：只用单次 `subagent` 调用（`workflow:"parallel"` + `args.tasks`，或 `workflow:true` 配同回复 js workflow 块/`workflow:"./x.js"`）。同轮多个执行型调用会被前台单派发守卫拒绝；`args` 总 JSON ≤16 KiB，超限将共享 brief 落盘或改脚本文件。审查保持默认异步，不设 `async:false`。
+
 实际模型与深度以工具返回为准，不可得标未知；报告列生效模型与派发统计。
 
 角色模型只取本节优先级来源，临时换模型须先问用户并记理由。禁用未在配置声明、或不在宿主在线模型列表中的模型（含仅存于宿主本地缓存的旧条目）。

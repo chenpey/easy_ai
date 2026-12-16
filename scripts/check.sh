@@ -566,8 +566,9 @@ redlines = {
     "easydev/references/roles.md": ("权限被拒不绕过", "改前不跑既有测试摸底", "limit±1", "能否删或换", "精简建议", "shortcut:", "约可净减 N 行", "§5 阶梯", "一眼能懂的直接写法"),
     "easydev/references/engineering.md": ("未完成项不混入通过", "不手改生成文件", "shortcut:", "先核覆盖缺口", "断言可观测行为"),
     "easydev/references/review.md": ("瘦身审计", "约可净减 N 行", "单实现接口"),
+    "easydev/references/environment.md": ("前台单派发", "16 KiB"),
     "easyresearch/SKILL.md": ("各计 1 步", "一手优先", "新开上下文，只传证据包", "未决与局限"),
-    "easyresearch/references/host-adaptation.md": ("仅传证据包",),
+    "easyresearch/references/host-adaptation.md": ("仅传证据包", "前台单派发", "16 KiB"),
 }
 for path, needles in redlines.items():
     body = read(path)
@@ -616,9 +617,9 @@ PY
 echo "=== 10. 规则文档总量棘轮 ==="
 # 范围只含 SKILL.md 与 references/*.md（运行时实际下发的规则正文）；维护材料与 README 不计。
 # AGENTS.md 每轮都进上下文，单设棘轮：合成体逐个校验（AGENTS.md、base+每份 profile、其余 always_on 附加规则）。
-# 2.27.0 由 54000 上调至 54200；2.30.0 去重后实测 51757 B（对 51900 余 143 B）：下次新增仍须先删减再扩容。
+# 2.27.0 由 54000 上调至 54200；2.30.0 去重后实测 51757 B（对 51900 余 143 B）；2.34.0 补 Pi 并发派发口径后 52168 B，上调至 52300。
 # MAX_TOTAL 只是库存总量兜底（整仓文件相加）；真正管住“开发其他项目时的上下文”的是下面按场景计量的闭包预算。
-MAX_TOTAL=51900
+MAX_TOTAL=52300
 # 2.29.0 由 11000 下调至 7200；2.30.0 实测 6796 B（base.md 4393 + profile 2301 + 生成头）。下次新增仍须先删减同等篇幅。
 AGENTS_MAX=6900
 TOTAL=$(cat easydev/SKILL.md easydev/references/*.md | tr -d '\r' | wc -c | tr -d ' ')
@@ -627,8 +628,8 @@ if [ "$TOTAL" -gt "$MAX_TOTAL" ]; then
   echo "Error: 规则文档总量超过棘轮 ($TOTAL > $MAX_TOTAL)；先删减同等篇幅再新增，或显式调整 MAX_TOTAL。" >&2
   exit 1
 fi
-# EasyResearch 按需参考总量上限；1.1.4 实测 2019 B，余 29 B，再扩需先删减。
-EASYRESEARCH_REFS_MAX=2048
+# EasyResearch 按需参考总量上限；1.2.0 补 Pi 并发派发后实测 2336 B，由 2048 上调至 2400。
+EASYRESEARCH_REFS_MAX=2400
 EASYRESEARCH_REFS_TOTAL=$(cat easyresearch/references/*.md | tr -d '\r' | wc -c | tr -d ' ')
 echo "EasyResearch references 总字节: $EASYRESEARCH_REFS_TOTAL (上限: $EASYRESEARCH_REFS_MAX)"
 if [ "$EASYRESEARCH_REFS_TOTAL" -gt "$EASYRESEARCH_REFS_MAX" ]; then
@@ -646,8 +647,8 @@ S = "easydev/SKILL.md"
 R = "easydev/references/"
 SCENARIOS = {
     "quick 单写": (int(os.environ["EASYDEV_MAX_SIZE"]), [S]),
-    "normal 并发": (30300, [S, R + "triage.md", R + "engineering.md", R + "workspace.md", R + "roles.md", R + "environment.md", R + "parallel.md"]),
-    "full 并发": (47900, [S, R + "triage.md", R + "engineering.md", R + "workspace.md", R + "roles.md", R + "environment.md", R + "parallel.md", R + "full.md", R + "design.md", R + "review.md"]),
+    "normal 并发": (30700, [S, R + "triage.md", R + "engineering.md", R + "workspace.md", R + "roles.md", R + "environment.md", R + "parallel.md"]),
+    "full 并发": (48300, [S, R + "triage.md", R + "engineering.md", R + "workspace.md", R + "roles.md", R + "environment.md", R + "parallel.md", R + "full.md", R + "design.md", R + "review.md"]),
     "子代理 roles.md": (5150, [R + "roles.md"]),
 }
 # 按任务类型偶然加载的单页：逐页设限，不进任何场景闭包。
