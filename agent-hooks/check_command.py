@@ -10,7 +10,11 @@ Enforces deterministic rules from AGENTS.md / antigravity.md:
   repaired command: `stdin.missing` on a top-level statement also carries `fixed_command` (hosts that
   can rewrite the tool input, i.e. Pi, apply it after re-checking), while `stdin.pipe_truncated` and
   nested fragments only write it into `reason`.
-- High-impact Git / destructive `rm -rf` confirmation (`force_ask`)
+- High-impact Git / destructive `rm -rf` confirmation (`force_ask`); recursive deletes are
+  auto-allowed only for bounded rebuildable targets (temp dirs, cache/build outputs, empty dirs,
+  clean `.gitignore`d trees, clean tracked files). A leading `~` is expanded against HOME before
+  classifying unless the command reassigns HOME or runs as another user; extra user-owned delete
+  prefixes live in `~/.config/agent-hooks/allow.json` (`rm_allow_prefixes`, see `_rm_allow_prefixes`)
 - Secret / credential scanning on writes, commands, `.env` reads and `git commit` staged diffs (`deny` / `force_ask`)
 - Publish / cloud destroy confirmation (`force_ask`)
 - Hard timeout enforcement on network / probe commands (`deny`)
@@ -327,7 +331,23 @@ RM_TEMP_ROOTS = ("/tmp", "/var/tmp", "/private/tmp", "/private/var/tmp")
 RM_MACOS_TMP_RE = re.compile(r"^/(?:private/)?var/folders/[^/]+/[^/]+/T/.+")
 RM_TEMP_NAME_RE = re.compile(r"^(?:\.?(?:tmp|temp))(?:[-_.].*)?$")
 # `$VAR`、通配符与花括号展开的实际目标无法在 hook 侧静态确定，一律按高危处理。
+# 前导 `~` 不在此列：它在 HOME 未被命令改写时是确定值，由 `_expand_rm_target` 展开后再分类。
 RM_EXPANSION_RE = re.compile(r"[$`*?\[\]{}]")
+# 用户声明的递归删除白名单（绝对目录前缀）；文件缺失、损坏或条目越界一律视为空，只收紧不放宽。
+RM_ALLOW_CONFIG = "~/.config/agent-hooks/allow.json"
+# 命令自己能改写 HOME / 换用户执行时，`~` 展开成什么不可静态确定（如 `HOME=/x rm -rf ~/y`）。
+HOME_SHADOW_RES = (
+    re.compile(r"(?:^|[\s;&|(])HOME="),
+    re.compile(r"\bunset\b[^;&|\n]*\bHOME\b"),
+    re.compile(
+        r"\benv\s+(?:-(?=\s|$)|-[A-Za-z]*i[A-Za-z]*(?=\s|$)|-S(?=\s|$)|-u(?=\s|$)"
+        r"|--ignore-environment\b|--unset\b)"
+    ),
+    re.compile(r"\b(?:sudo|doas|su|login|newgrp)\b"),
+    re.compile(r"\b(?:ba|z|k|da)?sh\s+-[A-Za-z]*l[A-Za-z]*\b"),
+)
+# 引号/转义里的 `~` 不会被 shell 展开：整段按未知处理，避免 hook 与 shell 对同一 token 理解不一致。
+QUOTED_TILDE_RE = re.compile(r"""['"\\]~(?=/|[\s;|&'"]|$)""")
 # `git checkout` / `git restore` 的整仓级路径参数：丢弃范围是整棵树而非单个文件。
 GIT_WHOLE_TREE_PATHS = {".", "./"}
 
@@ -1266,10 +1286,61 @@ def _is_git_safe_rm_target(target_real: str, exists: bool, is_dir: bool) -> bool
     return False
 
 
-def _rm_target_is_disposable(target: str, cwd: str) -> bool:
-    """临时目录、缓存/构建产物、空目录、工作区内 `.gitignore` 或干净受控单文件可放行。"""
-    if not target or target.startswith("~") or RM_EXPANSION_RE.search(target):
+def _tilde_expansion_shadowed(cmd: str) -> bool:
+    return any(rx.search(cmd) for rx in HOME_SHADOW_RES)
+
+
+def _expand_rm_target(target: str, tilde_known: bool) -> Optional[str]:
+    """展开确定的前导 `~`；`~user`/`~+`/`~-`、HOME 被改写或取不到 HOME 时返回 None（按高危处理）。"""
+    if target == "~" or target.startswith("~/"):
+        if not tilde_known:
+            return None
+        home = os.path.expanduser("~")
+        if not home or home.startswith("~"):
+            return None
+        return home if target == "~" else os.path.join(home, target[2:])
+    if target.startswith("~"):
+        return None
+    return target
+
+
+def _rm_allow_prefixes() -> Tuple[str, ...]:
+    """读取 `rm_allow_prefixes`：绝对目录前缀，删其内部跳过确认；`~` 按当前 HOME 展开。"""
+    try:
+        with open(os.path.expanduser(RM_ALLOW_CONFIG), "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return ()
+    raw = data.get("rm_allow_prefixes") if isinstance(data, dict) else None
+    if not isinstance(raw, list):
+        return ()
+    home_real = os.path.realpath(os.path.expanduser("~"))
+    prefixes: List[str] = []
+    for item in raw:
+        if not isinstance(item, str) or not item.strip():
+            continue
+        expanded = os.path.expanduser(item.strip())
+        if not os.path.isabs(expanded) or RM_EXPANSION_RE.search(expanded):
+            continue
+        resolved = os.path.realpath(expanded).rstrip("/") or "/"
+        parts = [p for p in resolved.split("/") if p]
+        # 拒绝 `/`、`$HOME` 自身或其祖先、以及顶层单段目录：范围过大等于废掉这条规则。
+        if len(parts) < 2 or resolved == home_real or _rel_subpath(home_real, resolved) is not None:
+            continue
+        if SENSITIVE_DIR_RE.search(resolved):
+            continue
+        prefixes.append(resolved)
+    return tuple(prefixes)
+
+
+def _rm_target_is_disposable(target: str, cwd: str, tilde_known: bool = True) -> bool:
+    """临时目录、缓存/构建产物、空目录、`.gitignore` 干净目录、干净受控单文件、白名单前缀可放行。"""
+    if not target:
         return False
+    expanded = _expand_rm_target(target, tilde_known)
+    if expanded is None or RM_EXPANSION_RE.search(expanded):
+        return False
+    target = expanded
     raw_parts = [p for p in target.split("/") if p and p != "."]
     if not raw_parts or raw_parts[-1] == ".." or ".git" in raw_parts:
         return False
@@ -1299,6 +1370,8 @@ def _rm_target_is_disposable(target: str, cwd: str) -> bool:
         return False
     if SENSITIVE_DIR_RE.search(target) or SENSITIVE_DIR_RE.search(target_real):
         return False
+    if any(_rel_subpath(target_real, p) is not None for p in _rm_allow_prefixes()):
+        return True  # 白名单只覆盖前缀内部：删前缀目录本身仍须确认
     if _is_temp_subpath(target_real):
         return True
 
@@ -1323,7 +1396,29 @@ def _rm_target_is_disposable(target: str, cwd: str) -> bool:
     return _is_git_safe_rm_target(target_real, exists=exists, is_dir=is_dir)
 
 
-def _check_rm_force(args: List[str], cwd: str) -> Optional[Decision]:
+def _describe_rm_target(target: str, cwd: str, tilde_known: bool) -> str:
+    """确认提示里的目标摘要（原始写法 → 解析路径 + 类型），让用户知道到底要删什么。"""
+    expanded = _expand_rm_target(target, tilde_known)
+    if expanded is None:
+        return f"`{target}`（含无法静态确定的展开）"
+    joined = expanded if os.path.isabs(expanded) else os.path.join(cwd, expanded)
+    resolved = os.path.realpath(joined)
+    try:
+        st = os.lstat(joined.rstrip("/") or "/")
+    except OSError:
+        kind = "不存在"
+    else:
+        if stat.S_ISLNK(st.st_mode):
+            kind = "符号链接"
+        elif stat.S_ISDIR(st.st_mode):
+            kind = "目录"
+        else:
+            kind = "文件"
+    shown = f"`{target}`" if resolved == target else f"`{target}` → `{resolved}`"
+    return f"{shown}（{kind}）"
+
+
+def _check_rm_force(args: List[str], cwd: str, tilde_known: bool = True) -> Optional[Decision]:
     # `-r`/`-R` 本身就是递归删除；`-f` 只关掉交互提示，不能作为放行依据。
     has_r = any(a == "--recursive" or (a.startswith("-") and not a.startswith("--") and ("r" in a or "R" in a)) for a in args)
     if not has_r:
@@ -1347,13 +1442,15 @@ def _check_rm_force(args: List[str], cwd: str) -> Optional[Decision]:
             targets.append(arg)
 
     # 全部目标都是可控安全路径才放行，防止 `rm -rf .tmp-a /etc` 夹带。
-    if targets and all(_rm_target_is_disposable(t, cwd) for t in targets):
+    if targets and all(_rm_target_is_disposable(t, cwd, tilde_known) for t in targets):
         return None
-    return _ask(
-        "执行递归删除 `rm -r`/`rm -rf` 属于不可逆高危操作，请确认（§1）。",
-        "destructive.rm_rf",
-        "destructive",
-    )
+    reason = "执行递归删除 `rm -r`/`rm -rf` 属于不可逆高危操作，请确认（§1）。"
+    if targets:
+        shown = "、".join(_describe_rm_target(t, cwd, tilde_known) for t in targets[:3])
+        if len(targets) > 3:
+            shown += f" 等共 {len(targets)} 个目标"
+        reason = f"{reason}目标：{shown}"
+    return _ask(reason, "destructive.rm_rf", "destructive")
 
 
 def _check_find_delete(args: List[str]) -> Optional[Decision]:
@@ -1595,7 +1692,12 @@ def _inline_code_hit(base: str, args: List[str]) -> bool:
 
 
 def evaluate_command(
-    cmd: str, cwd: str, host: str, check_stdin: bool = True, report_fix: bool = True
+    cmd: str,
+    cwd: str,
+    host: str,
+    check_stdin: bool = True,
+    report_fix: bool = True,
+    tilde_known: bool = True,
 ) -> Optional[Decision]:
     """Evaluate a shell command; returns a Decision (deny | force_ask) or None.
 
@@ -1603,16 +1705,23 @@ def evaluate_command(
     where the outer `</dev/null` does not apply; only deny / force_ask rules are enforced there.
     `report_fix=False` 用于递归进来的内层片段（子 shell、`sh -c`、`$(...)`）：那里拼出的修复命令只是
     内层片段，拿它替换整条命令会丢掉外层包装（`bash -c '…'`、`echo $(…)`），因此不附 `fixed_command`。
+    `tilde_known=False` 表示外层已改写 HOME 或换用户执行，`~` 不再静态展开，递归片段继承该标记。
     """
     stripped = cmd.strip()
     if not stripped:
         return None
+    tilde_known = tilde_known and not _tilde_expansion_shadowed(stripped)
 
     # 子 shell / 花括号组先剥外壳：否则 `(git push)` 的子命令会被解析成 `push)`。
     group_inner = _unwrap_group(stripped)
     if group_inner != stripped:
         return evaluate_command(
-            group_inner, cwd=cwd, host=host, check_stdin=check_stdin, report_fix=False
+            group_inner,
+            cwd=cwd,
+            host=host,
+            check_stdin=check_stdin,
+            report_fix=False,
+            tilde_known=tilde_known,
         )
 
     secret_hit = scan_secrets([stripped], "命令行参数", "secret.command", "secret")
@@ -1653,7 +1762,7 @@ def evaluate_command(
     # 未加引号定界符的 heredoc 正文仍是数据，只有其中的替换会被执行。
     for heredoc_body in unquoted_heredoc_bodies:
         for inner in _iter_substitutions(heredoc_body):
-            record(evaluate_command(inner, cwd=cwd, host=host, check_stdin=False))
+            record(evaluate_command(inner, cwd=cwd, host=host, check_stdin=False, tilde_known=tilde_known))
             if best is not None and best.decision == "deny":
                 return best
 
@@ -1663,7 +1772,12 @@ def evaluate_command(
         if unwrapped != stmt:
             record(
                 evaluate_command(
-                    unwrapped, cwd=cwd, host=host, check_stdin=check_stdin, report_fix=False
+                    unwrapped,
+                    cwd=cwd,
+                    host=host,
+                    check_stdin=check_stdin,
+                    report_fix=False,
+                    tilde_known=tilde_known,
                 )
             )
             if best is not None and best.decision == "deny":
@@ -1676,7 +1790,7 @@ def evaluate_command(
         # Hidden commands: `$(...)`、反引号与进程替换先于外层命令执行。
         probe = _strip_single_quotes(_strip_comments(stmt))
         for inner in _iter_substitutions(probe) + _iter_process_substitutions(probe):
-            record(evaluate_command(inner, cwd=cwd, host=host, check_stdin=False))
+            record(evaluate_command(inner, cwd=cwd, host=host, check_stdin=False, tilde_known=tilde_known))
             if best is not None and best.decision == "deny":
                 return best
 
@@ -1743,6 +1857,7 @@ def evaluate_command(
                             host=host,
                             check_stdin=check_stdin and not seg_has_stdin and seg_idx == 0,
                             report_fix=False,
+                            tilde_known=tilde_known and not QUOTED_TILDE_RE.search(seg),
                         )
                     )
                     if best is not None and best.decision == "deny":
@@ -1846,7 +1961,11 @@ def evaluate_command(
                     return best
 
             if base == "rm":
-                record(_check_rm_force(args, cwd))
+                record(
+                    _check_rm_force(
+                        args, cwd, tilde_known and not QUOTED_TILDE_RE.search(seg)
+                    )
+                )
 
             if base == "find":
                 record(_check_find_delete(args))

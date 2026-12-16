@@ -1,6 +1,6 @@
 # EasyDev
 
-当前版本：`2.31.1`
+当前版本：`2.32.0`
 
 EasyDev 面向跨模块/公共契约变更、高风险边界、独立审查/设计与排障的按需开发编排（日常局部低风险编码直接走全局 `AGENTS.md`）。入口轻量（≤5350 字节），详细规则按需加载。
 
@@ -39,7 +39,7 @@ python3 scripts/install.py --skills --apply
 - **渐进式披露**：L0 入口 [SKILL.md](SKILL.md)（≤ 5350 B）覆盖分流与 `quick` 闭环；L1/L2 按路径与角色按需读取，受场景闭包棘轮约束。
 - **审改分离与预算**：主代理管分流与账本（`scripts/ledger.py`），子代理直达 [roles.md](references/roles.md) 履职；同根因最多修 3 次，设计审查 `d/3`、施工审查 `r/5`。
 
-![EasyDev 2.31.1 架构与上下文交接全景：按需激活、渐进式披露、三角色隔离、两本账预算与无损上下文交接](assets/easydev-mindmap.svg)
+![EasyDev 2.32.0 架构与上下文交接全景：按需激活、渐进式披露、三角色隔离、两本账预算与无损上下文交接](assets/easydev-mindmap.svg)
 
 ## 模型配置
 

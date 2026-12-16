@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -19,6 +20,7 @@ def run_hook(
     mode: str | None = "json",
     host: str = "antigravity",
     raw_input: str | None = None,
+    env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     stdin_text = raw_input if raw_input is not None else json.dumps(payload)
     argv = [sys.executable, str(SCRIPT)]
@@ -31,6 +33,7 @@ def run_hook(
         text=True,
         capture_output=True,
         check=False,
+        env=env,
     )
 
 
@@ -1755,3 +1758,177 @@ def test_pi_ts_prefilter_covers_all_python_secret_patterns_and_sensitive_dirs() 
         assert f'"{key}"' in ts_fn_body or f"input.{key}" in ts_fn_body, (
             f"enforce-noninteractive.ts writeTexts 缺少字段 {key}"
         )
+
+
+def _load_guard_module():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("check_command_guard", SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _home_env(home: Path) -> dict[str, str]:
+    env = dict(os.environ)
+    env["HOME"] = str(home)
+    return env
+
+
+def test_tilde_rm_targets_expand_against_home() -> None:
+    # 合成的非临时 HOME：`~/proj/node_modules` 与 cwd 内的 node_modules 同等对待。
+    home = "/agent-hooks-test-home"
+    proc = run_hook(
+        {
+            "cwd": home,
+            "toolCall": {
+                "name": "run_command",
+                "args": {"CommandLine": "rm -rf ~/proj/node_modules </dev/null"},
+            },
+        },
+        env=_home_env(Path(home)),
+    )
+    assert proc.returncode == 0
+    assert proc.stdout.strip() == ""
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "rm -rf ~/proj/src </dev/null",
+        "rm -rf ~ </dev/null",
+        "rm -rf '~/proj/node_modules' </dev/null",
+        'rm -rf "~/proj/node_modules" </dev/null',
+        "HOME=/tmp/other rm -rf ~/proj/node_modules </dev/null",
+        "env -i rm -rf ~/proj/node_modules </dev/null",
+        "sudo rm -rf ~/proj/node_modules </dev/null",
+        "unset HOME; rm -rf ~/proj/node_modules </dev/null",
+        "rm -rf ~nobody/proj/node_modules </dev/null",
+    ],
+)
+def test_tilde_rm_targets_still_ask_when_expansion_is_untrusted(cmd: str) -> None:
+    home = "/agent-hooks-test-home"
+    proc = run_hook(
+        {"cwd": home, "toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}},
+        env=_home_env(Path(home)),
+    )
+    data = json.loads(proc.stdout)
+    assert data["decision"] == "force_ask", cmd
+    assert data["rule_id"] == "destructive.rm_rf", cmd
+
+
+def _write_allow_config(home: Path, content: str) -> None:
+    cfg = home / ".config" / "agent-hooks"
+    cfg.mkdir(parents=True, exist_ok=True)
+    (cfg / "allow.json").write_text(content, encoding="utf-8")
+
+
+def test_rm_allow_prefix_only_covers_targets_inside_it(tmp_path: Path) -> None:
+    guard_dir = Path(__file__).resolve().parent
+    prefix = guard_dir
+    home = tmp_path / "home"
+    home.mkdir()
+    _write_allow_config(home, json.dumps({"rm_allow_prefixes": [str(prefix)]}))
+    env = _home_env(home)
+    proc = run_hook(
+        {
+            "cwd": str(guard_dir.parent),
+            "toolCall": {"name": "run_command", "args": {"CommandLine": f"rm -rf {prefix}/pi </dev/null"}},
+        },
+        env=env,
+    )
+    assert proc.stdout.strip() == ""
+
+    for cmd in (
+        f"rm -rf {prefix} </dev/null",
+        f"rm -rf {prefix}/pi/.git </dev/null",
+        f"rm -rf {guard_dir.parent} </dev/null",
+        f"rm -rf {prefix}/pi/.. </dev/null",
+    ):
+        proc = run_hook(
+            {
+                "cwd": str(guard_dir.parent),
+                "toolCall": {"name": "run_command", "args": {"CommandLine": cmd}},
+            },
+            env=env,
+        )
+        assert json.loads(proc.stdout)["decision"] == "force_ask", cmd
+
+
+def test_rm_allow_config_is_fail_safe(tmp_path: Path) -> None:
+    guard_dir = Path(__file__).resolve().parent
+    home = tmp_path / "home"
+    home.mkdir()
+    env = _home_env(home)
+    payload = {
+        "cwd": str(guard_dir.parent),
+        "toolCall": {"name": "run_command", "args": {"CommandLine": f"rm -rf {guard_dir}/pi </dev/null"}},
+    }
+    for content in (
+        "{not json",
+        '{"rm_allow_prefixes": "/"}',
+        '{"rm_allow_prefixes": ["/", "~", "relative/dir", "/Users/demo/.ssh"]}',
+    ):
+        _write_allow_config(home, content)
+        assert json.loads(run_hook(payload, env=env).stdout)["decision"] == "force_ask", content
+
+
+def test_rm_allow_prefixes_config_expands_tilde_and_rejects_wild_entries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mod = _load_guard_module()
+    home = tmp_path / "home"
+    _write_allow_config(
+        home,
+        json.dumps(
+            {
+                "rm_allow_prefixes": [
+                    "~/toolchain/",
+                    "/",
+                    "~",
+                    "relative/dir",
+                    "/Users/demo/.ssh",
+                    "/opt/one-component-not",
+                    "/opt/agent-hooks-tools",
+                ]
+            }
+        ),
+    )
+    monkeypatch.setenv("HOME", str(home))
+    assert mod._rm_allow_prefixes() == (
+        str((home / "toolchain").resolve()),
+        "/opt/one-component-not",
+        "/opt/agent-hooks-tools",
+    )
+
+
+def test_rm_rf_confirmation_lists_resolved_targets(tmp_path: Path) -> None:
+    home = "/agent-hooks-test-home"
+    proc = run_hook(
+        {
+            "cwd": "/agent-hooks-test-cwd",
+            "toolCall": {
+                "name": "run_command",
+                "args": {"CommandLine": "rm -rf ~/.local/opt/agy-acp </dev/null"},
+            },
+        },
+        env=_home_env(Path(home)),
+    )
+    data = json.loads(proc.stdout)
+    assert data["decision"] == "force_ask"
+    assert "~/.local/opt/agy-acp" in data["reason"]
+    assert "/agent-hooks-test-home/.local/opt/agy-acp" in data["reason"]
+    assert "不存在" in data["reason"]
+
+    guard_dir = Path(__file__).resolve().parent
+    proc = run_hook(
+        {
+            "cwd": str(guard_dir.parent),
+            "toolCall": {"name": "run_command", "args": {"CommandLine": f"rm -rf {guard_dir}/pi </dev/null"}},
+        }
+    )
+    data = json.loads(proc.stdout)
+    assert data["decision"] == "force_ask"
+    assert f"{guard_dir}/pi" in data["reason"]
+    assert "目录" in data["reason"]

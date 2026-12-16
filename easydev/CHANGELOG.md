@@ -2,6 +2,17 @@
 
 版本变更记录。最近一次更新见 [README](README.md)。
 
+## 2.32.0 更新说明（2026-12-16）
+
+降低递归删除确认的误报并增强提示：确定性的 `~` 展开后按既有口径分类，用户可显式声明可信目录前缀，确认信息列出将删目标的解析路径与类型。策略默认不放松，规则正文与两处体量阈值未变。
+
+- **`~` 确定性展开**（`agent-hooks/check_command.py`）：`~` / `~/…` 在 HOME 未被命令改写时展开后进入既有分类（临时目录、可重建名、gitignore 干净目录等），`rm -rf ~/proj/node_modules` 不再误报；检测到 `HOME=`、`unset HOME`、`env -i`/`-u`/`-S`、`sudo`/`su`/`doas`/`login`、`sh -l` 或引号/转义内的 `~` 时仍按未知处理，递归子片段（子 shell、`$(…)`、`sh -c`）继承该标记；`~user`/`~+`/`~-` 维持拒绝。
+- **显式白名单**（同上）：读取本机 `~/.config/agent-hooks/allow.json` 的 `rm_allow_prefixes`（目录前缀数组，支持 `~`），`realpath` 严格落在前缀内部时跳过确认；删前缀目录本身、路径含 `.git`、凭据目录仍确认。文件缺失、JSON 损坏或条目越界（`/`、`$HOME` 及其祖先、单段顶层目录、相对路径、含展开符）一律忽略，只收紧不放宽；该配置不进 `sync-manifest.json`，安装器不覆盖。
+- **确认提示带目标**（同上）：`destructive.rm_rf` 的 `reason` 追加目标摘要（原始写法 → 解析路径 + 类型），超过 3 个目标截断并显示总数，用户不必从命令行参数自行推断。
+- **测试**（`agent-hooks/test_check_command.py`）：315 → 371 条。新增 `~` 展开放行/9 种不可信展开写法仍询问、白名单前缀边界（前缀自身、`.git`、越界、坏配置）、白名单条目校验、确认提示含解析路径与类型。
+- **验证**：`bash scripts/check.sh` 全项通过（`§11` pytest **396 项**）。
+- **版本串**：2.32.0 同步 `SKILL.md` 的 `metadata.version`、`easydev/README.md` 的「当前版本」与脑图 alt、根 `README.md` 技能表、`easydev/assets/easydev-mindmap.svg` 的 `<title>` 与 `EASYDEV` 眉标，以及本段。
+
 ## 2.31.1 更新说明（2026-12-14）
 
 修复 `stdin.missing` 在命令含 heredoc 时丢失修复建议的问题：此前只要命令里任意位置出现 heredoc，整条命令都拿不到 `fixed_command`，同一链上与之无关的语句（如 `git add`）被拦时只能拿到通用提示，Pi 宿主的自动回写随之失效。规则正文与两处体量阈值未变。
