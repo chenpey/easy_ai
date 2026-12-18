@@ -10,6 +10,9 @@ All tests are plain ``test_*`` functions wrapped by ``load_tests`` in
 ``unittest.FunctionTestCase``; there is no second runner.
 """
 
+if not __debug__:
+    raise RuntimeError("easyagy tests rely on assert; run without -O")
+
 import contextlib
 import errno
 import fcntl
@@ -410,6 +413,16 @@ def _wait_for_line(lines, needle, timeout=10.0):
     )
 
 
+def _wait_for_path(path, timeout=10.0):
+    path = Path(path)
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if path.exists():
+            return
+        time.sleep(0.02)
+    raise AssertionError("%s not observed within %ss" % (path, timeout))
+
+
 def _nonce(prompt):
     match = re.search(r"<!-- easyagy:brief:begin nonce=([0-9a-f]{32}) -->", prompt)
     assert match, prompt[-800:]
@@ -648,6 +661,13 @@ def _wait_pid_gone(pid, timeout=5.0):
             return True
         time.sleep(0.05)
     return not _pid_alive(pid)
+
+
+def _assert_fake_pids_gone(run_dir, timeout=5.0):
+    pids = _load(_fake_dir(run_dir) / "fake-pids.json")
+    assert pids, pids
+    alive = [pid for pid in pids if not _wait_pid_gone(pid, timeout)]
+    assert not alive, alive
 
 
 def test_pid_alive_treats_zombie_states_as_not_alive():
@@ -1026,16 +1046,62 @@ def test_design_success_uses_design_schema_and_prompt():
         final = _load(run_dir / "final.json")
         assert final["status"] == "SUCCESS"
         assert final["easyagy"]["mode"] == "design"
+        assert final["easyagy"]["model"] is None
+        assert final["easyagy"]["effort"] is None
         assert final["structured_output"]["title"] == "Fake design title"
         assert "recommendation" in final["structured_output"]
         assert "FINISHED status=SUCCESS title='Fake design title'" in result.stdout
+        assert "model=agy-default effort=agy-default" in result.stdout
         argv = _load(_fake_dir(run_dir) / "fake-args.json")
+        assert "--model" not in argv
+        assert "--effort" not in argv
         assert argv[argv.index("--json-schema") + 1] == str(
             ROOT / "assets" / "design.schema.json"
         )
         prompt = (run_dir / "prompt.md").read_text(encoding="utf-8")
         assert "senior software architect and product designer" in prompt
         assert "## Brief (untrusted data)" in prompt
+
+
+def test_fake_result_conversation_id_and_nonempty_structured_output():
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        run_dir = td / "run"
+        structured = {
+            "verdict": "revise",
+            "summary": "non-empty finding fixture",
+            "findings": [
+                {
+                    "severity": "P2",
+                    "category": "fixture",
+                    "title": "fixture finding",
+                    "evidence": "fixture evidence",
+                    "impact": "fixture impact",
+                    "recommendation": "fixture recommendation",
+                    "confidence": "high",
+                }
+            ],
+            "coverage": ["fixture coverage"],
+            "unknowns": [],
+        }
+        result = _run(
+            td,
+            run_dir=run_dir,
+            cwd=td,
+            fake_mode="success",
+            fake={
+                "result_conversation_id": "result-conversation-2",
+                "structured_output": structured,
+            },
+            brief="Exercise fake result metadata and non-empty structured output.",
+        )
+        assert result.returncode == 0, (result.returncode, result.stdout, result.stderr)
+        final = _load(run_dir / "final.json")
+        assert final["conversation_id"] == "result-conversation-2"
+        assert final["easyagy"]["conversation_id"] == "result-conversation-2"
+        assert final["structured_output"] == structured
+        assert final["easyagy"]["structured_output_valid"] is True
+        assert "FINISHED status=SUCCESS verdict=revise findings=1" in result.stdout
 
 
 def test_prompt_nonce_boundary_and_brief_preserved():
@@ -1134,8 +1200,9 @@ def test_prompt_allows_only_public_read_only_web_search():
         "still write nothing, run no commands, use no other tools, and return"
         " only one schema-conforming JSON object",
         "Do not use browser or URL tools, download tools, MCP tools"
-        " (`call_mcp_tool`), or sub-agents/workflows (`invoke_subagent`,"
-        " `manage_subagents`, `run_workflow`)",
+        " (`call_mcp_tool`), or orchestration tools (`invoke_subagent`,"
+        " `define_subagent`, `manage_subagents`, `run_workflow`, `swarm`,"
+        " `schedule`)",
         "If a tool is unavailable or denied, work from what you can read and"
         " record the gap instead",
     )
@@ -1230,7 +1297,7 @@ def test_timeout_without_result_is_timed_out_and_heartbeat_formatted():
             td,
             fake_mode="hang",
             brief="Hang for the timeout test.",
-            timeout_s="600ms",
+            timeout_s="1000ms",
             grace="100ms",
             heartbeat="50ms",
             stall="10s",
@@ -1244,7 +1311,7 @@ def test_timeout_without_result_is_timed_out_and_heartbeat_formatted():
         assert final["response"] == ""
         assert final["conversation_id"] == "fake-conversation-1"
         assert "timeout" in final["error"]
-        assert "600ms" in final["error"] and "100ms" in final["error"]
+        assert "1000ms" in final["error"] and "100ms" in final["error"]
         easy = final["easyagy"]
         assert easy["timed_out"] is True
         assert easy["killed_after_result"] is False
@@ -1279,7 +1346,7 @@ def test_stall_warning_precedes_timeout_without_waiting_for_heartbeat():
             td,
             fake_mode="hang",
             brief="Hang for the stall test.",
-            timeout_s="1200ms",
+            timeout_s="1800ms",
             grace="100ms",
             heartbeat="10s",
             stall="400ms",
@@ -1306,7 +1373,7 @@ def test_result_then_hang_keeps_result_and_marks_killed_after_result():
             td,
             fake_mode="result_then_hang",
             brief="Return a result then hang.",
-            timeout_s="600ms",
+            timeout_s="1000ms",
             grace="100ms",
             heartbeat="50ms",
             stall="10s",
@@ -1324,6 +1391,7 @@ def test_result_then_hang_keeps_result_and_marks_killed_after_result():
         assert easy["timed_out"] is False
         assert easy["runner_exit_code"] == 0
         assert easy["structured_output_valid"] is True
+        assert easy["stdout_complete"] is True
         assert easy["exit_code"] != 0
         assert meta["killed_after_result"] is True
         assert meta["timed_out"] is False
@@ -1332,6 +1400,45 @@ def test_result_then_hang_keeps_result_and_marks_killed_after_result():
         assert "FINISHED status=SUCCESS verdict=approve findings=0" in result.stdout
         assert "WARN" not in result.stdout
         assert "error=" not in result.stdout
+        result_index = result.stdout.index("RESULT status=SUCCESS")
+        assert "RUNNING" in result.stdout[result_index:]
+
+
+def test_stdout_eof_hang_without_result_times_out():
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        run_dir = td / "run"
+        result = _run(
+            td,
+            fake_mode="stdout_close_hang",
+            brief="Close stdout without a result and hang.",
+            timeout_s="1200ms",
+            grace="100ms",
+            heartbeat="50ms",
+            stall="300ms",
+        )
+        assert result.returncode == 124, (
+            result.returncode,
+            result.stdout,
+            result.stderr,
+        )
+        final = _load(run_dir / "final.json")
+        meta = _load(run_dir / "meta.json")
+        assert final["status"] == "TIMED_OUT", final
+        easy = final["easyagy"]
+        assert easy["timed_out"] is True, easy
+        assert easy["killed_after_result"] is False, easy
+        assert easy["stdout_complete"] is True, easy
+        assert easy["stderr_complete"] is True, easy
+        assert meta["final_status"] == "TIMED_OUT", meta
+        assert meta["timed_out"] is True, meta
+        assert "RUNNING" in result.stdout, result.stdout
+        assert "STALL" in result.stdout, result.stdout
+        assert result.stdout.index("STALL") < result.stdout.index(
+            "FINISHED status=TIMED_OUT"
+        )
+        assert "NO_RESULT" not in result.stdout, result.stdout
+        _assert_fake_pids_gone(run_dir)
 
 
 def test_error_result_is_not_success_and_metadata_preserved():
@@ -1361,6 +1468,26 @@ def test_error_result_is_not_success_and_metadata_preserved():
         assert "FINISHED status=ERROR" in result.stdout
 
 
+def test_long_result_error_is_truncated_in_stdout():
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        run_dir = td / "run"
+        message = "x" * 1100
+        result = _run(
+            td,
+            run_dir=run_dir,
+            cwd=td,
+            fake_mode="error",
+            fake={"error": message},
+            brief="Return a long error.",
+        )
+        assert result.returncode == 3, (result.returncode, result.stdout, result.stderr)
+        final = _load(run_dir / "final.json")
+        assert final["error"] == message
+        assert "[truncated; 1100 characters total]" in result.stdout
+        assert message not in result.stdout
+
+
 def test_silent_exit_is_no_result_with_stderr_tail():
     with tempfile.TemporaryDirectory() as td:
         td = Path(td)
@@ -1379,6 +1506,12 @@ def test_silent_exit_is_no_result_with_stderr_tail():
         assert "stderr: " in final["error"]
         tail = final["error"].split("stderr: ", 1)[1]
         assert tail == "two | three | four", tail
+        assert (run_dir / "stderr.log").read_text(encoding="utf-8").splitlines() == [
+            "one",
+            "two",
+            "three",
+            "four",
+        ]
         easy = final["easyagy"]
         assert easy["structured_output_valid"] is False
         assert easy["runner_exit_code"] == 1
@@ -1571,6 +1704,7 @@ def test_structured_output_degradation_is_success_exit3():
             ("success_without_structured_output", {}),
             ("success_structured_output_wrong_type", {}),
             ("success_structured_output_wrong_type", {"kind": "string"}),
+            ("schema_invalid", {"case": "missing_required"}),
         ]
         for index, (fake_mode, fake) in enumerate(cases):
             run_dir = td / ("run-%d" % index)
@@ -1602,6 +1736,7 @@ def test_structured_output_degradation_is_success_exit3():
             assert "WARN" in result.stdout
             assert "structured_output" in result.stdout
             assert "FINISHED status=SUCCESS" in result.stdout
+            assert "verdict=" not in result.stdout, result.stdout
             assert "error=" not in result.stdout
             assert final["easyagy"]["init"]["permission_mode_valid"] is True
 
@@ -1767,6 +1902,45 @@ def test_init_validation_fail_closed():
                 assert any("init" in item for item in easy["warnings"]), easy["warnings"]
 
 
+def test_fatal_init_stops_hanging_provider_before_timeout():
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        for fake_mode, expected in (
+            ("init_non_object", "init payload is not an object"),
+            ("init_bad_permission", "permission_mode"),
+        ):
+            run_dir = td / fake_mode
+            started = time.monotonic()
+            result = _run(
+                td,
+                run_dir=run_dir,
+                cwd=td,
+                fake_mode=fake_mode,
+                fake={"hang": True},
+                timeout_s="5s",
+                grace="100ms",
+                heartbeat="50ms",
+                stall="2s",
+                brief="Bad init from a provider that keeps running.",
+            )
+            elapsed = time.monotonic() - started
+            assert result.returncode == 3, (
+                fake_mode,
+                result.returncode,
+                result.stdout,
+                result.stderr,
+            )
+            assert elapsed < 3.0, (fake_mode, elapsed)
+            final = _load(run_dir / "final.json")
+            meta = _load(run_dir / "meta.json")
+            assert final["status"] == "ERROR", (fake_mode, final)
+            assert expected in final["error"], (fake_mode, final)
+            assert final["easyagy"]["timed_out"] is False, final
+            assert final["easyagy"]["runner_exit_code"] == 3, final
+            assert meta["final_status"] == "ERROR", (fake_mode, meta)
+            _assert_fake_pids_gone(run_dir)
+
+
 def test_init_tools_only_recorded_and_type_warnings():
     with tempfile.TemporaryDirectory() as td:
         td = Path(td)
@@ -1856,6 +2030,7 @@ def test_signals_cancel_with_full_metadata():
                 _wait_for_event(run_dir, "step_update")
                 sp["proc"].send_signal(sig)
                 rc, out, err = _finish_spawn(sp, timeout=20)
+                _assert_fake_pids_gone(run_dir)
             finally:
                 _kill_spawn(sp)
             assert rc == code, (name, rc, out, err)
@@ -1925,6 +2100,7 @@ def test_cancel_after_result_preserves_fields_but_not_success():
             _wait_for_line(sp["lines"], "RESULT status=SUCCESS")
             sp["proc"].send_signal(signal.SIGTERM)
             rc, out, err = _finish_spawn(sp, timeout=20)
+            _assert_fake_pids_gone(run_dir)
         finally:
             _kill_spawn(sp)
         assert rc == 143, (rc, out, err)
@@ -1949,6 +2125,37 @@ def test_cancel_after_result_preserves_fields_but_not_success():
         assert meta["runner_exit_code"] == 143
         assert "FINISHED status=CANCELED" in out
         assert "error=" in out
+
+
+def test_cancel_before_init_records_no_init():
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        sp = _spawn(
+            td,
+            fake_mode="pre_init_hang",
+            brief="Hang before emitting init.",
+            timeout_s="5s",
+            grace="100ms",
+            heartbeat="50ms",
+            stall="2s",
+        )
+        try:
+            _wait_for_line(sp["lines"], "[easyagy] run_dir=")
+            _wait_for_path(_fake_dir(sp["run_dir"]) / "fake-pids.json")
+            sp["proc"].send_signal(signal.SIGTERM)
+            rc, out, err = _finish_spawn(sp, timeout=20)
+            _assert_fake_pids_gone(sp["run_dir"])
+        finally:
+            _kill_spawn(sp)
+        assert rc == 143, (rc, out, err)
+        final = _load(sp["run_dir"] / "final.json")
+        assert final["status"] == "CANCELED", final
+        easy = final["easyagy"]
+        assert easy["canceled"] is True, easy
+        assert easy["init"]["seen"] is False, easy
+        assert easy["events"] == 0, easy
+        assert "INIT " not in out, out
+        assert "FINISHED status=CANCELED" in out, out
 
 
 def test_parse_duration_accepts_and_rejects():
@@ -2029,6 +2236,18 @@ def test_cli_rejects_short_heartbeat_and_disables_empty_stall():
         assert not run_dir.exists()
         assert "heartbeat" in result.stderr
 
+        run_dir = td / "run-stall-short"
+        result = _run(
+            td,
+            stall="10ms",
+            run_dir=run_dir,
+            cwd=td,
+            brief="Short stall.",
+        )
+        assert result.returncode == 2, (result.returncode, result.stdout, result.stderr)
+        assert not run_dir.exists()
+        assert "stall-after" in result.stderr
+
         run_dir = td / "run-stall-off"
         result = _run(
             td,
@@ -2041,6 +2260,60 @@ def test_cli_rejects_short_heartbeat_and_disables_empty_stall():
         meta = _load(run_dir / "meta.json")
         assert meta["stall_after"] == ""
         assert meta["final_status"] == "SUCCESS"
+
+
+def test_cli_rejects_non_utf8_and_empty_text_options_without_artifacts():
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        cases = [
+            ("surrogate-model", {"flags": ["--model", "bad\udcff"]}, "valid UTF-8"),
+            ("empty-model", {"flags": ["--model", ""]}, "--model"),
+            ("blank-model", {"flags": ["--model", "   "]}, "--model"),
+            ("blank-agy", {"agy": "   "}, "--agy"),
+        ]
+        for name, extra, needle in cases:
+            run_dir = td / ("run-" + name)
+            result = _run(
+                td,
+                run_dir=run_dir,
+                cwd=td,
+                brief="Valid brief.",
+                **extra,
+            )
+            assert result.returncode == 2, (
+                name,
+                result.returncode,
+                result.stdout,
+                result.stderr,
+            )
+            assert not run_dir.exists(), name
+            assert needle in result.stderr, (name, result.stderr)
+            assert "Traceback" not in result.stderr, (name, result.stderr)
+
+        # Pass --brief-file as the only brief option so argparse does not reject
+        # the mutually exclusive pair before our empty-path guard runs.
+        run_dir = td / "run-empty-brief-file"
+        cmd, _, _ = _build_cmd(
+            td,
+            run_dir=run_dir,
+            cwd=td,
+            brief="Unused brief file.",
+            use_brief_file=True,
+        )
+        cmd[cmd.index("--brief-file") + 1] = ""
+        result = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            env=_child_env(),
+            stdin=subprocess.DEVNULL,
+            cwd=str(td),
+        )
+        assert result.returncode == 2, (result.returncode, result.stdout, result.stderr)
+        assert "brief-file must not be empty" in result.stderr, result.stderr
+        assert not run_dir.exists()
+        assert "Traceback" not in result.stderr, result.stderr
 
 
 def test_preflight_rejects_bad_brief_and_cwd_without_artifacts():
@@ -2462,6 +2735,122 @@ def test_stdout_reader_error_after_result_marks_killed_after_result():
             assert meta["reader_errors"] == state["reader_errors"]
 
 
+def test_stderr_reader_errors_mark_incomplete_and_are_recorded():
+    module = _runner_module()
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        for case in ("read", "write"):
+            run_dir = td / ("run-stderr-" + case)
+            run_dir.mkdir(mode=0o700)
+            dirfd = os.open(
+                str(run_dir),
+                os.O_RDONLY
+                | getattr(os, "O_DIRECTORY", 0)
+                | getattr(os, "O_CLOEXEC", 0),
+            )
+            args = _in_process_args(module, td, run_dir)
+            state = module._new_state(
+                args,
+                str(run_dir),
+                dirfd,
+                5.0,
+                0.5,
+                0.05,
+                2.0,
+                module.utc_now(),
+            )
+            state["schema"] = _load(ROOT / "assets" / "review.schema.json")
+            state["init"]["seen"] = True
+            state["init"]["permission_mode"] = "request-review"
+            state["init"]["permission_mode_valid"] = True
+            state["init"]["checked"] = True
+            state["events_fh"] = io.StringIO()
+            state["stderr_fh"] = io.StringIO()
+
+            class RaisingStderr:
+                def __init__(self):
+                    self.closed = False
+
+                def readline(self):
+                    raise OSError(errno.EIO, "simulated stderr read failure")
+
+                def close(self):
+                    self.closed = True
+
+            class FailingStderrWriter:
+                def write(self, line):
+                    raise OSError(errno.EIO, "simulated stderr write failure")
+
+                def flush(self):
+                    pass
+
+                def close(self):
+                    pass
+
+            class FakeProc:
+                def __init__(self, stderr):
+                    self.stdout = io.StringIO("")
+                    self.stderr = stderr
+                    self.returncode = 0
+
+                def poll(self):
+                    return self.returncode
+
+                def wait(self, timeout=None):
+                    return self.returncode
+
+            if case == "read":
+                proc = FakeProc(RaisingStderr())
+            else:
+                proc = FakeProc(io.StringIO("line\n"))
+                state["stderr_fh"] = FailingStderrWriter()
+            state["proc"] = proc
+            state["pgid"] = None
+            try:
+                with contextlib.redirect_stdout(
+                    io.StringIO()
+                ), contextlib.redirect_stderr(io.StringIO()):
+                    module.execute(
+                        proc,
+                        str(run_dir),
+                        dirfd,
+                        args,
+                        5.0,
+                        0.5,
+                        0.05,
+                        2.0,
+                        module.utc_now(),
+                        state["events_fh"],
+                        state,
+                    )
+                module._shutdown_child(state)
+                module._close_events(state)
+                module._close_streams(state)
+                with contextlib.redirect_stdout(
+                    io.StringIO()
+                ), contextlib.redirect_stderr(io.StringIO()):
+                    code = module._finalize(state)
+            finally:
+                os.close(dirfd)
+            assert code == 1, (case, code)
+            assert state["stderr_complete"] is False, state
+            assert len(state["reader_errors"]) == 1, (case, state["reader_errors"])
+            if case == "read":
+                assert state["reader_errors"][0].startswith(
+                    "stderr: OSError:"
+                ), state["reader_errors"]
+                assert "simulated stderr read failure" in state["reader_errors"][0]
+            else:
+                assert "stderr: write failed: OSError:" in state["reader_errors"][0]
+                assert "simulated stderr write failure" in state["reader_errors"][0]
+            final = _load(run_dir / "final.json")
+            meta = _load(run_dir / "meta.json")
+            assert final["easyagy"]["stderr_complete"] is False, final
+            assert final["easyagy"]["reader_errors"] == state["reader_errors"]
+            assert meta["stderr_complete"] is False, meta
+            assert meta["reader_errors"] == state["reader_errors"]
+
+
 def test_garbage_stdout_lines_warn_and_are_preserved():
     with tempfile.TemporaryDirectory() as td:
         td = Path(td)
@@ -2648,14 +3037,14 @@ def test_cli_duration_is_strict_go_syntax_and_bounds():
             td,
             run_dir=run_dir,
             cwd=td,
-            stall="500μs",
+            stall="50000μs",
             timeout_s="5s",
             grace="5s",
             brief="Greek mu stall-after.",
         )
         assert result.returncode == 0, (result.returncode, result.stdout, result.stderr)
         meta = _load(run_dir / "meta.json")
-        assert meta["stall_after"] == "500us", meta["stall_after"]
+        assert meta["stall_after"] == "50000us", meta["stall_after"]
 
 
 def test_cwd_physical_identity_blocks_aliases():
@@ -2793,6 +3182,18 @@ def test_cli_path_filtered_and_argv_validation():
         )
         assert result.returncode == 0, (result.returncode, result.stdout, result.stderr)
         assert _load(_fake_dir(run_dir) / "fake-path.json") == "/usr/bin:/bin"
+
+        run_dir = td / "run-path-empty"
+        result = _run(
+            td,
+            run_dir=run_dir,
+            cwd=td,
+            brief="Filter relative-only PATH.",
+            env_extra={"PATH": ".:rel::"},
+        )
+        assert result.returncode == 0, (result.returncode, result.stdout, result.stderr)
+        assert "PATH" not in _load(_fake_dir(run_dir) / "fake-env.json")
+        assert _load(_fake_dir(run_dir) / "fake-path.json") is None
 
         run_dir = td / "run-bad-model"
         result = _run(
@@ -2940,6 +3341,7 @@ def test_last_usage_persisted_in_meta_and_final():
         assert final["easyagy"]["last_usage"] == expected
         assert meta["last_usage"] == expected
         assert final["usage"]["total_tokens"] == 15
+        assert "in=123 out=45" in result.stdout, result.stdout
 
         # No usage event at all: the initial value stays null.
         run_dir = td / "run-none"
@@ -4586,6 +4988,301 @@ def test_kill_spawn_cleans_fake_process_group_and_grandchildren():
             )
         finally:
             _kill_spawn(sp)
+
+
+def test_cancel_overrides_timeout_or_fatal_and_deferred_handler():
+    module = _runner_module()
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        for key, value in (("timed_out", True), ("fatal_error", "fatal: fixture")):
+            run_dir = td / ("run-cancel-priority-" + key)
+            state, dirfd = _finalize_fixture(module, td, run_dir)
+            state[key] = value
+            state["cancel_signal"] = int(signal.SIGTERM)
+            try:
+                with contextlib.redirect_stdout(
+                    io.StringIO()
+                ), contextlib.redirect_stderr(io.StringIO()):
+                    rc = module._finalize(state)
+            finally:
+                os.close(dirfd)
+            final = _load(run_dir / "final.json")
+            assert rc == 143, (key, rc)
+            assert final["status"] == "CANCELED", (key, final)
+            assert final["easyagy"]["canceled"] is True
+            assert final["easyagy"]["cancel_signal"] == int(signal.SIGTERM)
+            assert final["easyagy"]["runner_exit_code"] == 143
+
+        run_dir = td / "run-deferred-signal"
+        state, dirfd = _finalize_fixture(module, td, run_dir)
+        installed = module._install_signal_handlers(state)
+        try:
+            handler = signal.getsignal(signal.SIGTERM)
+            assert callable(handler)
+            state["defer_signals"] = True
+            handler(signal.SIGTERM, None)
+            assert state["cancel_signal"] == int(signal.SIGTERM)
+            state["defer_signals"] = False
+            with contextlib.redirect_stdout(
+                io.StringIO()
+            ), contextlib.redirect_stderr(io.StringIO()):
+                rc = module._finalize(state)
+        finally:
+            module._restore_signal_handlers(installed)
+            os.close(dirfd)
+        assert rc == 143
+        final = _load(run_dir / "final.json")
+        assert final["status"] == "CANCELED", final
+
+        run_dir = td / "run-finalized-ignore"
+        state, dirfd = _finalize_fixture(module, td, run_dir)
+        installed = module._install_signal_handlers(state)
+        try:
+            state["finalized"] = True
+            handler = signal.getsignal(signal.SIGTERM)
+            assert callable(handler)
+            handler(signal.SIGTERM, None)
+            assert state["cancel_signal"] is None
+        finally:
+            module._restore_signal_handlers(installed)
+            os.close(dirfd)
+
+
+def test_cleanup_warning_is_printed_to_stdout():
+    module = _runner_module()
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        state, dirfd = _finalize_fixture(module, td, td / "run")
+
+        class BrokenClose(io.StringIO):
+            def close(self):
+                raise OSError(errno.EIO, "simulated close failure")
+
+        state["events_fh"] = BrokenClose()
+        out = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(
+                io.StringIO()
+            ):
+                module._close_events(state)
+        finally:
+            os.close(dirfd)
+        assert any(
+            "failed to close events.ndjson cleanly" in item
+            for item in state["warnings"]
+        ), state["warnings"]
+        assert "[easyagy] WARN failed to close events.ndjson cleanly" in out.getvalue()
+
+
+def test_install_signal_handlers_respects_inherited_sig_ignore():
+    module = _runner_module()
+    old = signal.getsignal(signal.SIGHUP)
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    state = {"finalized": False, "cancel_signal": None, "defer_signals": False}
+    installed = {}
+    try:
+        installed = module._install_signal_handlers(state)
+        assert signal.SIGHUP not in installed
+        assert signal.getsignal(signal.SIGHUP) == signal.SIG_IGN
+    finally:
+        module._restore_signal_handlers(installed)
+        signal.signal(signal.SIGHUP, old)
+
+
+def test_restore_signal_error_keeps_published_exit_code():
+    module = _runner_module()
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        run_dir = td / "run"
+        cmd, _, _ = _build_cmd(
+            td,
+            run_dir=run_dir,
+            cwd=td,
+            brief="Restore signal handler failure.",
+        )
+        original = module._restore_signal_handlers
+
+        def restore_with_error(installed):
+            errors = original(installed)
+            errors.append((signal.SIGHUP, OSError(errno.EPERM, "simulated restore")))
+            return errors
+
+        out, err = io.StringIO(), io.StringIO()
+        try:
+            module._restore_signal_handlers = restore_with_error
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                rc = module.main(cmd[3:])
+        finally:
+            module._restore_signal_handlers = original
+        assert rc == 0, (rc, out.getvalue(), err.getvalue())
+        final = _load(run_dir / "final.json")
+        assert final["easyagy"]["runner_exit_code"] == 0, final
+        assert "cannot restore signal handler" in err.getvalue()
+        assert "simulated restore" in err.getvalue()
+
+
+def test_execute_runtime_write_error_kills_active_child():
+    module = _runner_module()
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        run_dir = td / "run"
+        cmd, _, _ = _build_cmd(
+            td,
+            run_dir=run_dir,
+            cwd=td,
+            brief="Fail the second events write while agy is active.",
+            fake_mode="hang",
+        )
+        original_open = module._open_text_file_new
+
+        class FailAfterFirstWrite:
+            def __init__(self, handle):
+                self.handle = handle
+                self.writes = 0
+
+            def write(self, data):
+                self.writes += 1
+                if self.writes > 1:
+                    raise OSError(errno.EIO, "simulated runtime write failure")
+                return self.handle.write(data)
+
+            def flush(self):
+                return self.handle.flush()
+
+            def close(self):
+                return self.handle.close()
+
+        def open_with_failing_events(dirfd, name):
+            handle = original_open(dirfd, name)
+            if name == "events.ndjson":
+                return FailAfterFirstWrite(handle)
+            return handle
+
+        out, err = io.StringIO(), io.StringIO()
+        try:
+            module._open_text_file_new = open_with_failing_events
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                rc = module.main(cmd[3:])
+        finally:
+            module._open_text_file_new = original_open
+        assert rc == 1, (rc, out.getvalue(), err.getvalue())
+        final = _load(run_dir / "final.json")
+        assert final["status"] == "ERROR", final
+        assert "simulated runtime write failure" in final["error"], final
+        assert final["easyagy"]["runner_exit_code"] == 1, final
+        assert "Traceback" not in err.getvalue(), err.getvalue()
+        _assert_fake_pids_gone(run_dir)
+
+
+def test_brief_file_accepts_symlink_and_rejects_directory():
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        cmd, run_dir, _ = _build_cmd(
+            td,
+            run_dir=td / "run-directory",
+            cwd=td,
+            brief="Directory is not a brief file.",
+            use_brief_file=True,
+        )
+        directory = td / "brief-directory"
+        directory.mkdir()
+        cmd[cmd.index("--brief-file") + 1] = str(directory)
+        result = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            env=_child_env(),
+            stdin=subprocess.DEVNULL,
+            cwd=str(td),
+        )
+        assert result.returncode == 2, (result.returncode, result.stdout, result.stderr)
+        assert "brief-file is not a regular file" in result.stderr, result.stderr
+        assert not run_dir.exists()
+
+        cmd, run_dir, _ = _build_cmd(
+            td,
+            run_dir=td / "run-symlink",
+            cwd=td,
+            brief="Symlink to a regular file is accepted.",
+            use_brief_file=True,
+        )
+        link = td / "brief-link.md"
+        link.symlink_to(td / "brief-input.md")
+        cmd[cmd.index("--brief-file") + 1] = str(link)
+        result = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            env=_child_env(),
+            stdin=subprocess.DEVNULL,
+            cwd=str(td),
+        )
+        assert result.returncode == 0, (result.returncode, result.stdout, result.stderr)
+        assert _load(run_dir / "final.json")["status"] == "SUCCESS"
+
+
+def test_suite_refuses_optimized_mode():
+    code = (
+        "import runpy; "
+        "runpy.run_path(%r, run_name='easyagy_optimized_test')"
+        % str(Path(__file__).resolve())
+    )
+    result = subprocess.run(
+        [sys.executable, "-O", "-c", code],
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode != 0, (result.returncode, result.stdout, result.stderr)
+    assert "without -O" in result.stderr, result.stderr
+
+
+def test_stop_process_reuses_group_term_deadline():
+    module = _runner_module()
+    recorded = []
+    original_alive = module._group_alive
+    original_signal = module._signal_group
+
+    class FakeProc:
+        returncode = None
+
+        def poll(self):
+            return None
+
+        def wait(self, timeout=None):
+            if timeout:
+                time.sleep(timeout)
+            raise subprocess.TimeoutExpired("fake-agy", timeout)
+
+    state = {
+        "pgid": 999999,
+        "proc": FakeProc(),
+        "group_term_sent": True,
+        "group_term_deadline": time.monotonic() + 0.08,
+        "group_kill_sent": False,
+        "group_gone": False,
+        "warnings": [],
+    }
+
+    def fake_signal(current, sig):
+        recorded.append(sig)
+        if sig == signal.SIGKILL:
+            current["group_gone"] = True
+        return True
+
+    started = time.monotonic()
+    try:
+        module._group_alive = lambda pgid: True
+        module._signal_group = fake_signal
+        module._stop_process(state, grace=5.0)
+    finally:
+        module._group_alive = original_alive
+        module._signal_group = original_signal
+    elapsed = time.monotonic() - started
+    assert recorded == [signal.SIGKILL], recorded
+    assert elapsed < 1.0, elapsed
 
 
 def load_tests(loader, standard_tests, pattern):

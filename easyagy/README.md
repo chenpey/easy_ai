@@ -1,22 +1,27 @@
 # easyagy
 
-当前版本：`0.5.1`
+当前版本：`0.5.2`
 
-`easyagy` 是一个 DSH skill：用本机 Antigravity CLI（`agy`，个人 Google AI Pro 额度）
-做只读的设计（`design`）或审查（`review`）。两种模式支持可选的 `search_web` 公开
-只读检索（不支持读网页正文、浏览器、下载或 MCP），支持指定模型和 `--effort`
-思考强度、可配置超时，以及后台启动后通过 `job_output` 轮询流式进度。
+`easyagy` 是一个可供 DSH、Pi、Antigravity 等支持 `SKILL.md` 的宿主使用的 skill：
+用本机 Antigravity CLI（`agy`，个人 Google AI Pro 额度）做只读的设计（`design`）或
+审查（`review`）。两种模式支持可选的 `search_web` 公开只读检索（不支持读网页正文、
+浏览器、下载或 MCP），支持指定模型和 `--effort` 思考强度、可配置超时；DSH 下可后台
+启动并通过 `job_output` 轮询流式进度，其他宿主按 `SKILL.md` 的宿主适配等待完成。
 
 ## 位置
 
-- Skill 源目录：`/Users/chenpey/workspace/easy_ai/easyagy`（本 README 所在目录；
-  相对布局为 `SKILL.md`、`scripts/agy_run.py`、`assets/`、`tests/`）
-- 在 easy_ai 仓库根执行 `python3 scripts/install.py --skills --apply` 可按
-  `scripts/sync-manifest.json` 安装运行时文件（`SKILL.md`、`scripts/`、`assets/`）到
-  `~/.agents/skills/easyagy`，并创建 Pi / Antigravity 软链。
-- DSH / agents 发现用符号链接（已指向本目录；在其他机器上需按实际安装位置重指）：
-  - `~/.dsh/skills/easyagy` → `/Users/chenpey/workspace/easy_ai/easyagy`
-  - `~/.agents/skills/easyagy` → `/Users/chenpey/workspace/easy_ai/easyagy`
+- Skill 源目录：仓库内 `easyagy/`（本 README 所在目录；相对布局为 `SKILL.md`、
+  `scripts/agy_run.py`、`assets/`、`tests/`）。
+- 在 easy_ai 仓库根执行 `python3 scripts/install.py --skills --apply`（或
+  `--all --apply`）可按 `scripts/sync-manifest.json` 将运行时文件（`SKILL.md`、
+  `scripts/`、`assets/`）复制到 `~/.agents/skills/easyagy`，并创建 Pi
+  （`~/.pi/agent/skills/easyagy`）与 Antigravity
+  （`~/.gemini/config/skills/easyagy`）软链；DSH 直接扫描共享的
+  `~/.agents/skills`。
+- `~/.agents/skills/easyagy` 必须是不存在的路径或真实目录；安装器会把
+  `tree` 目标的软链当作需要人工核对的旧布局并拒绝。开发机若仍有指向源码的手工
+  链接，请先移走再安装；可选的 `~/.dsh/skills/easyagy` 兼容入口应指向安装后的
+  `~/.agents/skills/easyagy`。
 
 ## 内容
 
@@ -70,8 +75,9 @@ brief 不能为空/仅空白、不能含 NUL，UTF-8 不超过 256KiB；`--brief
 都在创建产物前 exit 2。不要放密钥、令牌、PII 或敏感代码摘录。runner 仅支持满足
 `dir_fd`/`O_NOFOLLOW` 的 POSIX（本机 macOS/Linux），Windows 等平台 exit 2 且无产物。
 
-在 DSH 里请用 `bash(run_in_background: true)` 启动，然后按 SKILL.md 用
-`job_output(wait=true, timeout_ms=30000)` 轮询。`agy` 需要访问
+DSH 宿主请用 `bash(run_in_background: true)` 启动，然后按 SKILL.md 用
+`job_output(wait=true, timeout_ms=30000)` 轮询；其他宿主按 SKILL.md 的宿主适配
+使用等价的后台执行与等待机制。`agy` 需要访问
 `~/.gemini/antigravity-cli` 与网络；DSH 的 workspace-write 沙箱会拦截其写入，
 首次运行时需批准一次更宽权限。stdout 进度行以 `[easyagy]` 开头：step 与 RESULT 行都带
 `[easyagy HH:MM:SS]` 时间戳（自运行开始计时）；START 打印
@@ -87,7 +93,9 @@ model/effort 显示 `agy-default`；step 只列非空字段（至少 `step`，�
   deny 恰为 `write_file(*)`、`command(*)`、`read_url(*)`、`execute_url(*)`、`mcp(*)`、
   `download_url(*)`；并加 `--disable-slash-commands`。成功前必须见到合法 `init` 对象且
   `permission_mode == "request-review"`，否则 fail-closed 为 `ERROR`/exit 3；`tools` 只是
-  自报能力名单，仅记录不按名字拒绝，也不证明权限有效。
+  自报能力名单，仅记录不按名字拒绝，也不证明权限有效。编排类工具（`invoke_subagent`、
+  `define_subagent`、`manage_subagents`、`run_workflow`、`swarm`、`schedule`）只在
+  提示词中禁止，settings 未 deny；不能把它当作权限层隔离。
 - 子进程环境不继承，只传固定白名单（`PATH`、`HOME`、`USER`、`LOGNAME`、`TMPDIR`、
   `LANG`、`LC_ALL`、`LC_CTYPE`、`SSL_CERT_FILE/DIR`、`NODE_EXTRA_CA_CERTS`、代理变量等）；不传
   `GEMINI_API_KEY`/`GOOGLE_API_KEY`/`*_TOKEN`/`*_SECRET`/`PYTHONPATH`/`NODE_OPTIONS`/
@@ -135,8 +143,13 @@ model/effort 显示 `agy-default`；step 只列非空字段（至少 `step`，�
   stdout/stderr 管道。`stderr.log` 的唯一写句柄由主线程在 Popen 前用 dirfd 打开，启动
   读线程后转移给它并在其 finally 关闭，dirfd 在 finalize/发布后无条件关闭。
 - 已知后置限制：stdout 队列无界、readline 无单行上限、`events.ndjson` 无总大小上限；
-  当前单任务、私有 0700 run 目录且受 timeout/grace 约束，本版不改。未实施（仅建议）：
-  `stall-after` 最小间隔、SIGHUP 继承父进程 `SIG_IGN`、macOS zombie 进程告警抑制。
+  当前单任务、私有 0700 run 目录且受 timeout/grace 约束，本版不改；`stderr.log`
+  同样没有总量上限。macOS zombie 进程告警抑制仍未实施（仅建议）。
+- 0.5.2 修复：非 UTF-8 argv 与空或仅空白的 `--model`/`--agy` 在创建 run_dir 前
+  exit 2，`--brief-file ""` 明确报错；启用时的 `--stall-after` 最小 50ms
+  （空或仅空白串仍禁用）；清理 warning 立即写到 stdout；继承的 `SIG_IGN` 不被覆盖；
+  final 发布后信号恢复失败只告警、不改已发布退出码；schema 无效的 `SUCCESS` 不再打印
+  verdict/title 摘要。
 - 取消/清理：SIGINT/SIGTERM/SIGHUP 取消分别 exit 130/143/129；进程组清理不因 leader
   已退出而跳过（TERM 与 KILL 各至多一次，reap 后再探活）。`--grace`（默认 30s）是
   timeout 后到 SIGTERM 的额外等待；SIGTERM 后 runner 内部固定最多等 5s 再 SIGKILL，
@@ -315,3 +328,15 @@ zombie 用例在 `_pid_alive` 判为不存在后断言 `os.kill(proc.pid, 0)` �
 空 stdout 也视作未取得状态并复检 `kill(pid, 0)`；测试 helper 的线程 join 去重（正常与
 异常路径只 join 一次）。新增 `start_failed+internal_error` 覆盖用例与
 `start_failed+cancel` 行为用例，当前共 80 个测试。
+
+多分片审计整改（2026-12-18，版本 0.5.2）在 80 个用例上新增 15 个、共 95 个。
+先只把新的 `tests/fake_agy.py` 与 `tests/test_easyagy.py` 放进旧 runner 的隔离基线树，
+`python3 -B tests/test_easyagy.py` 得到 Ran 93 tests、FAILED (failures=9)、exit 1
+（红：孤立代理项绕过预检、启用过小的 `--stall-after`、清理 warning 未到 stdout、
+继承的 `SIGHUP SIG_IGN` 被覆盖、恢复信号失败改写已发布退出码、schema 无效仍有
+verdict 摘要、prompt 未列全编排工具，以及 stdout EOF 挂起两用例的 `stdout_complete`
+断言；其中两个失败还暴露 fake 用 `sys.stdout.close()` 没有真正关闭 fd，改为
+`dup2 /dev/null` 实际送 EOF）。随后补上 `_stop_process` 截止时间复用用例与坏 `init`
+挂起子进程的 e2e 用例，共 95 个；实现并校准文档后，
+`python3 -B tests/test_easyagy.py` 得到 Ran 95 tests in 30.733s、OK、exit 0；
+`python3 -B -m unittest discover -s tests -v` 得到 Ran 95 tests in 30.794s、OK、exit 0。

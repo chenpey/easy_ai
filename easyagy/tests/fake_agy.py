@@ -119,9 +119,18 @@ def emit_step(index, state, step_type, tool_name=None):
     emit("step_update", "step_update", step)
 
 
+def close_stdout_pipe():
+    # Closing ``sys.stdout`` alone leaves fd 1 open until interpreter exit.
+    # Replacing it with /dev/null actually delivers EOF to the runner.
+    sys.stdout.flush()
+    devnull = os.open(os.devnull, os.O_WRONLY)
+    os.dup2(devnull, 1)
+    os.close(devnull)
+
+
 def success_structured():
     if IS_DESIGN:
-        return {
+        value = {
             "title": "Fake design title",
             "summary": "Fake design summary",
             "recommendation": "Use the fake.",
@@ -133,17 +142,20 @@ def success_structured():
             "validation_plan": ["Run the fake."],
             "references": [],
         }
-    return {
-        "verdict": "approve",
-        "summary": "stub result",
-        "findings": [],
-        "coverage": ["stub"],
-        "unknowns": [],
-    }
+    else:
+        value = {
+            "verdict": "approve",
+            "summary": "stub result",
+            "findings": [],
+            "coverage": ["stub"],
+            "unknowns": [],
+        }
+    override = CONFIG.get("structured_output")
+    return override if isinstance(override, dict) else value
 
 
 def success_result():
-    return {
+    result = {
         "conversation_id": CONV,
         "status": "SUCCESS",
         "response": "Done.",
@@ -158,15 +170,21 @@ def success_result():
         },
         "structured_output": success_structured(),
     }
+    if "result_conversation_id" in CONFIG:
+        result["conversation_id"] = CONFIG["result_conversation_id"]
+    return result
 
 
 def error_result():
-    return {
+    result = {
         "conversation_id": CONV,
         "status": "ERROR",
         "response": "",
         "error": "fake failure",
     }
+    if CONFIG.get("error") is not None:
+        result["error"] = str(CONFIG["error"])
+    return result
 
 
 def emit_init(mode):
@@ -252,8 +270,16 @@ if MODE == "block_meta_publish":
 if MODE == "block_final_publish":
     os.mkdir(os.path.join(RUN_DIR, "final.json"), 0o700)
 
+if MODE == "pre_init_hang":
+    time.sleep(30)
+    sys.exit(0)
+
 if MODE != "init_missing":
     emit_init(MODE)
+
+if MODE in ("init_non_object", "init_bad_permission") and CONFIG.get("hang"):
+    time.sleep(30)
+    sys.exit(0)
 
 if MODE == "init_non_object":
     # A provider that emits a bad init and then a success result: the runner
@@ -279,8 +305,13 @@ if MODE == "hang":
 if MODE == "result_then_hang":
     emit_step(1, "ACTIVE", "tool", "read_file")
     emit("result", "result", success_result())
-    sys.stdout.flush()
-    sys.stdout.close()
+    close_stdout_pipe()
+    time.sleep(30)
+    sys.exit(0)
+
+if MODE == "stdout_close_hang":
+    emit_step(1, "ACTIVE", "tool", "read_file")
+    close_stdout_pipe()
     time.sleep(30)
     sys.exit(0)
 
@@ -347,13 +378,14 @@ if MODE == "chatter_fast":
     sys.exit(0)
 
 if MODE == "many_steps":
-    # Paced valid events make the runner print a long, unique progress line
-    # without flooding its queue hard enough to starve the main loop.
+    # A small burst per sleep keeps the >64KiB output assertion reliable even
+    # when the OS coalesces the 1ms sleeps on a loaded CI host.
     stop_at = time.monotonic() + 30
     index = 1
     while time.monotonic() < stop_at:
-        emit_step(index, "ACTIVE", "tool", "x" * 180)
-        index += 1
+        for _ in range(10):
+            emit_step(index, "ACTIVE", "tool", "x" * 180)
+            index += 1
         time.sleep(0.001)
     sys.exit(0)
 

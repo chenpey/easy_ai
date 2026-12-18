@@ -303,9 +303,10 @@ def _signal_group(state: Dict[str, Any], sig: int) -> bool:
         state["group_gone"] = True
         return False
     except OSError as exc:
-        state["warnings"].append(
+        _warn(
+            state,
             "could not signal process group %d with %s: %s: %s"
-            % (pgid, _signal_name(sig), type(exc).__name__, exc)
+            % (pgid, _signal_name(sig), type(exc).__name__, exc),
         )
         return False
     return True
@@ -336,7 +337,10 @@ def _stop_process(state: Dict[str, Any], grace: float = 5.0) -> None:
         if state.get("group_gone"):
             return
 
-    deadline = time.monotonic() + grace
+    deadline = state.get("group_term_deadline")
+    if deadline is None:
+        deadline = time.monotonic() + grace
+        state["group_term_deadline"] = deadline
     while True:
         if proc is not None and proc.returncode is None:
             try:
@@ -369,15 +373,18 @@ def _stop_process(state: Dict[str, Any], grace: float = 5.0) -> None:
             return
         now = time.monotonic()
         if now >= hard_deadline:
-            state["warnings"].append(
-                "process group %d still present after SIGKILL" % pgid
+            _warn(
+                state,
+                "process group %d still present after SIGKILL" % pgid,
             )
             return
         time.sleep(min(0.05, hard_deadline - now))
 
 
 def _read_brief(args: argparse.Namespace) -> str:
-    if args.brief_file:
+    if args.brief_file is not None:
+        if not args.brief_file:
+            raise _UsageError("brief-file must not be empty")
         fd = os.open(
             args.brief_file, os.O_RDONLY | _O_CLOEXEC | os.O_NONBLOCK
         )
@@ -842,6 +849,7 @@ def _new_state(
         "proc": None,
         "pgid": None,
         "group_term_sent": False,
+        "group_term_deadline": None,
         "group_kill_sent": False,
         "group_gone": False,
         "exit_code": -1,
@@ -1016,7 +1024,13 @@ def _print_result_brief(final: Dict[str, Any]) -> None:
     status = final.get("status", "UNKNOWN")
     summary = ""
     out = final.get("structured_output")
-    if status == "SUCCESS" and isinstance(out, dict):
+    easy = final.get("easyagy")
+    if (
+        status == "SUCCESS"
+        and isinstance(out, dict)
+        and isinstance(easy, dict)
+        and easy.get("structured_output_valid") is True
+    ):
         if "verdict" in out:
             findings = out.get("findings")
             count = len(findings) if isinstance(findings, list) else "?"
@@ -1291,6 +1305,7 @@ def execute(
     last_step_text: Optional[str] = None
     next_stall = start + stall_after_s if stall_after_s > 0 else None
     stderr_fh = state.get("stderr_fh")
+    # shortcut: unbounded queue/readline/artifact files, upgrade if untrusted providers can flood output
     out_q: "queue.Queue[object]" = queue.Queue()
 
     def read_stdout() -> None:
@@ -1554,9 +1569,10 @@ def _close_events(state: Dict[str, Any]) -> None:
             finally:
                 fh.close()
         except Exception as exc:
-            state["warnings"].append(
+            _warn(
+                state,
                 "failed to close events.ndjson cleanly: %s: %s"
-                % (type(exc).__name__, exc)
+                % (type(exc).__name__, exc),
             )
 
 
@@ -1568,9 +1584,10 @@ def _close_streams(state: Dict[str, Any]) -> None:
         try:
             fh.close()
         except Exception as exc:
-            state["warnings"].append(
+            _warn(
+                state,
                 "failed to close stderr.log cleanly: %s: %s"
-                % (type(exc).__name__, exc)
+                % (type(exc).__name__, exc),
             )
     proc = state.get("proc")
     if state.get("stdout_thread") is None:
@@ -1615,7 +1632,10 @@ def _install_signal_handlers(state: Dict[str, Any]) -> Dict[int, Any]:
         ):
             if sig is None:
                 continue
-            installed[sig] = signal.getsignal(sig)
+            old = signal.getsignal(sig)
+            if old == signal.SIG_IGN:
+                continue
+            installed[sig] = old
             signal.signal(sig, handler)
     except BaseException:
         for sig, old in installed.items():
@@ -1919,7 +1939,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--stall-after",
         default="5m",
         help="warn (repeating) if no valid JSON object event arrives for this "
-        "Go-style duration; empty string disables the warning (default 5m)",
+        "Go-style duration; minimum 50ms when enabled; empty or whitespace-only "
+        "disables the warning (default 5m)",
     )
     parser.add_argument(
         "--cwd",
@@ -2035,6 +2056,17 @@ def _start_failure_message(agy: str, exc: OSError) -> str:
 def main(argv: Optional[List[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    for name, value in vars(args).items():
+        if isinstance(value, str):
+            try:
+                value.encode("utf-8")
+            except UnicodeEncodeError:
+                print(
+                    "easyagy: --%s must be valid UTF-8"
+                    % name.replace("_", "-"),
+                    file=sys.stderr,
+                )
+                return EXIT_USAGE
     try:
         timeout_s = parse_duration(args.timeout)
         grace_s = parse_duration(args.grace)
@@ -2046,8 +2078,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         parser.error(str(exc))
     if heartbeat_s < 0.05:
         parser.error("--heartbeat must be at least 50ms")
+    if args.stall_after.strip() and stall_after_s < 0.05:
+        parser.error("--stall-after must be at least 50ms when enabled")
 
-    if not args.agy:
+    if not args.agy.strip():
         print("easyagy: --agy must not be empty", file=sys.stderr)
         return EXIT_USAGE
     if "\x00" in args.agy:
@@ -2056,6 +2090,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.model is not None:
         if "\x00" in args.model:
             print("easyagy: --model must not contain a NUL byte", file=sys.stderr)
+            return EXIT_USAGE
+        if not args.model.strip():
+            print("easyagy: --model must not be empty", file=sys.stderr)
             return EXIT_USAGE
         if args.model.startswith("-"):
             print("easyagy: --model must not start with '-'", file=sys.stderr)
@@ -2099,6 +2136,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         cwd = _resolve_cwd(args.cwd)
     except _UsageError as exc:
         print("easyagy: %s" % exc, file=sys.stderr)
+        return EXIT_USAGE
+    try:
+        str(cwd).encode("utf-8")
+    except UnicodeEncodeError:
+        print("easyagy: --cwd must be valid UTF-8", file=sys.stderr)
         return EXIT_USAGE
     args.cwd = str(cwd)
 
@@ -2301,7 +2343,6 @@ def main(argv: Optional[List[str]] = None) -> int:
                 )
             except Exception:
                 pass
-        return EXIT_ERROR
     return code
 
 
