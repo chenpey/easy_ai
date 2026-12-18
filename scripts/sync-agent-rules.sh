@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # 规则同步薄引导：本地仓库直接用 scripts/install.py；管道执行时拉取安装器与清单，
-# 由安装器负责宿主选择、备份与原子替换。职责边界：不安装技能、不提交、不提权。
+# 由安装器负责 DSH 规则入口、备份与原子替换。职责边界：不安装技能、不提交、不提权。
 BASE="${EASY_AI_RAW_BASE:-https://raw.githubusercontent.com/chenpey/easy_ai/main}"
 MODE="--check"
 if [ "$#" -gt 0 ]; then

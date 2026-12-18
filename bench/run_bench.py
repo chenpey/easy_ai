@@ -58,18 +58,16 @@ def check_synced():
             cwd=ROOT, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30,
         )
     except subprocess.TimeoutExpired:
-        sys.exit("Error: 宿主规则同步校验超时（30s）；可先手动检查或传 `--skip-sync-check` 跳过。")
+        sys.exit("Error: 规则同步校验超时（30s）；可先手动检查或传 `--skip-sync-check` 跳过。")
     if proc.returncode != 0:
         detail = "\n".join(part.strip() for part in (proc.stdout, proc.stderr) if part.strip())
-        if "未检测到已安装宿主" in detail:
-            sys.exit(f"{detail}\n如只需离线测试，请传 `--skip-sync-check` 跳过宿主同步校验。")
         body = f"\n{detail}" if detail else ""
         if "个目标与清单不一致" in detail:
             sys.exit(
-                f"宿主同步校验未通过（退出码 {proc.returncode}）：{body}\n"
-                "若规则与宿主未同步，请先执行 `python3 scripts/install.py --all --apply`；离线测试可传 `--skip-sync-check`。"
+                f"规则同步校验未通过（退出码 {proc.returncode}）：{body}\n"
+                "若规则与已安装技能未同步，请先执行 `python3 scripts/install.py --all --apply`；离线测试可传 `--skip-sync-check`。"
             )
-        sys.exit(f"宿主同步校验执行失败（退出码 {proc.returncode}）：{body}")
+        sys.exit(f"规则同步校验执行失败（退出码 {proc.returncode}）：{body}")
 
 
 def load_records(path):

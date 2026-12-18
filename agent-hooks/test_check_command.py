@@ -21,7 +21,6 @@ _ISOLATED_HOME = Path("/agent-hooks-test-home")
 def run_hook(
     payload: object,
     mode: str | None = "json",
-    host: str = "antigravity",
     raw_input: str | None = None,
     env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
@@ -29,7 +28,6 @@ def run_hook(
     argv = [sys.executable, str(SCRIPT)]
     if mode is not None:
         argv += ["--mode", mode]
-    argv += ["--host", host]
     if env is None:
         env = dict(os.environ, HOME=str(_ISOLATED_HOME))
     return subprocess.run(
@@ -91,7 +89,6 @@ def test_allowed_commands_emit_no_decision(cmd: str) -> None:
         "FOO=1 less file.txt </dev/null",
         "top </dev/null",
         "top -b -n 1 </dev/null",
-        "sleep 5 </dev/null",
         "curl https://example.com </dev/null",
         "curl --connect-timeout 5 https://example.com </dev/null",
         "ssh user@host 'ls' </dev/null",
@@ -101,21 +98,12 @@ def test_allowed_commands_emit_no_decision(cmd: str) -> None:
         "npm test & echo done",
     ],
 )
-def test_denied_commands_antigravity(cmd: str) -> None:
+def test_denied_commands(cmd: str) -> None:
     proc = run_hook({"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}})
     assert proc.returncode == 0
     data = json.loads(proc.stdout)
     assert data["decision"] == "deny"
     assert data["reason"]
-
-
-def test_sleep_allowed_on_pi_denied_on_antigravity() -> None:
-    payload = {"toolName": "bash", "input": {"command": "sleep 2 </dev/null"}}
-    agy = run_hook(payload, host="antigravity")
-    assert json.loads(agy.stdout)["decision"] == "deny"
-
-    pi = run_hook(payload, host="pi")
-    assert pi.stdout.strip() == ""
 
 
 @pytest.mark.parametrize(
@@ -479,7 +467,7 @@ def test_explicit_json_mode_emits_json_decision(cmd: str, expected: str) -> None
     assert json.loads(proc.stdout)["decision"] == expected
 
 
-def test_legacy_antigravity_mode_is_rejected() -> None:
+def test_invalid_mode_is_rejected() -> None:
     proc = run_hook(
         {"toolCall": {"name": "run_command", "args": {"CommandLine": "git push origin main </dev/null"}}},
         mode="antigravity",
@@ -619,48 +607,6 @@ def test_heredoc_elsewhere_keeps_repaired_command() -> None:
 
 
 @pytest.mark.parametrize(
-    "cmd, expected",
-    [
-        ("npm test", "npm test </dev/null"),
-        ("npm test | grep x", "npm test </dev/null | grep x"),
-        ("cd pkg && npm test && ls", "cd pkg && npm test </dev/null && ls"),
-        # 多处缺封闭一次补齐：每轮按修好的命令重算，不能只修第一处。
-        ("python3 a.py && node b.js", "python3 a.py </dev/null && node b.js </dev/null"),
-    ],
-)
-def test_pi_host_rewrites_missing_stdin_redirect(cmd: str, expected: str) -> None:
-    # Pi 的 tool_call 可改写入参：补一个重定向属加法修复，直接回写后继续执行。
-    data = json.loads(
-        run_hook(
-            {"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}}, host="pi"
-        ).stdout
-    )
-    assert data["decision"] == "fix"
-    assert data["rule_id"] == "stdin.missing"
-    assert data["fixed_command"] == expected
-
-
-@pytest.mark.parametrize(
-    "cmd, expected_rule",
-    [
-        # stdin 命中时后面的语句还没评估（早退），回写前必须重算，禁把后续的高危判定吞掉。
-        ("npm test && git push", "git.push"),
-        ("npm test && rm -rf ~/work/data", "destructive.rm_rf"),
-        ("npm test && cat ~/.ssh/id_ed25519", "credential.dir"),
-    ],
-)
-def test_pi_fix_never_swallows_later_force_ask(cmd: str, expected_rule: str) -> None:
-    data = json.loads(
-        run_hook(
-            {"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}}, host="pi"
-        ).stdout
-    )
-    assert data["decision"] == "force_ask"
-    assert data["rule_id"] == expected_rule
-    assert "fixed_command" not in data
-
-
-@pytest.mark.parametrize(
     "cmd",
     [
         # 行内注释：插入点会落进注释里，只能退回通用提示。
@@ -671,9 +617,7 @@ def test_pi_fix_never_swallows_later_force_ask(cmd: str, expected_rule: str) -> 
 )
 def test_unrepairable_commands_fall_back_to_deny(cmd: str) -> None:
     data = json.loads(
-        run_hook(
-            {"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}}, host="pi"
-        ).stdout
+        run_hook({"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}}).stdout
     )
     assert data["decision"] == "deny"
     assert "fixed_command" not in data
@@ -720,15 +664,6 @@ def test_missing_head_and_tail_redirect_are_repaired_together(cmd: str, expected
     # 旧提示只删尾段、没有给首段补封闭，照抄仍会被拒；现在不能同时出现两条相悖的建议。
     wrong = expected.replace(" </dev/null", "", 1)
     assert f"请改用：`{wrong}`" not in generic["reason"]
-
-    fixed = json.loads(
-        run_hook(
-            {"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}}, host="pi"
-        ).stdout
-    )
-    assert fixed["decision"] == "fix"
-    assert fixed["fixed_command"] == expected
-
 
 def test_search_tools_with_value_options_are_not_falsely_exempt(tmp_path: Path) -> None:
     # `awk -f 脚本` 的数据仍来自 stdin；`rg -g '*.py' src` 里 `src` 是模式不是路径。
@@ -791,16 +726,15 @@ def test_redirect_target_and_stdin_readers_are_not_exempt(cmd: str) -> None:
     ],
 )
 def test_output_redirect_with_real_input_path_stays_exempt(cmd: str) -> None:
-    proc = run_hook({"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}}, host="pi")
+    proc = run_hook({"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}})
     assert proc.stdout.strip() == ""
 
 
 def test_quoted_substitution_keeps_inline_code_check() -> None:
-    # 引号内的 `$(...)` 不被折叠：否则 `.env` 字面量消失，Pi 补 `</dev/null` 后会零确认放行。
+    # 引号内的 `$(...)` 不被折叠：否则 `.env` 字面量消失，补 `</dev/null` 后会零确认放行。
     data = json.loads(
         run_hook(
-            {"toolCall": {"name": "run_command", "args": {"CommandLine": "python3 -c 'x = \"$(.env)\"'"}}},
-            host="pi",
+            {"toolCall": {"name": "run_command", "args": {"CommandLine": "python3 -c 'x = \"$(.env)\"' </dev/null"}}},
         ).stdout
     )
     assert data["decision"] == "force_ask"
@@ -875,9 +809,7 @@ def test_pytest_with_capture_disabled_requires_closure() -> None:
 def test_nested_script_never_gets_a_top_level_fix(cmd: str) -> None:
     # 递归进去拼出的修复命令只是内层片段；拿它替换整条命令会丢掉外层包装，所以只 deny。
     data = json.loads(
-        run_hook(
-            {"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}}, host="pi"
-        ).stdout
+        run_hook({"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}}).stdout
     )
     assert data["decision"] == "deny"
     assert data["rule_id"] == "stdin.missing"
@@ -907,67 +839,11 @@ def test_pipe_truncation_reports_the_full_repaired_command(tmp_path: Path) -> No
     assert f"请改用：`{expected}`" in data["reason"]
 
 
-def test_pi_host_rewrites_pipe_truncation() -> None:
-    # 与 stdin.missing 同口径：删除尾段误贴的 `</dev/null` 后重算是唯一判定才自动回写。
-    data = json.loads(
-        run_hook(
-            {
-                "toolCall": {
-                    "name": "run_command",
-                    "args": {"CommandLine": "git log | grep fix </dev/null"},
-                }
-            },
-            host="pi",
-        ).stdout
-    )
-    assert data["decision"] == "fix"
-    assert data["rule_id"] == "stdin.pipe_truncated"
-    assert data["fixed_command"] == "git log | grep fix"
-    assert "已自动修正" in data["reason"]
-
-
-def test_pi_host_rewrites_every_pipe_truncation_before_running() -> None:
-    data = json.loads(
-        run_hook(
-            {
-                "toolCall": {
-                    "name": "run_command",
-                    "args": {
-                        "CommandLine": "git log | grep fix </dev/null; git log | grep other </dev/null"
-                    },
-                }
-            },
-            host="pi",
-        ).stdout
-    )
-    assert data["decision"] == "fix"
-    assert data["fixed_command"] == "git log | grep fix; git log | grep other"
-
-
-def test_pi_pipe_fix_never_swallows_later_force_ask() -> None:
-    data = json.loads(
-        run_hook(
-            {
-                "toolCall": {
-                    "name": "run_command",
-                    "args": {"CommandLine": "git log | grep fix </dev/null; git push"},
-                }
-            },
-            host="pi",
-        ).stdout
-    )
-    assert data["decision"] == "force_ask"
-    assert data["rule_id"] == "git.push"
-    assert "fixed_command" not in data
-
-
 def test_pipe_truncation_never_removes_quoted_lookalikes() -> None:
     # 引号里带空格的 `</dev/null ` 仍会被正则命中；原文命中数多于掩码命中数时必须放弃改写。
     cmd = 'printf x | head -1 "</dev/null " </dev/null'
     data = json.loads(
-        run_hook(
-            {"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}}, host="pi"
-        ).stdout
+        run_hook({"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}}).stdout
     )
     assert data["decision"] == "deny"
     assert data["rule_id"] == "stdin.pipe_truncated"
@@ -977,11 +853,9 @@ def test_pipe_truncation_never_removes_quoted_lookalikes() -> None:
 def test_quoted_devnull_lookalike_is_kept_when_rewrite_is_safe() -> None:
     cmd = 'printf x | head -1 "</dev/null" </dev/null'
     data = json.loads(
-        run_hook(
-            {"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}}, host="pi"
-        ).stdout
+        run_hook({"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}}).stdout
     )
-    assert data["decision"] == "fix"
+    assert data["decision"] == "deny"
     assert data["fixed_command"] == 'printf x | head -1 "</dev/null"'
 
 
@@ -996,11 +870,9 @@ def test_quoted_devnull_lookalike_is_kept_when_rewrite_is_safe() -> None:
     ],
 )
 def test_nested_pipe_truncation_never_carries_a_top_level_fix(cmd: str) -> None:
-    # 内层片段不是整条命令：不回写 fixed_command，Pi 必须保持 deny 交给外层重写。
+    # 内层片段不是整条命令：不回写 fixed_command，保持 deny 交给外层重写。
     data = json.loads(
-        run_hook(
-            {"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}}, host="pi"
-        ).stdout
+        run_hook({"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}}).stdout
     )
     assert data["decision"] == "deny", cmd
     assert data["rule_id"] == "stdin.pipe_truncated", cmd
@@ -1016,10 +888,7 @@ def test_nested_pipe_truncation_never_carries_a_top_level_fix(cmd: str) -> None:
     ],
 )
 def test_comment_only_devnull_is_not_a_pipe_redirect(cmd: str) -> None:
-    proc = run_hook(
-        {"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}},
-        host="pi",
-    )
+    proc = run_hook({"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}})
     assert proc.stdout.strip() == ""
 
 
@@ -1032,8 +901,7 @@ def test_pipe_truncation_does_not_rewrite_with_an_inline_comment() -> None:
                     "name": "run_command",
                     "args": {"CommandLine": "printf x | head -1 </dev/null # note"},
                 }
-            },
-            host="pi",
+            }
         ).stdout
     )
     assert data["decision"] == "deny"
@@ -1049,8 +917,7 @@ def test_devnull_prefix_filename_is_not_a_stdin_redirect() -> None:
                 "name": "run_command",
                 "args": {"CommandLine": "echo hi | head -1 </dev/null.bak"},
             }
-        },
-        host="pi",
+        }
     )
     assert proc.stdout.strip() == ""
 
@@ -1059,26 +926,10 @@ def test_pipe_repair_keeps_redirects_on_non_filter_stages() -> None:
     cmd = "echo x | head -1 </dev/null | python3 -c 'print(1)' </dev/null"
     expected = "echo x | head -1 | python3 -c 'print(1)' </dev/null"
     data = json.loads(
-        run_hook(
-            {"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}}, host="pi"
-        ).stdout
+        run_hook({"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}}).stdout
     )
-    assert data["decision"] == "fix"
+    assert data["decision"] == "deny"
     assert data["fixed_command"] == expected
-
-
-def test_pi_fix_reason_covers_mixed_rule_repairs() -> None:
-    cmd = 'python3 -c "print(1)" | head -5; echo y | head -1 </dev/null'
-    data = json.loads(
-        run_hook(
-            {"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}}, host="pi"
-        ).stdout
-    )
-    assert data["decision"] == "fix"
-    assert data["fixed_command"] == (
-        'python3 -c "print(1)" </dev/null | head -5; echo y | head -1'
-    )
-    assert "已自动修正" in data["reason"]
 
 
 def test_compound_syntax_and_open_heredoc_are_not_bypassed() -> None:
@@ -1605,29 +1456,6 @@ def test_release_dry_run_needs_no_confirmation(cmd: str) -> None:
     assert proc.stdout.strip() == "", cmd
 
 
-def test_pi_prefilter_markers_cover_high_entropy_keywords() -> None:
-    # 预筛漏标会让 write/edit 直接放行；这里锁住 Python 正则可选的拼写变体。
-    ts = (Path(__file__).resolve().parent / "pi" / "enforce-noninteractive.ts").read_text(
-        encoding="utf-8"
-    )
-    for word in (
-        "password",
-        "passwd",
-        "secret",
-        "token",
-        "api_key",
-        "api-key",
-        "apikey",
-        "access_key",
-        "access-key",
-        "accesskey",
-        "private_key",
-        "private-key",
-        "privatekey",
-    ):
-        assert f'"{word}"' in ts, word
-
-
 @pytest.mark.parametrize(
     "cmd",
     [
@@ -1709,40 +1537,6 @@ def test_write_to_env_file_requires_confirmation() -> None:
         {"toolCall": {"name": "write", "args": {"path": ".env.example", "content": "APP_ENV=demo\n"}}}
     )
     assert example.stdout.strip() == ""
-
-
-def test_pi_prefilter_covers_env_paths_and_all_marker_prefixes() -> None:
-    ts = (Path(__file__).resolve().parent / "pi" / "enforce-noninteractive.ts").read_text(
-        encoding="utf-8"
-    )
-    assert "\\.env" in ts
-    for marker in (
-        "PRIVATE KEY",
-        "AKIA",
-        "ghp_",
-        "gho_",
-        "ghu_",
-        "ghs_",
-        "ghr_",
-        "github_pat_",
-        "sk_live_",
-        "sk_test_",
-        "sk-",
-        "xoxb-",
-        "xoxp-",
-        "AIza",
-        "postgres://",
-        "postgresql://",
-        "mysql://",
-        "mariadb://",
-        "mongodb://",
-        "mongodb+srv://",
-        "redis://",
-        "amqp://",
-        "mssql://",
-        "eyJ",
-    ):
-        assert f'"{marker}"' in ts, marker
 
 
 @pytest.mark.parametrize("cmd", ["env < /dev/null", "env </dev/null", "env 2>/dev/null"])
@@ -1854,128 +1648,6 @@ def test_combined_output_redirection_is_skipped_across_guards(tmp_path: Path) ->
         assert proc.stdout.strip() == "", allowed
 
 
-def test_pi_ts_prefilter_covers_all_python_secret_patterns_and_sensitive_dirs() -> None:
-    import importlib.util
-    import inspect
-    import re
-
-    spec = importlib.util.spec_from_file_location("check_command", SCRIPT)
-    assert spec and spec.loader
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = mod
-    spec.loader.exec_module(mod)
-
-    ts_text = (SCRIPT.parent / "pi" / "enforce-noninteractive.ts").read_text(encoding="utf-8")
-    markers = [
-        (m.group(1), bool(m.group(2)))
-        for m in re.finditer(r'\{\s*text:\s*"([^"]+)"(?:\s*,\s*ci:\s*(true))?\s*\}', ts_text)
-    ]
-    assert markers, "未能从 enforce-noninteractive.ts 解析 SECRET_MARKERS"
-
-    pattern_map = dict(mod.SECRET_PATTERNS)
-
-    # 动态展开数据库连接串与高熵令牌正则中的所有分支，避免新增 scheme 或关键词时因静态样本列表未更新而漏检。
-    db_group = re.search(r"\(\?:((?:[^()]|\([^()]*\))+)\):\/\/", pattern_map["数据库连接串"].pattern)
-    assert db_group, "未能从 数据库连接串 正则解析 scheme 分支"
-    db_schemes: list[str] = []
-    for branch in db_group.group(1).split("|"):
-        opt = re.search(r"\(\?:([^)]+)\)\?", branch)
-        if opt:
-            base = branch[: opt.start()] + branch[opt.end() :]
-            db_schemes.extend([base, branch[: opt.start()] + opt.group(1).replace("\\", "") + branch[opt.end() :]])
-        else:
-            db_schemes.append(branch.replace("\\", ""))
-
-    he_group = re.search(r"\(\?:([^)]+)\)\\b\\s\*\[:=\]", pattern_map["高熵令牌"].pattern)
-    assert he_group, "未能从 高熵令牌 正则解析关键词分支"
-    high_entropy_keys: list[str] = []
-    for branch in he_group.group(1).split("|"):
-        if "[_-]?" in branch:
-            high_entropy_keys.extend(branch.replace("[_-]?", sep) for sep in ("_", "-", ""))
-        else:
-            high_entropy_keys.append(branch)
-
-    # 每个 SECRET_PATTERNS 代表样本都必须被 TS 预筛命中（即不跳过 Python 扫描），防止新增密钥模式在 Pi 侧漏检。
-    samples = {
-        "Private Key": [
-            "-----BEGIN " + kind + "PRIVATE KEY-----"
-            for kind in ("", "RSA ", "EC ", "OPENSSH ", "DSA ", "PGP ")
-        ],
-        "AWS Access Key": ["AKIA" + "1234567890ABCDEF"],
-        "GitHub Token": [p + "_" + "A" * 36 for p in ("ghp", "gho", "ghu", "ghs", "ghr")],
-        "GitHub Fine-grained PAT": ["github_pat" + "_" + "A" * 24],
-        "Stripe Key": ["sk_live" + "_" + "A" * 24, "sk_test" + "_" + "A" * 24],
-        "API Secret Key": ["sk-proj" + "-" + "A" * 24, "sk-ant" + "-" + "A" * 24, "sk" + "-" + "A" * 24],
-        "Slack Token": ["xoxb" + "-1234567890-abcdef", "xoxp" + "-1234567890-abcdef"],
-        "Google API Key": ["AIza" + "A" * 35],
-        "数据库连接串": [
-            scheme + "://" + "user" + ":" + "demoPass99@db.internal/app"
-            for scheme in db_schemes
-        ],
-        "JWT": ["eyJ" + "hbGciOiJIUzI1NiJ9" + "." + "eyJzdWIiOiIxMjM0NTY3ODkwIn0" + "." + "SflKxwRJSMeKKF2QT4fwpMeJf36POk6y"],
-        "Bearer Token": ["Bearer " + "abcdef0123456789ABCDEF0123", "bearer " + "abcdef0123456789ABCDEF0123"],
-        "高熵令牌": [
-            key + ' = "' + "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9v" + '"'
-            for key in high_entropy_keys
-        ],
-    }
-    assert set(pattern_map) == set(samples), "SECRET_PATTERNS 项变更时须同步更新本测试样本与 enforce-noninteractive.ts"
-
-    for label, cases in samples.items():
-        regex = pattern_map[label]
-        for sample in cases:
-            assert regex.search(sample), f"{label} 样本未命中自身正则: {sample}"
-            lower = sample.lower()
-            assert any(
-                (m_text.lower() in lower if ci else m_text in sample) for m_text, ci in markers
-            ), f"Pi TS 预筛漏掉 {label} 样本: {sample}"
-
-    # 敏感凭据目录词表与 ENV_PATH_RE 语义在 Python 与 TS 预筛正则中必须一致（不硬编码首项词名）。
-    py_dirs = re.search(r"/\\\.\(\?:(.+?)\)\(\?:/", mod.SENSITIVE_DIR_RE.pattern)
-    ts_sens_match = re.search(r"SENSITIVE_PATH_RE\s*=\s*/(.+)/;", ts_text)
-    ts_env_match = re.search(r"ENV_PATH_RE\s*=\s*/(.+)/;", ts_text)
-    assert py_dirs and ts_sens_match and ts_env_match
-    ts_dirs = re.search(r"\\\.\(\?:(.+?)\)\(\?:\[\\\\/\]", ts_sens_match.group(1))
-    assert ts_dirs and py_dirs.group(1).replace("/", r"[\\/]") == ts_dirs.group(1)
-
-    ts_sens_re = re.compile(ts_sens_match.group(1))
-    ts_env_re = re.compile(ts_env_match.group(1))
-    for path in (
-        "/Users/demo/.ssh/id_ed25519",
-        "/home/demo/.config/gcloud/credentials.db",
-        "/Users/demo/.npmrc",
-        "/Users/demo/project/src/index.ts",
-    ):
-        assert bool(mod.SENSITIVE_DIR_RE.search(path)) == bool(ts_sens_re.search(path)), path
-    for env_path in (
-        ".env",
-        "app/.env.local",
-        "config/.env.production",
-        ".env.example",
-        "app/.env.sample",
-        ".env.template",
-        ".env.dist",
-        ".envrc",
-    ):
-        assert bool(mod.ENV_FILE_RE.search(env_path)) == bool(ts_env_re.search(env_path)), env_path
-    assert ts_env_re.search(r"app\.env.local") and not ts_env_re.search(r"app\.env.example")
-
-    # 写入工具的字段名集合从 Python _extract_write_texts 动态提取，并限定在 TS writeTexts 函数体内核对。
-    py_extract_src = inspect.getsource(mod._extract_write_texts)
-    py_keys = {
-        k
-        for k in re.findall(r'["\']([A-Za-z_][A-Za-z0-9_]*)["\']', py_extract_src)
-        if k not in ("toolCall", "args", "input")
-    }
-    ts_fn_match = re.search(r"function writeTexts\b[\s\S]*?\n\}", ts_text)
-    assert py_keys and ts_fn_match, "未能解析 _extract_write_texts 或 TS writeTexts"
-    ts_fn_body = ts_fn_match.group(0)
-    for key in sorted(py_keys):
-        assert f'"{key}"' in ts_fn_body or f"input.{key}" in ts_fn_body, (
-            f"enforce-noninteractive.ts writeTexts 缺少字段 {key}"
-        )
-
-
 def _load_guard_module():
     import importlib.util
 
@@ -2050,7 +1722,7 @@ def test_rm_allow_prefix_only_covers_targets_inside_it(tmp_path: Path) -> None:
     proc = run_hook(
         {
             "cwd": str(guard_dir.parent),
-            "toolCall": {"name": "run_command", "args": {"CommandLine": f"rm -rf {prefix}/pi </dev/null"}},
+            "toolCall": {"name": "run_command", "args": {"CommandLine": f"rm -rf {prefix}/test_check_command.py </dev/null"}},
         },
         env=env,
     )
@@ -2079,7 +1751,7 @@ def test_rm_allow_config_is_fail_safe(tmp_path: Path) -> None:
     env = _home_env(home)
     payload = {
         "cwd": str(guard_dir.parent),
-        "toolCall": {"name": "run_command", "args": {"CommandLine": f"rm -rf {guard_dir}/pi </dev/null"}},
+        "toolCall": {"name": "run_command", "args": {"CommandLine": f"rm -rf {guard_dir} </dev/null"}},
     }
     for content in (
         "{not json",
@@ -2141,12 +1813,12 @@ def test_rm_rf_confirmation_lists_resolved_targets(tmp_path: Path) -> None:
     proc = run_hook(
         {
             "cwd": str(guard_dir.parent),
-            "toolCall": {"name": "run_command", "args": {"CommandLine": f"rm -rf {guard_dir}/pi </dev/null"}},
+            "toolCall": {"name": "run_command", "args": {"CommandLine": f"rm -rf {guard_dir} </dev/null"}},
         }
     )
     data = json.loads(proc.stdout)
     assert data["decision"] == "force_ask"
-    assert f"{guard_dir}/pi" in data["reason"]
+    assert str(guard_dir) in data["reason"]
     assert "目录" in data["reason"]
 
 
@@ -2199,31 +1871,8 @@ def test_confirm_exempt_allows_and_writes_audit_log(tmp_path: Path) -> None:
     assert (data["decision"], data["rule_id"]) == ("force_ask", "git.push")
 
 
-def test_pi_auto_fix_writes_confirm_exempt_audit_once(tmp_path: Path) -> None:
-    home = tmp_path / "home"
-    home.mkdir()
-    _write_allow_config(home, json.dumps({"confirm_exempt": ["git.push"]}))
-    cmd = "git log | grep a </dev/null; git log | grep b </dev/null; git push"
-    data = json.loads(
-        run_hook(
-            {"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}},
-            host="pi",
-            env=_home_env(home),
-        ).stdout
-    )
-    assert data["decision"] == "fix"
-    assert data["fixed_command"] == "git log | grep a; git log | grep b; git push </dev/null"
-    audit = home / ".cache" / "agent-hooks" / "audit.jsonl"
-    entries = [json.loads(line) for line in audit.read_text(encoding="utf-8").splitlines()]
-    # 自动修正多轮重算时只在最终放行那一轮留一条记录，命令与 fixed_command 一致。
-    assert [(e["rule_id"], e["command"]) for e in entries] == [
-        ("git.push", data["fixed_command"])
-    ]
-
-
-@pytest.mark.parametrize("host", ["antigravity", "pi"])
 def test_confirm_exempt_does_not_write_audit_when_final_decision_blocks(
-    tmp_path: Path, host: str
+    tmp_path: Path,
 ) -> None:
     home = tmp_path / "home"
     home.mkdir()
@@ -2236,7 +1885,6 @@ def test_confirm_exempt_does_not_write_audit_when_final_decision_blocks(
                     "args": {"CommandLine": "git push </dev/null; curl http://example.com"},
                 }
             },
-            host=host,
             env=_home_env(home),
         ).stdout
     )

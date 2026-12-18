@@ -352,11 +352,6 @@ def test_passed_with_nonzero_agent_exit_and_sync_check_branches(tmp_path):
     assert "partial\treuse-slug\t1/1\t1/1\t-" in proc.stdout
 
     env = {**os.environ, "HOME": str(tmp_path)}
-    no_host = run_cli("--tasks", "reuse-slug", "--agent", ": {prompt}", env=env)
-    assert no_host.returncode != 0
-    assert "未检测到已安装宿主" in no_host.stderr and "--skip-sync-check" in no_host.stderr
-
-    (tmp_path / ".pi" / "agent").mkdir(parents=True)
     drift = run_cli("--tasks", "reuse-slug", "--agent", ": {prompt}", env=env)
     assert drift.returncode != 0
-    assert "宿主同步校验未通过" in drift.stderr and "install.py --all --apply" in drift.stderr
+    assert "规则同步校验未通过" in drift.stderr and "install.py --all --apply" in drift.stderr

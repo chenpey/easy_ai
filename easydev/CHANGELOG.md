@@ -2,6 +2,20 @@
 
 版本变更记录。最近一次更新见 [README](README.md)。
 
+## 2.38.0 更新说明（2026-12-18）
+
+仅支持 DSH 的规则与技能压缩：去掉其它宿主适配与构建期分支，按全局规则去重、拆分角色与低频审查专档，并精简 easyagy 入口；保留 easyagy 作为 DSH 内的可选只读 Gemini 设计/审查工具。
+
+- **单宿主安装**（`scripts/sync-manifest.json`、`scripts/install.py`）：清单升 v2，删除 `hosts`/`links` 与 `--hosts`；固定安装 `~/.dsh/AGENTS.md` 软链与共享 `~/.agents/skills`。删除 Pi/Antigravity/Codex 规则与适配器，`agent-hooks/check_command.py` 收敛为无宿主参数的通用守卫（移除 Pi 自动回写与 Antigravity sleep 规则）。
+- **去重复述**（`easydev/SKILL.md`、`references/roles.md`）：`quick` 核心只保留技能增量与 `AGENTS.md` 指针；新增 `references/standalone.md` 兜底；按 `role-dev.md`、`role-review.md`、`role-design.md` 拆分角色，子代理只读本角色文件；`triage.md` 的尝试预算指向 §1。
+- **DSH 环境**（`environment.md`、`workspace.md`、`easyresearch/SKILL.md`、`easyagy/SKILL.md`）：删除 Pi/Antigravity/Codex 说明；DSH 派发用 `subagent` 新上下文，`subagent_fork` 只算隔离受限；EasyResearch 内联 DSH 工具并删除 `references/host-adaptation.md`。
+- **按需专档**（`review.md` 拆分 `audit.md`、`untrusted-code.md`）：常规审查不加载全仓审计、瘦身审计与不可信代码隔离细则；普通审查页 6553→5404 B。
+- **easyagy 入口减法**（`easyagy/SKILL.md`）：删参数表、退出码表与底层隔离机制，只保留调用姿势、不可覆盖红线与终态判定；8015→5094 B。
+- **门禁与预算**（`scripts/check.sh`、脑图）：`EASYDEV_MAX_SIZE` 5350→4000 B；总量上限维持 55200 B（拆分/兜底后实测 55138 B）；normal 并发 31400→24500 B、full 并发 49400→41200 B，新增角色文件与冷页单页棘轮；Easyagy SKILL 上限 5300 B；移除多宿主 frontmatter 与 EasyResearch references 预算，改为去重、单宿主与专档红线检查。
+- **测试**：`scripts/test_install.py` 重写为单宿主安装契约；`smoke-install.sh` 去掉宿主软链；`check_command` host 模式测试与 Pi TS 测试移除；bench 同步校验去掉宿主探测。
+- **验证**：`bash scripts/check.sh` 全项通过（§11 pytest **401 项**）；`bash scripts/smoke-install.sh` 通过；`easyagy/tests/test_easyagy.py` 97 项通过。
+- **版本串**：2.38.0 同步 `easydev/SKILL.md`、`easydev/README.md`、脑图 alt/标题与眉标、根 `README.md` 与本段；Easyagy 0.7.0 与 EasyResearch 1.3.0 同步各自 SKILL/README 与根 README。
+
 ## 2.37.0 更新说明（2026-12-18）
 
 修正 easyagy 只读桥接的模型族/档位写法：`model` 只写模型族，不再携带 `-high` 等档位后缀；档位只由 `reasoning_effort`（easyagy runner 的 `--effort`）负责，并在 EasyDev 配置校验与 easyagy runner 两层拒绝旧的后缀写法。按中版本升级：EasyDev 2.36.0→2.37.0，Easyagy 0.5.2→0.6.0。

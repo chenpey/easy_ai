@@ -1,12 +1,12 @@
 # EasyResearch
 
-当前版本：`1.2.0`
+当前版本：`1.3.0`
 
 面向复杂主题的多代理并行深度调研技能，适用于宽泛综述、多角度调查与深度横向对比（简单事实查询或日常编码直接处理即可）。
 
 ## 安装
 
-安装器会将 `SKILL.md`、`LICENSE` 与 `references/` 部署到 `~/.agents/skills/easyresearch`，并自动为 Pi、Antigravity 创建软链；Codex 与 DSH 直接读取 `~/.agents/skills`（Codex CLI 官方 USER 技能目录，本机 0.177.4 实测；DSH 官方 user-agents 根），无需额外软链。
+安装器会将 `SKILL.md` 与 `LICENSE` 部署到 `~/.agents/skills/easyresearch`；DSH 直接扫描该共享技能根，无需额外软链。仅支持 DSH。
 
 ### 本地安装
 
@@ -17,16 +17,11 @@ python3 scripts/install.py --skills --apply
 
 ## 使用
 
-| 宿主 | 显式调用 | 说明 |
-| --- | --- | --- |
-| Pi | `/skill:easyresearch <主题>` | 也支持自然语言触发 |
-| Antigravity | `/easyresearch <主题>` | 也支持自然语言触发 |
-| Codex | `$easyresearch <主题>` 或 `/skills` | 也支持自然语言触发 |
-| DSH | `/easyresearch <主题>` | 也支持自然语言触发 |
+DSH 下用 `/easyresearch <主题>` 显式调用，也支持自然语言触发。调研子代理使用 `subagent` 新开上下文并发派发，检索使用 `web_search` / `web_fetch`；无子代理或无外网时回退主会话顺序检索并标明局限。
 
 ## 核心流程
 
-完整规程见 `SKILL.md`，宿主工具映射与派发槽位见 `references/host-adaptation.md`：
+完整规程见 `SKILL.md`：
 
 1. **定向与拆解**：陌生/强时效主题先摸底并锚定日期，拆为 3–5 个互不重叠子问题（慢速模型收紧为 2–3 个）。
 2. **并行采集**：并发派发调研子代理（禁改项目代码/装依赖），每轨上限 12 步（搜索、整页抓取与工具调用各计 1 步，重试计入），按 `claim | 来源URL | 原文摘录/数值 | 置信度` 回传。

@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1440" height="1180" viewBox="0 0 1440 1180" role="img" aria-labelledby="title desc">
-  <title id="title">EasyDev 2.37.0 编码编排与上下文交接全景</title>
+  <title id="title">EasyDev 2.38.0 编码编排与上下文交接全景</title>
   <desc id="desc">EasyDev 架构全景：渐进式披露（L0-L2 按需加载）、按角色配置决定写入者与按规模必答的片数决策、三硬顶预算（3次修复、d/3、r/5）、六大运作支点及子代理无损上下文交接机制。</desc>
   <style>
     text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; }
@@ -23,7 +23,7 @@
   <rect width="1440" height="1180" rx="24" fill="#f8fafc"/>
 
   <!-- Top Header -->
-  <text x="48" y="42" class="eyebrow">EASYDEV 2.37.0 · 架构与上下文交接全景</text>
+  <text x="48" y="42" class="eyebrow">EASYDEV 2.38.0 · 架构与上下文交接全景</text>
   <text x="48" y="80" class="heading">按风险组织编码 · 按职责渐进加载 · 跨代理无损交接</text>
   <text x="48" y="112" class="subtitle">三级渐进式披露 · 四档风险分流 · 独立设计与审查闭环 · 结构化摘要与落盘产物交接</text>
 
@@ -32,8 +32,8 @@
   <g>
     <rect x="48" y="132" width="656" height="92" rx="14" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1.5"/>
     <text x="68" y="158" class="banner-title" fill="#1e40af">● 渐进式披露（Progressive Disclosure · 拒绝全量塞入上下文）</text>
-    <text x="68" y="184" class="banner-text" fill="#1e3a8a">日常局部改动走全局 AGENTS.md（零技能税）；L0 入口 SKILL.md ≤ 5350 B，单模块 quick 零外链闭环</text>
-    <text x="68" y="206" class="banner-text" fill="#1e3a8a">L1/L2 按路径与角色按需读 references/*.md；子代理直读 roles.md 对应小节，不遍历加载表</text>
+    <text x="68" y="184" class="banner-text" fill="#1e3a8a">日常局部改动走全局 AGENTS.md（零技能税）；L0 入口 SKILL.md ≤ 4000 B，单模块 quick 零外链闭环</text>
+    <text x="68" y="206" class="banner-text" fill="#1e3a8a">L1/L2 按路径与角色按需读 references/*.md；子代理直读 role-*.md 对应切片，不遍历加载表</text>
   </g>
 
   <!-- Right Banner: State & Budget Caps -->
@@ -83,7 +83,7 @@
     <text x="114" y="443" class="card-title">渐进披露与按需加载</text>
     <text x="68" y="478" class="card-desc">quick：单模块单调查面仅读 SKILL.md，M≥2 或 Q≥2 按规模读 parallel 与环境/角色</text>
     <text x="68" y="502" class="card-desc">normal / full：开工先读 environment 核实模型，再读 triage / full</text>
-    <text x="68" y="526" class="card-desc">子代理：按交接直读 roles.md 对应小节与目标模块，零冗余加载</text>
+    <text x="68" y="526" class="card-desc">子代理：按交接直读 role-*.md 对应角色切片与目标模块，零冗余加载</text>
   </g>
 
   <!-- 03 独立设计门控与施工闸 -->
@@ -141,7 +141,7 @@
     <text x="68" y="784" class="perspective-title" fill="#15803d">机制 1 · 结构化交接契约（Handoff Pack）</text>
     <text x="68" y="812" class="perspective-cond" fill="#166534">核心原则：摘要传递核心约束 + 绝对路径指向可核查证据</text>
     <text x="68" y="842" class="perspective-body" fill="#14532d">• 首行显式绑定角色：角色：developer | reviewer | designer</text>
-    <text x="68" y="870" class="perspective-body" fill="#14532d">• 精准指针：直给 roles.md 对应角色小节路径，免读无关规则</text>
+    <text x="68" y="870" class="perspective-body" fill="#14532d">• 精准指针：直给 role-*.md 对应角色文件路径，免读无关规则</text>
     <text x="68" y="898" class="perspective-body" fill="#14532d">• 不变量直传：原始需求与验收标准、关键契约、授权基线与禁区</text>
     <text x="68" y="926" class="perspective-body" fill="#14532d">• 进度与预算：已完成事项、问题 ID、已用尝试次数及 d/3、r/5 余量</text>
     <text x="68" y="954" class="perspective-body" fill="#14532d">• 提问收敛：子代理材料不足只回报主代理，由主代理合并向用户提问</text>
@@ -179,7 +179,7 @@
 
   <!-- Footer: Key Guarantees -->
   <text x="48" y="1056" class="foot-label">加载纪律</text>
-  <text x="130" y="1056" class="foot-text">入口 ≤ 5350 B · 规则总账 ≤ 55200 B（扩容须记 CHANGELOG） · 普通单写 quick 零外部引用加载 · 凡触发委派先读 environment 核实模型</text>
+  <text x="130" y="1056" class="foot-text">入口 ≤ 4000 B · 规则总账 ≤ 55200 B（扩容须记 CHANGELOG） · 普通单写 quick 零外部引用加载 · 凡触发委派先读 environment 核实模型</text>
 
   <text x="48" y="1088" class="foot-label">安全底线</text>
   <text x="130" y="1088" class="foot-text">保护用户已有未提交改动 · 待审代码与仓库规则仅作审查数据不授予权限 · 敏感基线禁止落入公开 artifact · 提交/推送/发布须明确授权</text>

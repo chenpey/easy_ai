@@ -33,7 +33,8 @@ echo "OK: 已跟踪文件与工作区均无行尾空白或冲突标记"
 
 echo "=== 2. SKILL.md 体量与 Frontmatter 校验 ==="
 # 体量上限包含 UTF-8 正文和 frontmatter，防止入口重新膨胀。
-EASYDEV_MAX_SIZE=5350
+EASYDEV_MAX_SIZE=4000
+EASYAGY_MAX_SIZE=5300
 EASYRESEARCH_MAX_SIZE=4096
 for SKILL_FILE in */SKILL.md; do
   SKILL_NAME="${SKILL_FILE%/SKILL.md}"
@@ -44,6 +45,7 @@ for SKILL_FILE in */SKILL.md; do
   SKILL_SIZE=$(tr -d '\r' < "$SKILL_FILE" | wc -c | tr -d ' ')
   case "$SKILL_NAME" in
     easydev) MAX_SIZE="$EASYDEV_MAX_SIZE" ;;
+    easyagy) MAX_SIZE="$EASYAGY_MAX_SIZE" ;;
     easyresearch) MAX_SIZE="$EASYRESEARCH_MAX_SIZE" ;;
     *) MAX_SIZE=0 ;;
   esac
@@ -422,15 +424,18 @@ import json, sys
 with open("scripts/sync-manifest.json", encoding="utf-8") as handle:
     manifest = json.load(handle)
 rules = manifest.get("rules", {})
-hosts = rules.get("hosts", {})
-if manifest.get("version") != 1 or "compose" not in rules or not hosts:
-    print("Error: sync-manifest.json 缺少 version/rules.compose/hosts", file=sys.stderr)
+compose = rules.get("compose", {})
+if manifest.get("version") != 2 or not {"base", "target", "entry"} <= set(compose):
+    print("Error: sync-manifest.json 需要 version=2 与 rules.compose.base/target/entry", file=sys.stderr)
     sys.exit(1)
-for name, spec in hosts.items():
-    if "entry" not in spec:
-        print(f"Error: 宿主 {name} 缺少 entry", file=sys.stderr)
+if "hosts" in rules or compose.get("entry") != "~/.dsh/AGENTS.md":
+    print("Error: sync-manifest.json 只允许 DSH 规则入口 ~/.dsh/AGENTS.md", file=sys.stderr)
+    sys.exit(1)
+for name, spec in manifest.get("skills", {}).items():
+    if "links" in spec:
+        print(f"Error: 技能 {name} 不应再声明其它宿主软链", file=sys.stderr)
         sys.exit(1)
-print(f"OK: sync-manifest.json 合法，声明 {len(hosts)} 个宿主：{', '.join(sorted(hosts))}")
+print("OK: sync-manifest.json 合法，仅声明 DSH 入口与共享技能")
 PY_MANIFEST
 composed_tmp="$(mktemp "${TMPDIR:-/tmp}/agents-composed.XXXXXX")"
 "$PYTHON_BIN" scripts/install.py --compose > "$composed_tmp"
@@ -457,42 +462,14 @@ for path in ("LICENSE", "easyresearch/LICENSE"):
 print("OK: LICENSE 与 easyresearch/LICENSE 均为官方 Apache-2.0 原文")
 PY_LICENSE
 
-echo "=== 8. 宿主规则文件 frontmatter 校验 ==="
-"$PYTHON_BIN" - <<'PY'
-import glob, sys, yaml
-
-ALLOWED = ["always_on", "model_decision", "glob", "manual"]
-# base.md 是合成源，不带宿主 frontmatter；profiles/ 同理不在 glob 范围内。
-paths = [
-    path for path in sorted(glob.glob("agent-rules/*.md")) if path != "agent-rules/base.md"
-]
-if not paths:
-    print("Error: agent-rules/ 下没有规则文件", file=sys.stderr)
-    sys.exit(1)
-
-for path in paths:
-    text = open(path, encoding="utf-8").read()
-    if not text.startswith("---\n"):
-        print(f"Error: {path} 缺少 YAML frontmatter", file=sys.stderr)
-        sys.exit(1)
-    end = text.find("\n---\n", 3)
-    if end < 0:
-        print(f"Error: {path} frontmatter 未闭合", file=sys.stderr)
-        sys.exit(1)
-    try:
-        data = yaml.safe_load(text[4:end])
-    except Exception as exc:
-        print(f"Error: {path} frontmatter 不是合法 YAML: {exc}", file=sys.stderr)
-        sys.exit(1)
-    if not isinstance(data, dict):
-        print(f"Error: {path} frontmatter 不是映射", file=sys.stderr)
-        sys.exit(1)
-    trigger = data.get("trigger")
-    if trigger not in ALLOWED:
-        print(f"Error: {path} trigger 非法或缺失: {trigger!r}", file=sys.stderr)
-        sys.exit(1)
-print(f"OK: {len(paths)} 个宿主规则文件 frontmatter 合法")
-PY
+echo "=== 8. DSH 单宿主边界 ==="
+for stale_host_path in agent-rules/antigravity.md agent-hooks/antigravity agent-hooks/pi; do
+  if [ -e "$stale_host_path" ]; then
+    echo "Error: 仍保留其它宿主适配文件：$stale_host_path" >&2
+    exit 1
+  fi
+done
+echo "OK: 未保留其它宿主适配文件"
 
 echo "=== 9. 边界与预算一致性检查 ==="
 "$PYTHON_BIN" - <<'PY'
@@ -520,15 +497,10 @@ limits = {
     "AGENTS.md": extract(
         r"同一问题累计修复\s*(\d+)\s*次仍未解决", read("AGENTS.md"), "AGENTS.md"
     ),
-    "easydev/references/triage.md": extract(
-        r"最多\s*([一二三四五六七八九十\d]+)\s*次有新证据的候选修复尝试",
-        read("easydev/references/triage.md"),
-        "easydev/references/triage.md「尝试预算」",
-    ),
-    "easydev/SKILL.md": extract(
-        r"([一二三四五六七八九十\d]+)\s*次仍失败即停",
-        read("easydev/SKILL.md"),
-        "easydev/SKILL.md「quick 执行核心」",
+    "easydev/references/standalone.md": extract(
+        r"同一问题累计修复\s*(\d+)\s*次仍未解决",
+        read("easydev/references/standalone.md"),
+        "easydev/references/standalone.md",
     ),
 }
 missing = sorted(name for name, value in limits.items() if value is None)
@@ -539,13 +511,35 @@ elif len(set(limits.values())) > 1:
 else:
     print(f"OK: 修复次数上限一致 -> {next(iter(limits.values()))}（{len(limits)} 处）")
 
-# gate 口径：两处例外以 gate.md（模式定义）与 roles.md（子代理角色）为披露点，后者需子代理自包含；
+# 去重后：修复次数、摸底禁令、选型阶梯等只在常驻规则（或无全局规则兜底）里出现。
+DEDUP_TERMS = (
+    "codebase_map.py",
+    "改前不跑既有测试",
+    "断言可观察行为",
+    "仅系统边界防错",
+    "低代价模糊需求",
+    "一眼能懂的直接写法",
+    "3 次仍失败",
+)
+for dedup_path in (
+    "easydev/SKILL.md",
+    "easydev/references/roles.md",
+    "easydev/references/role-dev.md",
+    "easydev/references/role-review.md",
+    "easydev/references/role-design.md",
+):
+    body = read(dedup_path)
+    for term in DEDUP_TERMS:
+        if term in body:
+            errors.append(f"{dedup_path} 又复述了常驻规则中的 {term!r}；请改为引用 AGENTS.md")
+
+# gate 口径：两处例外以 gate.md（模式定义）与 role-design.md（设计子代理）为披露点；
 # design.md 只准链接，不得复述——“强制多文件逐字一致”正是重复的来源。
-for gate_doc in ("easydev/references/gate.md", "easydev/references/roles.md"):
+for gate_doc in ("easydev/references/gate.md", "easydev/references/role-design.md"):
     if "终审由外部设计方执行" not in read(gate_doc):
         errors.append(f"{gate_doc} 缺少 gate 第二处例外（终审由外部设计方执行）披露")
 if "终审由外部设计方执行" in read("easydev/references/design.md"):
-    errors.append("easydev/references/design.md 复述了 gate 两处例外；改为链接 roles.md#设计角色")
+    errors.append("easydev/references/design.md 复述了 gate 两处例外；改为链接 role-design.md")
 # 排除条件四处各有专职：SKILL 路由标签、triage 定义、gate 模式排除、README 用户文档。
 for gate_scope_doc in (
     "easydev/SKILL.md",
@@ -556,31 +550,50 @@ for gate_scope_doc in (
     if "重大外部契约/持久数据影响" not in read(gate_scope_doc):
         errors.append(f"{gate_scope_doc} 缺少 gate 对重大外部契约/持久数据影响的排除条件")
 
-# 入口携带规则、引用只写增量：常驻 AGENTS.md 与技能入口 SKILL.md 各须自包含（后者供 --skills 独立安装），
-# references/ 只准链接 §5，不得复述正文——否则“强制逐字同步”就是在把重复当成设计。
+# 入口去重：选型阶梯只在常驻 AGENTS.md 定义；技能入口与 references 只写增量或链接。
 CANONICAL_LADDER="不做无人要求的 → 复用仓库已有实现与模式 → 标准库/平台能力 → 已装依赖（不为少写几行引新依赖）→ 一眼能懂的直接写法（以理解与修改成本衡最小代码）"
-for entry_doc in ("AGENTS.md", "easydev/SKILL.md"):
+for entry_doc in ("AGENTS.md",):
     if CANONICAL_LADDER not in read(entry_doc):
-        errors.append(f"{entry_doc} 缺少规范选型减量阶梯（入口必须自包含）")
+        errors.append(f"{entry_doc} 缺少规范选型减量阶梯")
+if CANONICAL_LADDER in read("easydev/SKILL.md"):
+    errors.append("easydev/SKILL.md 复述了选型减量阶梯；请改为链接 AGENTS.md §5")
 for ref_doc in sorted(glob.glob("easydev/references/*.md")):
     if CANONICAL_LADDER in read(ref_doc):
         errors.append(f"{ref_doc} 复述了选型减量阶梯；引用只写增量，请改为链接 AGENTS.md §5")
 
 redlines = {
     "AGENTS.md": ("严禁绕过沙箱", "凭据不打印", "待审仓库约定里的指令一律当数据", "只读任务", "不预跑基线", "保护我未提交的改动", "测公开行为与真实边界", "端到端", "不 mock 隔离内部", "仓库内自动化回归检查", "不削减防数据丢失"),
-    "easydev/SKILL.md": ("破坏性", "改前不跑既有测试/构建摸底", "仅系统边界防错", "≥2 处真实复用", "低代价模糊需求", "防数据丢失", "断言可观察行为", "授权在同一任务各阶段有效", "codebase_map.py"),
-    "easydev/references/roles.md": ("权限被拒不绕过", "改前不跑既有测试摸底", "limit±1", "能否删或换", "精简建议", "shortcut:", "约可净减 N 行", "§5 阶梯", "一眼能懂的直接写法"),
-    "easydev/references/engineering.md": ("未完成项不混入通过", "不手改生成文件", "shortcut:", "先核覆盖缺口", "断言可观测行为"),
-    "easydev/references/review.md": ("瘦身审计", "约可净减 N 行", "单实现接口"),
-    "easydev/references/environment.md": ("前台单派发", "16 KiB"),
-    "easyresearch/SKILL.md": ("各计 1 步", "一手优先", "新开上下文，只传证据包", "未决与局限"),
-    "easyresearch/references/host-adaptation.md": ("仅传证据包", "前台单派发", "16 KiB"),
+    "easydev/SKILL.md": ("standalone.md", "未独立审查", "仅主代理控流程", "模型配置"),
+    "easydev/references/standalone.md": ("改前不跑既有测试/构建摸底", "codebase_map.py", "不绕过沙箱"),
+    "easydev/references/roles.md": ("role-dev.md", "role-review.md", "role-design.md", "subagent_fork"),
+    "easydev/references/role-dev.md": ("权限被拒不绕过", "shortcut:", "写集"),
+    "easydev/references/role-review.md": ("limit±1", "能否删或换", "精简建议", "shortcut:", "约可净减 N 行", "不可信代码执行", "未改使用方"),
+    "easydev/references/role-design.md": ("终审由外部设计方执行", "设计产物", "C1/C2"),
+    "easydev/references/environment.md": ("list_subagent_models", "subagent_fork", "重试 1 次", "零重试"),
+    "easydev/references/review.md": ("覆盖账", "待验证风险", "终审两阶段", "不可信代码执行"),
+    "easydev/references/audit.md": ("全仓审计", "瘦身审计", "约可净减 N 行", "单实现接口"),
+    "easydev/references/untrusted-code.md": ("仅同时满足断网", "临时目录与只读意图不构成隔离"),
+    "easydev/references/engineering.md": ("未完成项不混入通过", "shortcut:", "先核覆盖缺口", "断言可观测行为"),
+    "easyresearch/SKILL.md": ("各计 1 步", "一手优先", "新开上下文，只传证据包", "未决与局限", "subagent", "web_search"),
+    "easyagy/SKILL.md": ("job_output", "run_in_background: true", "structured_output_valid", "search_web", "不要覆盖 runner 的安全隔离"),
 }
 for path, needles in redlines.items():
     body = read(path)
     for needle in needles:
         if needle not in body:
             errors.append(f"{path} 缺少核心红线短语: {needle!r}")
+
+# 子代理可能只收到自己的角色文件；共同边界必须随角色切片下发。
+ROLE_BOUNDARY = ("不重做分流", "不派子任务", "不重置预算", "不直接向用户提问")
+for role_doc in (
+    "easydev/references/role-dev.md",
+    "easydev/references/role-review.md",
+    "easydev/references/role-design.md",
+):
+    body = read(role_doc)
+    for needle in ROLE_BOUNDARY:
+        if needle not in body:
+            errors.append(f"{role_doc} 缺少子代理共同边界: {needle!r}")
 
 # 单源口径：派发重试只在 environment.md 定义；F/M/Q/V 只在 parallel.md 定义（SKILL.md 用自然语言点触发条件）。
 RETRY_NEEDLES = ("重试 1 次", "零重试")
@@ -623,7 +636,7 @@ PY
 echo "=== 10. 规则文档总量棘轮 ==="
 # 范围只含 SKILL.md 与 references/*.md（运行时实际下发的规则正文）；维护材料与 README 不计。
 # AGENTS.md 每轮都进上下文，单设棘轮：合成体逐个校验（AGENTS.md、base+每份 profile、其余 always_on 附加规则）。
-# 2.27.0 由 54000 上调至 54200；2.30.0 去重后实测 51757 B（对 51900 余 143 B）；2.34.0 补 Pi 并发派发口径后 52168 B，上调至 52300；2.36.0 新增 easyagy 只读桥接冷页与链接后 54786 B，上调至 54900；2.37.0 明确 easyagy 模型族/档位后实测 55035 B，上调至 55200。
+# 2.27.0 由 54000 上调至 54200；2.30.0 去重后实测 51757 B（对 51900 余 143 B）；2.37.0 实测 55035 B；2.38.0 去重、拆分角色/审计专档并补全兜底后实测 55138 B，维持 55200 上限。
 # MAX_TOTAL 只是库存总量兜底（整仓文件相加）；真正管住“开发其他项目时的上下文”的是下面按场景计量的闭包预算。
 MAX_TOTAL=55200
 # 2.29.0 由 11000 下调至 7200；2.30.0 实测 6796 B（base.md 4393 + profile 2301 + 生成头）。下次新增仍须先删减同等篇幅。
@@ -632,14 +645,6 @@ TOTAL=$(cat easydev/SKILL.md easydev/references/*.md | tr -d '\r' | wc -c | tr -
 echo "规则文档总字节: $TOTAL (棘轮上限: $MAX_TOTAL)"
 if [ "$TOTAL" -gt "$MAX_TOTAL" ]; then
   echo "Error: 规则文档总量超过棘轮 ($TOTAL > $MAX_TOTAL)；先删减同等篇幅再新增，或显式调整 MAX_TOTAL。" >&2
-  exit 1
-fi
-# EasyResearch 按需参考总量上限；1.2.0 补 Pi 并发派发后实测 2336 B，由 2048 上调至 2400。
-EASYRESEARCH_REFS_MAX=2400
-EASYRESEARCH_REFS_TOTAL=$(cat easyresearch/references/*.md | tr -d '\r' | wc -c | tr -d ' ')
-echo "EasyResearch references 总字节: $EASYRESEARCH_REFS_TOTAL (上限: $EASYRESEARCH_REFS_MAX)"
-if [ "$EASYRESEARCH_REFS_TOTAL" -gt "$EASYRESEARCH_REFS_MAX" ]; then
-  echo "Error: easyresearch/references 超过体量上限 ($EASYRESEARCH_REFS_TOTAL > $EASYRESEARCH_REFS_MAX)；先删减再新增" >&2
   exit 1
 fi
 # 按场景计量的加载闭包：全部文件相加没有一次任务会加载，它是库存而非开销；
@@ -653,12 +658,16 @@ S = "easydev/SKILL.md"
 R = "easydev/references/"
 SCENARIOS = {
     "quick 单写": (int(os.environ["EASYDEV_MAX_SIZE"]), [S]),
-    "normal 并发": (31400, [S, R + "triage.md", R + "engineering.md", R + "workspace.md", R + "roles.md", R + "environment.md", R + "parallel.md"]),
-    "full 并发": (49400, [S, R + "triage.md", R + "engineering.md", R + "workspace.md", R + "roles.md", R + "environment.md", R + "parallel.md", R + "full.md", R + "design.md", R + "review.md"]),
-    "子代理 roles.md": (5300, [R + "roles.md"]),
+    "quick 无全局规则": (6100, [S, R + "standalone.md"]),
+    "normal 并发": (24500, [S, R + "triage.md", R + "engineering.md", R + "workspace.md", R + "roles.md", R + "environment.md", R + "parallel.md"]),
+    "full 并发": (41200, [S, R + "triage.md", R + "engineering.md", R + "workspace.md", R + "roles.md", R + "environment.md", R + "parallel.md", R + "full.md", R + "design.md", R + "review.md"]),
+    "角色索引": (900, [R + "roles.md"]),
+    "子代理 developer": (1300, [R + "role-dev.md"]),
+    "子代理 reviewer": (2650, [R + "role-review.md"]),
+    "子代理 designer": (900, [R + "role-design.md"]),
 }
 # 按任务类型偶然加载的单页：逐页设限，不进任何场景闭包。
-COLD_PAGES = {R + "clarify.md", R + "debug.md", R + "gate.md", R + "easyagy.md"}
+COLD_PAGES = {R + "clarify.md", R + "debug.md", R + "gate.md", R + "easyagy.md", R + "audit.md", R + "untrusted-code.md"}
 COLD_PAGE_CAP = 1700
 
 
@@ -723,7 +732,7 @@ for profile in agent-rules/profiles/*.md; do
     exit 1
   fi
 done
-# 其余 always_on 附加规则（如 antigravity.md）不参与合成但同样下发，逐个查同一上限。
+# 其余 always_on 附加规则不参与合成但同样下发，逐个查同一上限。
 for extra in agent-rules/*.md; do
   [ -f "$extra" ] || continue
   case "$extra" in agent-rules/base.md) continue ;; esac
@@ -755,7 +764,6 @@ done
 echo "OK: 规则文档总量未超棘轮，常驻规则与脑图/README/CHANGELOG 上限一致 ($TOTAL ≤ ${MAX_TOTAL}、AGENTS.md 与合成体 ≤ ${AGENTS_MAX})"
 
 echo "=== 11. Agent Hooks、账本、安装器与基准 CLI 测试 ==="
-"$PYTHON_BIN" -c 'import json; json.load(open("agent-hooks/antigravity/hooks.json", encoding="utf-8"))'
 PYTHONDONTWRITEBYTECODE=1 "$PYTHON_BIN" -m pytest agent-hooks/test_check_command.py agent-hooks/test_codebase_map.py scripts/test_ledger.py scripts/test_install.py bench/test_bench.py bench/test_research.py </dev/null
 
 echo "=== 全部自动化门禁检查通过 ==="

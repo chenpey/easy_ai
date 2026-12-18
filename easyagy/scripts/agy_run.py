@@ -1898,6 +1898,14 @@ def build_parser() -> argparse.ArgumentParser:
         prog="agy_run.py",
         description="Run a read-only Antigravity CLI (agy) design/review job with "
         "streamed progress and a hard timeout.",
+        epilog=(
+            "Exit codes: 0 = valid structured success; 1 = startup/NO_RESULT/template or "
+            "schema error/artifact write or internal error; 2 = argument/brief/cwd/run-dir "
+            "validation (no artifacts); 3 = provider non-success/init permission protocol "
+            "error/malformed or invalid structured_output; 124 = timeout; 129/130/143 = "
+            "canceled by SIGHUP/SIGINT/SIGTERM. Publication order: meta.json then final.json "
+            "(the commit point); a lone meta.json is not a result."
+        ),
     )
     parser.add_argument("--mode", choices=("design", "review"), required=True)
     brief = parser.add_mutually_exclusive_group(required=True)

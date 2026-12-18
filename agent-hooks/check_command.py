@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""Pre-execution guardrail shared across AI coding harnesses (Python 3.9+ compatible).
+"""Standalone pre-execution guardrail for DSH command/write payloads (Python 3.9+ compatible).
 
-Enforces deterministic rules from AGENTS.md / antigravity.md:
+Enforces deterministic rules from AGENTS.md:
 - Non-interactive stdin closure (`</dev/null`, on the pipeline head only) & blocking interactive
   command denial; commands that provably do not read stdin are exempt (a trailing path argument for
   `grep`/`rg`/`sed`/`awk`/`jq`, read-only `git` subcommands, `pytest`). A `</dev/null` on a later pipe
   stage that reads stdin severs the pipe there and is denied outright (`stdin.pipe_truncated`) — a
   misplaced redirect has exactly one fix, so it never asks the user. A top-level stdin hit carries
-  the full repaired command in `reason` and `fixed_command` (hosts that can rewrite the tool input,
-  i.e. Pi, apply it after re-checking); recursive fragments never get a top-level rewrite.
+  the full repaired command in `reason` and `fixed_command` (the caller may rewrite the tool input
+  and re-check it); recursive fragments never get a top-level rewrite.
 - High-impact Git / destructive `rm -rf` confirmation (`force_ask`); recursive deletes are
   auto-allowed only for bounded rebuildable targets (temp dirs, cache/build outputs, empty dirs,
   clean `.gitignore`d trees, clean tracked files). A leading `~` is expanded against HOME before
@@ -21,7 +21,6 @@ Enforces deterministic rules from AGENTS.md / antigravity.md:
 - Secret / credential scanning on writes, commands, `.env` reads and `git commit` staged diffs (`deny` / `force_ask`)
 - Publish / cloud destroy confirmation (`force_ask`)
 - Hard timeout enforcement on network / probe commands (`deny`)
-- Shell `sleep` prohibition on Antigravity (`deny`)
 - Sensitive credential directory access confirmation (`force_ask`)
 - Inline `python -c` / `node -e` literal pre-filter for `.env` and credential paths (`force_ask`)
 - `ledger.py extend` (budget cap raise) confirmation (`force_ask`)
@@ -57,12 +56,8 @@ class Decision(NamedTuple):
     reason: str
     rule_id: str
     category: str
-    # 可直接执行的修复版命令；宿主支持改写入参时用它替换原命令，否则只写进 reason 供模型照抄。
+    # 可直接执行的修复版命令；调用方可用它改写命令并复检，否则只写进 reason 供模型照抄。
     fixed_command: str = ""
-
-
-# Pi 宿主自动修正 `</dev/null` 写法的轮次上限：每轮都按修好的命令重算，收敛不了就交回原判定。
-PI_FIX_ROUNDS = 8
 
 
 def _deny(reason: str, rule_id: str, category: str) -> Decision:
@@ -1427,7 +1422,7 @@ def _apply_confirm_exempt(
 
 
 def _flush_exempt_audits(pending_audits: List[Tuple[Decision, str, str]]) -> None:
-    """把一轮评估收集到的豁免审计统一落盘（Pi 多轮自动修正只保留最终放行那一轮的记录）。"""
+    """把一轮评估收集到的豁免审计统一落盘，仅在最终放行时写入。"""
     for decision, cmd, cwd in pending_audits:
         _audit_exempt(decision, cmd, cwd)
 
@@ -1817,7 +1812,6 @@ def _inline_code_hit(base: str, args: List[str]) -> bool:
 def evaluate_command(
     cmd: str,
     cwd: str,
-    host: str,
     check_stdin: bool = True,
     report_fix: bool = True,
     tilde_known: bool = True,
@@ -1830,8 +1824,7 @@ def evaluate_command(
     `report_fix=False` 用于递归进来的内层片段（子 shell、`sh -c`、`$(...)`）：那里拼出的修复命令只是
     内层片段，拿它替换整条命令会丢掉外层包装（`bash -c '…'`、`echo $(…)`），因此不附 `fixed_command`。
     `tilde_known=False` 表示外层已改写 HOME 或换用户执行，`~` 不再静态展开，递归片段继承该标记。
-    `pending_audits` 收集 `confirm_exempt` 的审计记录；由 evaluate_payload 在最终允许执行时统一落盘，
-    避免 Pi 自动修正的多轮重算重复写同一命令的豁免日志。
+    `pending_audits` 收集 `confirm_exempt` 的审计记录；由 evaluate_payload 在最终允许执行时统一落盘。
     """
     stripped = cmd.strip()
     if not stripped:
@@ -1844,7 +1837,6 @@ def evaluate_command(
         return evaluate_command(
             group_inner,
             cwd=cwd,
-            host=host,
             check_stdin=check_stdin,
             report_fix=False,
             tilde_known=tilde_known,
@@ -1896,7 +1888,6 @@ def evaluate_command(
                 evaluate_command(
                     inner,
                     cwd=cwd,
-                    host=host,
                     check_stdin=False,
                     report_fix=False,
                     tilde_known=tilde_known,
@@ -1914,7 +1905,6 @@ def evaluate_command(
                 evaluate_command(
                     unwrapped,
                     cwd=cwd,
-                    host=host,
                     check_stdin=check_stdin,
                     report_fix=False,
                     tilde_known=tilde_known,
@@ -1935,7 +1925,6 @@ def evaluate_command(
                 evaluate_command(
                     inner,
                     cwd=cwd,
-                    host=host,
                     check_stdin=False,
                     report_fix=False,
                     tilde_known=tilde_known,
@@ -2010,7 +1999,6 @@ def evaluate_command(
                         evaluate_command(
                             script,
                             cwd=cwd,
-                            host=host,
                             check_stdin=check_stdin and not seg_has_stdin and seg_idx == 0,
                             report_fix=False,
                             tilde_known=tilde_known and not QUOTED_TILDE_RE.search(seg),
@@ -2031,13 +2019,6 @@ def evaluate_command(
                 return _deny(
                     "禁止无批处理参数执行交互式 `top`（请用 `top -l 1`）。",
                     "interactive.top",
-                    "interactive",
-                )
-
-            if base == "sleep" and host == "antigravity":
-                return _deny(
-                    "禁止使用 shell `sleep` 作为定时器或轮询，请改用 `schedule` 或响应式等待。",
-                    "interactive.sleep",
                     "interactive",
                 )
 
@@ -2150,7 +2131,7 @@ def evaluate_command(
 
 
 def _extract_write_texts(payload: dict) -> Tuple[str, List[str]]:
-    """Extract (target_path, texts) for file write/edit tools across Antigravity & Pi."""
+    """Extract (target_path, texts) from common write/edit tool payload shapes."""
     args = payload.get("toolCall", {}).get("args")
     if not isinstance(args, dict):
         args = payload.get("input") if isinstance(payload.get("input"), dict) else {}
@@ -2189,7 +2170,7 @@ def _extract_command(payload: dict) -> str:
     return ""
 
 
-def evaluate_payload(payload: dict, host: str) -> Optional[Decision]:
+def evaluate_payload(payload: dict) -> Optional[Decision]:
     tool_name = str(
         (payload.get("toolCall") or {}).get("name")
         or payload.get("toolName")
@@ -2233,37 +2214,8 @@ def evaluate_payload(payload: dict, host: str) -> Optional[Decision]:
         return None
 
     cmd = _extract_command(payload)
-    auto_fix_rules = ("stdin.missing", "stdin.pipe_truncated")
     pending_audits: List[Tuple[Decision, str, str]] = []
-    decision = evaluate_command(
-        cmd, cwd=cwd, host=host, pending_audits=pending_audits
-    )
-    first_rule = decision.rule_id if decision is not None else ""
-    # Pi 的 tool_call 可改写入参：把 `</dev/null` 的写法修正后直接回写，省掉一轮往返与再错一次。
-    # 但 stdin 检查命中时后面的语句还没评估（`npm test && git push`），所以必须按修好的命令重算：
-    # 只有在“除了修正重定向之外没有任何其它判定”时才自动生效，否则交回那份判定（force_ask 照旧弹确认）。
-    for _ in range(PI_FIX_ROUNDS):
-        if (
-            host != "pi"
-            or decision is None
-            or decision.rule_id not in auto_fix_rules
-            or not decision.fixed_command
-        ):
-            if decision is None:
-                _flush_exempt_audits(pending_audits)
-            return decision
-        cmd = decision.fixed_command
-        pending_audits = []
-        decision = evaluate_command(cmd, cwd=cwd, host=host, pending_audits=pending_audits)
-        if decision is None:
-            _flush_exempt_audits(pending_audits)
-            return Decision(
-                "fix",
-                "已自动修正 `</dev/null` 的 stdin 写法后执行。",
-                first_rule,
-                "stdin",
-                cmd,
-            )
+    decision = evaluate_command(cmd, cwd=cwd, pending_audits=pending_audits)
     if decision is None:
         _flush_exempt_audits(pending_audits)
     return decision
@@ -2290,9 +2242,8 @@ def _emit(mode: str, decision: Optional[Decision]) -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Shared non-interactive & safety command check")
+    parser = argparse.ArgumentParser(description="Non-interactive & safety command check for DSH payloads")
     parser.add_argument("--mode", choices=("json", "exit2"), default="json")
-    parser.add_argument("--host", choices=("antigravity", "pi", "generic"), default="antigravity")
     args = parser.parse_args()
 
     try:
@@ -2300,7 +2251,7 @@ def main() -> int:
         payload = json.loads(raw) if raw.strip() else {}
         if not isinstance(payload, dict):
             return _emit(args.mode, _deny("Hook 输入必须是 JSON 对象（fail-closed）。", "hook.invalid_payload", "hook"))
-        return _emit(args.mode, evaluate_payload(payload, host=args.host))
+        return _emit(args.mode, evaluate_payload(payload))
     except Exception as exc:
         return _emit(args.mode, _deny(f"Hook 执行异常（fail-closed）：{exc}", "hook.error", "hook"))
 

@@ -5326,6 +5326,18 @@ def test_stop_process_reuses_group_term_deadline():
     assert elapsed < 1.0, elapsed
 
 
+def test_help_documents_exit_codes_and_publication_order():
+    help_text = " ".join(_runner_module().build_parser().format_help().split())
+    for needle in (
+        "Exit codes:",
+        "0 = valid structured success",
+        "124 = timeout",
+        "meta.json then final.json",
+        "a lone meta.json is not a result",
+    ):
+        assert needle in help_text, needle
+
+
 def load_tests(loader, standard_tests, pattern):
     suite = unittest.TestSuite()
     for name, fn in sorted(globals().items()):

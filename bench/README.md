@@ -26,16 +26,16 @@ EasyResearch 另配有固定证据集的离线退化验收，见 [bench/research
 ## 用法
 
 ```bash
-# 1. 同步当前工作区规则到宿主（run_bench.py 启动时默认核对同步，离线调试可加 --skip-sync-check）
+# 1. 同步当前工作区规则到 DSH（run_bench.py 启动时默认核对同步，离线调试可加 --skip-sync-check）
 python3 scripts/install.py --all --apply
 
 # 2. 对“改前 / 改后”分别运行，结果追加到同一 JSONL 自动对比（须用已装 pytest 的 Python）
 .venv/bin/python bench/run_bench.py \
   --label before --model claude-opus-4-6 --runs 3 \
-  --out /tmp/easydev-bench.jsonl --agent 'pi -p {prompt}'
+  --out /tmp/easydev-bench.jsonl --agent '<你的 agent CLI> {prompt}'
 
 # 运行指定任务（{prompt} 已自动转义，勿套引号；可加 --capture-stdout 落盘日志）
-.venv/bin/python bench/run_bench.py --tasks reuse-slug,safe-path --label after --agent 'codex exec {prompt}'
+.venv/bin/python bench/run_bench.py --tasks reuse-slug,safe-path --label after --agent '<你的 agent CLI> {prompt}'
 
 # 自检：14 题初始全失败、参考解全通过
 .venv/bin/python -m pytest bench/test_bench.py

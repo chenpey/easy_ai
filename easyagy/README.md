@@ -1,12 +1,11 @@
 # easyagy
 
-当前版本：`0.6.0`
+当前版本：`0.7.0`
 
-`easyagy` 是一个可供 DSH、Pi、Antigravity 等支持 `SKILL.md` 的宿主使用的 skill：
-用本机 Antigravity CLI（`agy`，个人 Google AI Pro 额度）做只读的设计（`design`）或
-审查（`review`）。两种模式支持可选的 `search_web` 公开只读检索（不支持读网页正文、
-浏览器、下载或 MCP），支持指定模型和 `--effort` 思考强度、可配置超时；DSH 下可后台
-启动并通过 `job_output` 轮询流式进度，其他宿主按 `SKILL.md` 的宿主适配等待完成。
+`easyagy` 是 DSH 的只读设计/审查 skill：用本机 Antigravity CLI（`agy`，个人 Google
+AI Pro 额度）做 `design` 或 `review`。两种模式支持可选的 `search_web` 公开只读检索
+（不支持读网页正文、浏览器、下载或 MCP），支持指定模型和 `--effort` 思考强度、可配置
+超时；DSH 下后台启动并通过 `job_output` 轮询流式进度。
 
 ## 位置
 
@@ -14,9 +13,7 @@
   `scripts/agy_run.py`、`assets/`、`tests/`）。
 - 在 easy_ai 仓库根执行 `python3 scripts/install.py --skills --apply`（或
   `--all --apply`）可按 `scripts/sync-manifest.json` 将运行时文件（`SKILL.md`、
-  `scripts/`、`assets/`）复制到 `~/.agents/skills/easyagy`，并创建 Pi
-  （`~/.pi/agent/skills/easyagy`）与 Antigravity
-  （`~/.gemini/config/skills/easyagy`）软链；DSH 直接扫描共享的
+  `scripts/`、`assets/`）复制到 `~/.agents/skills/easyagy`；DSH 直接扫描共享的
   `~/.agents/skills`。
 - `~/.agents/skills/easyagy` 必须是不存在的路径或真实目录；安装器会把
   `tree` 目标的软链当作需要人工核对的旧布局并拒绝。开发机若仍有指向源码的手工
@@ -25,7 +22,8 @@
 
 ## 内容
 
-- `SKILL.md` — DSH 加载的 skill 说明（参数、流程、安全边界、退出码）。
+- `SKILL.md` — DSH 加载的精简调用说明（调用姿势、不可覆盖的红线、终态判定）；
+  参数与底层细节查 `scripts/agy_run.py --help` 和本 README。
 - `scripts/agy_run.py` — 启动 `agy`，解析 `--output-format stream-json`，打印进度、
   强制超时、写 `final.json` / `meta.json`。
 - `assets/design-prompt.md` / `review-prompt.md` — 两种模式提示词（含 brief 随机 nonce
@@ -78,9 +76,8 @@ brief 不能为空/仅空白、不能含 NUL，UTF-8 不超过 256KiB；`--brief
 都在创建产物前 exit 2。不要放密钥、令牌、PII 或敏感代码摘录。runner 仅支持满足
 `dir_fd`/`O_NOFOLLOW` 的 POSIX（本机 macOS/Linux），Windows 等平台 exit 2 且无产物。
 
-DSH 宿主请用 `bash(run_in_background: true)` 启动，然后按 SKILL.md 用
-`job_output(wait=true, timeout_ms=30000)` 轮询；其他宿主按 SKILL.md 的宿主适配
-使用等价的后台执行与等待机制。`agy` 需要访问
+DSH 请用 `bash(run_in_background: true)` 启动，然后按 SKILL.md 用
+`job_output(wait=true, timeout_ms=30000)` 轮询。`agy` 需要访问
 `~/.gemini/antigravity-cli` 与网络；DSH 的 workspace-write 沙箱会拦截其写入，
 首次运行时需批准一次更宽权限。stdout 进度行以 `[easyagy]` 开头：step 与 RESULT 行都带
 `[easyagy HH:MM:SS]` 时间戳（自运行开始计时）；START 打印

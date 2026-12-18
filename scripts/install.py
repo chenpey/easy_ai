@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""声明式安装器：按宿主部署 Agent 规则与技能，支持校验、备份与回滚。
+"""DSH 声明式安装器：部署全局规则、钩子脚本与共享技能，支持校验、备份与回滚。
 
-宿主、源文件与目标路径全部由 `scripts/sync-manifest.json` 声明；新增宿主只需
-在清单里加一条，不再维护平行数组与下标特判。
+源文件与目标路径全部由 `scripts/sync-manifest.json` 声明。仅支持 DSH：规则入口
+固定软链到 DSH 的 AGENTS.md，技能装到共享的 ~/.agents/skills。
 """
 
 from __future__ import annotations
@@ -42,8 +42,8 @@ def load_manifest(script_dir: str) -> dict:
         sys.exit(f"Error: 缺少安装清单 {path}")
     with open(path, encoding="utf-8") as handle:
         data = json.load(handle)
-    if data.get("version") != 1:
-        sys.exit(f"Error: {path} 版本不受支持（预期 1）")
+    if data.get("version") != 2:
+        sys.exit(f"Error: {path} 版本不受支持（预期 2）")
     return data
 
 
@@ -70,7 +70,6 @@ def compose(base_text: str, profile_text: str) -> bytes:
 
 def build_actions(
     manifest: dict,
-    hosts: list[str],
     component: str,
     root: str,
     remote_base: str | None,
@@ -99,35 +98,14 @@ def build_actions(
                     "label": item["source"],
                 }
             )
-        for host in hosts:
-            host_spec = manifest["rules"]["hosts"][host]
-            actions.append(
-                {
-                    "kind": "symlink",
-                    "target": expand(host_spec["entry"]),
-                    "link": expand(spec["target"]),
-                    "label": f"{host} 规则入口",
-                }
-            )
-            for item in host_spec.get("files", []):
-                actions.append(
-                    {
-                        "kind": "file",
-                        "target": expand(item["target"]),
-                        "data": read_source(root, remote_base, item["source"]),
-                        "label": item["source"],
-                    }
-                )
-            if "hooks" in host_spec:
-                hooks = host_spec["hooks"]
-                actions.append(
-                    {
-                        "kind": "hooks",
-                        "target": expand(hooks["target"]),
-                        "data": read_source(root, remote_base, hooks["source"]),
-                        "label": f"{host} hooks",
-                    }
-                )
+        actions.append(
+            {
+                "kind": "symlink",
+                "target": expand(spec["entry"]),
+                "link": expand(spec["target"]),
+                "label": "DSH 规则入口",
+            }
+        )
     if component in ("skills", "all"):
         for name, spec in manifest["skills"].items():
             actions.append(
@@ -139,17 +117,6 @@ def build_actions(
                     "label": f"技能 {name}",
                 }
             )
-            for host in hosts:
-                link = spec.get("links", {}).get(host)
-                if link:
-                    actions.append(
-                        {
-                            "kind": "symlink",
-                            "target": expand(link),
-                            "link": expand(spec["target"]),
-                            "label": f"{host} 技能链接",
-                        }
-                    )
     return actions
 
 
@@ -172,23 +139,6 @@ def tree_files(action: dict) -> dict[str, str]:
         else:
             sys.exit(f"Error: 技能源文件不存在：{source}")
     return files
-
-
-def hooks_payload(action: dict) -> dict:
-    source = json.loads(action["data"])
-    if not isinstance(source, dict):
-        sys.exit(f"Error: hooks 源必须是 JSON 对象：{action['label']}")
-    target = action["target"]
-    current: dict = {}
-    if os.path.islink(target) or (os.path.lexists(target) and not os.path.isfile(target)):
-        raise ValueError(f"hooks 目标必须是普通文件：{target}")
-    if os.path.isfile(target):
-        with open(target, encoding="utf-8") as handle:
-            current = json.load(handle)
-        if not isinstance(current, dict):
-            raise ValueError(f"hooks 目标必须是 JSON 对象：{target}")
-    current.update(source)
-    return current
 
 
 def _sha256(data: bytes) -> str:
@@ -289,6 +239,13 @@ def _apply_tree(action: dict) -> None:
         path = os.path.join(target, relative)
         if os.path.isfile(path) and not os.path.islink(path) and _sha256(_read_bytes(path)) == recorded:
             os.unlink(path)
+            parent = os.path.dirname(path)
+            while parent != target and parent.startswith(target + os.sep):
+                try:
+                    os.rmdir(parent)
+                except OSError:
+                    break
+                parent = os.path.dirname(parent)
             print(f"REMOVE {shorten(path)}：上游已移除", file=sys.stderr)
         elif os.path.lexists(path):
             print(f"SKIP {shorten(path)}：本地已修改，保留", file=sys.stderr)
@@ -308,30 +265,9 @@ def check_action(action: dict) -> bool:
             return False
         with open(target, "rb") as handle:
             return handle.read() == action["data"]
-    if kind == "hooks":
-        if os.path.islink(target) or not os.path.isfile(target):
-            return False
-        try:
-            with open(target, encoding="utf-8") as handle:
-                stored = json.load(handle)
-        except (OSError, ValueError):
-            return False
-        source = json.loads(action["data"])
-        return isinstance(stored, dict) and all(stored.get(key) == value for key, value in source.items())
     if kind == "tree":
         return _check_tree(action)
     sys.exit(f"Error: 未知动作类型 {kind}")
-
-
-def host_installed(entry: str) -> bool:
-    """宿主根目录或其父级存在即视为已安装，避免向未安装宿主写文件。"""
-    home = os.path.expanduser("~")
-    probe = os.path.dirname(expand(entry))
-    while probe.startswith(home + os.sep) and probe != home:
-        if os.path.isdir(probe):
-            return True
-        probe = os.path.dirname(probe)
-    return False
 
 
 def run_check(actions: list[dict]) -> int:
@@ -345,7 +281,7 @@ def run_check(actions: list[dict]) -> int:
     if failures:
         print(f"Error: {failures} 个目标与清单不一致", file=sys.stderr)
         return 1
-    print("OK: 所有目标与清单一致；宿主是否实际加载未验证")
+    print("OK: 所有目标与清单一致；DSH 是否实际加载未验证")
     return 0
 
 
@@ -413,12 +349,6 @@ def apply_action(action: dict) -> None:
     os.makedirs(os.path.dirname(target) or ".", exist_ok=True)
     if action["kind"] == "file":
         write_file(target, action["data"])
-    elif action["kind"] == "hooks":
-        try:
-            payload = hooks_payload(action)
-        except ValueError as exc:
-            sys.exit(f"Error: {exc}")
-        write_file(target, (json.dumps(payload, ensure_ascii=False, indent=2) + "\n").encode())
     elif action["kind"] == "symlink":
         if os.path.lexists(target):
             remove_path(target)
@@ -455,11 +385,6 @@ def run_apply(actions: list[dict]) -> int:
             sys.exit(f"Error: {exc}")
         if action["kind"] == "tree":
             tree_files(action)
-        if action["kind"] == "hooks":
-            try:
-                hooks_payload(action)
-            except ValueError as exc:
-                sys.exit(f"Error: {exc}")
     backup_dir = create_backup(pending)
     for action in pending:
         apply_action(action)
@@ -547,7 +472,6 @@ def main() -> int:
     action.add_argument("--apply", action="store_const", const="apply", dest="action", help="备份后写入")
     action.add_argument("--rollback", nargs="?", const="latest", metavar="TIMESTAMP", help="回滚到最近或指定备份")
     parser.add_argument("--compose", action="store_true", help="将合成后的全局规则输出到 stdout")
-    parser.add_argument("--hosts", help="逗号分隔的宿主（默认只同步已安装宿主）")
     parser.add_argument("--profile", default="default", help="工程风格 profile 名（默认 default）")
     parser.add_argument("--source-root", default=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     parser.add_argument("--remote-base", help="源文件缺失时从该 URL 前缀下载")
@@ -569,30 +493,12 @@ def main() -> int:
         return run_rollback(args.rollback)
 
     component = args.component or "rules"
-    available = manifest["rules"]["hosts"]
-    if args.hosts:
-        hosts = [name.strip() for name in args.hosts.split(",") if name.strip()]
-        unknown = [name for name in hosts if name not in available]
-        if unknown:
-            sys.exit(f"Error: 未知宿主 {unknown}；可选：{sorted(available)}")
-    else:
-        hosts = [
-            name
-            for name, spec in available.items()
-            if host_installed(spec["entry"])
-        ]
-        if not hosts:
-            sys.exit(
-                "Error: 未检测到已安装宿主（~/.pi、~/.codex、~/.gemini、~/.dsh）；"
-                "用 --hosts 显式指定要同步的宿主"
-            )
-
-    actions = build_actions(manifest, hosts, component, root, args.remote_base, args.profile)
+    actions = build_actions(manifest, component, root, args.remote_base, args.profile)
     if component in ("skills", "all") and args.remote_base:
         for spec in manifest["skills"].values():
             if not os.path.isdir(os.path.join(root, spec["source"])):
                 sys.exit("Error: 远程模式只支持 --rules；技能安装请在本地仓库运行")
-    print(f"宿主：{', '.join(hosts)}；组件：{component}；动作：{'写入' if args.action == 'apply' else '核对'}")
+    print(f"组件：{component}；动作：{'写入' if args.action == 'apply' else '核对'}")
     if args.action == "apply":
         return run_apply(actions)
     return run_check(actions)
