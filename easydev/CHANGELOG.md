@@ -2,6 +2,18 @@
 
 版本变更记录。最近一次更新见 [README](README.md)。
 
+## 2.37.0 更新说明（2026-12-18）
+
+修正 easyagy 只读桥接的模型族/档位写法：`model` 只写模型族，不再携带 `-high` 等档位后缀；档位只由 `reasoning_effort`（easyagy runner 的 `--effort`）负责，并在 EasyDev 配置校验与 easyagy runner 两层拒绝旧的后缀写法。按中版本升级：EasyDev 2.36.0→2.37.0，Easyagy 0.5.2→0.6.0。
+
+- **配置校验**（`scripts/models.py`）：`easyagy/` 的 `model` 若以 `-low/-medium/-high/-xhigh/-max` 结尾即报配置错误，提示模型族与 `reasoning_effort` 分开写；宿主完整 ID 不受影响，`role_overrides` 走同一校验。
+- **easyagy runner**（`easyagy/scripts/agy_run.py`）：`--model` 同样拒绝带档位后缀的组合 slug（即使未传 `--effort`），在创建 run_dir 前 exit 2；正确调用是 `--model gemini-4-neon --effort high`，`--effort` 继续独立透传。
+- **文档校准**（`easydev/references/easyagy.md`、`environment.md`、`easydev/README.md`、脑图、`easyagy/SKILL.md`、`easyagy/README.md`）：示例改为 `easyagy/gemini-4-neon` + `reasoning_effort: high`；说明 `agy models` 的 `族-档` 是组合显示，在线核对取模型族，不得把档位后缀写进 `model`。
+- **门禁与预算**（`scripts/check.sh`、脑图）：`MAX_TOTAL` 54900→55200 B（实测 55035）；`full 并发` 49300→49400 B（实测 49318）；`COLD_PAGE_CAP` 1500→1700 B（easyagy.md 1641）；`normal 并发` 31357、`roles.md` 5265 不变；脑图总账文案同步 55200。
+- **测试**：`easyagy/tests/test_easyagy.py` 新增 `test_cli_rejects_effort_suffixed_model_names`（95→96）：红测旧 runner 返回 0，修后 high-only、high、xhigh、max 均 exit 2 且无 run_dir，族名 + effort 成功并原样传入；`easydev/tests/cases/models-config/run.sh` 正例改用 `easyagy/gemini-4-neon`，新增后缀拒绝用例（红测 2 项「应被拒绝却通过」，修后通过）。
+- **验证**：`bash scripts/check.sh` 全项通过（`§11` pytest **419 项**）；`bash scripts/smoke-install.sh` 通过。
+- **版本串**：2.37.0 同步 `easydev/SKILL.md` 的 `metadata.version`、`easydev/README.md` 的「当前版本」与脑图 alt、根 `README.md` 技能表、`easydev/assets/easydev-mindmap.svg` 的 `<title>` 与 `EASYDEV` 眉标，以及本段；Easyagy 0.6.0 同步 `easyagy/SKILL.md`、`easyagy/README.md` 与根 `README.md`。
+
 ## 2.36.0 更新说明（2026-12-18）
 
 给 EasyDev 只读角色加一层薄桥接：`models.json` 里 `model` 写 `easyagy/<agy slug>` 的 `reviewer`/`designer` 改由 easyagy 的 `agy_run.py` 只读驱动（沿用 easyagy 现成 runner 与安全边界）；`developer` 的 `easyagy/` 在配置校验期直接拒绝。执行细则不复制进 EasyDev，单独放冷路径 `references/easyagy.md`；easyagy skill 本身与 schema 未改。

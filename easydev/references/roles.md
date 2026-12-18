@@ -11,7 +11,7 @@
 | `designer` | `delegate`（只读 `oracle`；**Pi 无 `designer`**） | 可写类型，限任务目录 |
 | 只读片 `R` | `scout` / `researcher` | 只读类型 |
 
-约束：写片严守写集白名单、轻量隔离片内禁测、回写实际写入清单；审查只读且异实例；`R` 只回结论。Antigravity 参数未验证。`model` 为 `easyagy/<slug>` 的 `reviewer`/`designer` 走 [easyagy 只读驱动](easyagy.md)（角色约束不变；`developer` 不可用，`R` 不接）。
+约束：写片严守写集白名单、轻量隔离片内禁测、回写实际写入清单；审查只读且异实例；`R` 只回结论。Antigravity 参数未验证。`model` 为 `easyagy/<模型族>` 的 `reviewer`/`designer` 走 [easyagy 只读驱动](easyagy.md)（角色约束不变；`developer` 不可用，`R` 不接）。
 
 ## 设计角色
 

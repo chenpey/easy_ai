@@ -1,6 +1,6 @@
 # easyagy
 
-当前版本：`0.5.2`
+当前版本：`0.6.0`
 
 `easyagy` 是一个可供 DSH、Pi、Antigravity 等支持 `SKILL.md` 的宿主使用的 skill：
 用本机 Antigravity CLI（`agy`，个人 Google AI Pro 额度）做只读的设计（`design`）或
@@ -51,13 +51,16 @@ python3 scripts/agy_run.py --help
 python3 scripts/agy_run.py \
   --mode review \
   --brief-file /tmp/brief.md \
-  --model <agy-model-slug> \
+  --model gemini-4-neon \
   --effort high \
   --timeout 15m \
   --cwd /path/to/workspace \
   --run-dir /tmp/easyagy-run-new \
   </dev/null
 ```
+
+`--model` 只填模型族名（不带 `-low/-medium/-high/-xhigh/-max` 档位后缀），档位由
+`--effort` 单独指定；带档位后缀的模型名会在创建 run_dir 前以 exit 2 拒绝。
 
 `--run-dir` 必须是**不存在或空**的目录（父目录须已存在，最终组件不能是 symlink）；
 复用已有目录会以 exit 2 失败且不动旧文件。省略 `--run-dir` 时，runner 在系统临时目录
@@ -150,6 +153,9 @@ model/effort 显示 `agy-default`；step 只列非空字段（至少 `step`，�
   （空或仅空白串仍禁用）；清理 warning 立即写到 stdout；继承的 `SIG_IGN` 不被覆盖；
   final 发布后信号恢复失败只告警、不改已发布退出码；schema 无效的 `SUCCESS` 不再打印
   verdict/title 摘要。
+- 0.6.0 修复：`--model` 只接受模型族名，带 `-low/-medium/-high/-xhigh/-max`
+  档位后缀的组合名会在创建 run_dir 前 exit 2；档位只由 `--effort` 单独指定
+  （如 `--model gemini-4-neon --effort high`）。
 - 取消/清理：SIGINT/SIGTERM/SIGHUP 取消分别 exit 130/143/129；进程组清理不因 leader
   已退出而跳过（TERM 与 KILL 各至多一次，reap 后再探活）。`--grace`（默认 30s）是
   timeout 后到 SIGTERM 的额外等待；SIGTERM 后 runner 内部固定最多等 5s 再 SIGKILL，
@@ -340,3 +346,9 @@ verdict 摘要、prompt 未列全编排工具，以及 stdout EOF 挂起两用�
 挂起子进程的 e2e 用例，共 95 个；实现并校准文档后，
 `python3 -B tests/test_easyagy.py` 得到 Ran 95 tests in 30.733s、OK、exit 0；
 `python3 -B -m unittest discover -s tests -v` 得到 Ran 95 tests in 30.794s、OK、exit 0。
+
+模型族/档位校正（2026-12-18，版本 0.6.0）：先在 `tests/test_easyagy.py` 加入
+`test_cli_rejects_effort_suffixed_model_names`（high-only、high、xhigh、max 四类后缀
+拒绝与族名 + effort 正例），旧 runner 下 `python3 -B tests/test_easyagy.py` 得到
+Ran 96 tests、FAILED (failures=1)（high-only 仍被接受，exit 0）；实现并校准文档后
+该入口 Ran 96 tests、OK、exit 0。

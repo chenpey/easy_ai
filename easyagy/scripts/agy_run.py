@@ -42,6 +42,7 @@ EXIT_RESULT_ERROR = 3
 EXIT_TIMEOUT = 124
 
 EFFORTS = ("none", "low", "medium", "high", "xhigh", "max")
+EFFORT_SUFFIXES = ("low", "medium", "high", "xhigh", "max")
 
 # Environment names passed to agy: an explicit whitelist, never inherited.
 _POSIX_ENV_NAMES = (
@@ -1912,7 +1913,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--model",
-        help="agy model slug (no NUL, must not start with '-'); "
+        help="agy model family without an effort suffix (no NUL, must not "
+        "start with '-'); use --effort for the reasoning level; "
         "omitted = agy default",
     )
     parser.add_argument("--effort", choices=EFFORTS, help="agy reasoning effort")
@@ -2096,6 +2098,14 @@ def main(argv: Optional[List[str]] = None) -> int:
             return EXIT_USAGE
         if args.model.startswith("-"):
             print("easyagy: --model must not start with '-'", file=sys.stderr)
+            return EXIT_USAGE
+        if args.model.endswith(tuple("-" + suffix for suffix in EFFORT_SUFFIXES)):
+            print(
+                "easyagy: --model must not include an effort suffix "
+                "(-low/-medium/-high/-xhigh/-max); pass the base model family "
+                "and use --effort instead",
+                file=sys.stderr,
+            )
             return EXIT_USAGE
     for label, value in (
         ("--cwd", args.cwd),

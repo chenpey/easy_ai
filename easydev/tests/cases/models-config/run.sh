@@ -131,10 +131,16 @@ check("无宿主依据的 ultra 档被拒绝",
       lambda: reject_config(with_role("reviewer", reasoning_effort="ultra"), "不在允许集合内"))
 check("designer 缺字段被拒绝",
       lambda: reject_config({**BASE, "designer": {"model": "inherit"}}, "缺少必需字段"))
-check("reviewer 可用 easyagy/<slug> 只读模型",
-      lambda: accept_config(with_role("reviewer", model="easyagy/gemini-4-neon-high")))
-check("designer 可用 easyagy/<slug> 只读模型",
-      lambda: accept_config({**BASE, "designer": {"model": "easyagy/gemini-4-neon-high", "reasoning_effort": "high"}}))
+check("reviewer 可用 easyagy/<模型族> 只读模型",
+      lambda: accept_config(with_role("reviewer", model="easyagy/gemini-4-neon", reasoning_effort="high")))
+check("designer 可用 easyagy/<模型族> 只读模型",
+      lambda: accept_config({**BASE, "designer": {"model": "easyagy/gemini-4-neon", "reasoning_effort": "high"}}))
+check("easyagy/ 的 model 不能带档位后缀",
+      lambda: reject_config(with_role("reviewer", model="easyagy/gemini-4-neon-high"), "模型族"))
+check("easyagy/ 的 role_overrides model 也不能带档位后缀",
+      lambda: reject_overrides({"reviewer": {"model": "easyagy/claude-opus-5-5-xhigh"}}, "模型族"))
+check("非 easyagy 模型名以 -high 结尾不误伤",
+      lambda: accept_config(with_role("developer", model="openai/gpt-6-high")))
 check("easyagy/ 的 slug 不能以 - 开头",
       lambda: reject_config(with_role("reviewer", model="easyagy/-gemini"), "slug"))
 check("easyagy/ 的 slug 不能带前导空白",
@@ -142,11 +148,11 @@ check("easyagy/ 的 slug 不能带前导空白",
 check("easyagy/ 的 slug 不能含 NUL",
       lambda: reject_config(with_role("reviewer", model="easyagy/gemini\x00x"), "NUL"))
 check("developer 不能用 easyagy/ 模型（只读驱动只接 reviewer/designer）",
-      lambda: reject_config(with_role("developer", model="easyagy/gemini-4-neon-high"), "easyagy"))
+      lambda: reject_config(with_role("developer", model="easyagy/gemini-4-neon"), "easyagy"))
 check("role_overrides 的 developer 也不能用 easyagy/ 模型",
-      lambda: reject_overrides({"developer": {"model": "easyagy/gemini-4-neon-high"}}, "easyagy"))
+      lambda: reject_overrides({"developer": {"model": "easyagy/gemini-4-neon"}}, "easyagy"))
 check("role_overrides 的 reviewer 可用 easyagy/ 模型",
-      lambda: models.validate_overrides({"reviewer": {"model": "easyagy/gemini-4-neon-high"}}))
+      lambda: models.validate_overrides({"reviewer": {"model": "easyagy/gemini-4-neon"}}))
 check("role_overrides 空对象被拒绝", lambda: reject_overrides({}, "覆盖不能是空对象"))
 check("role_overrides 非对象被拒绝", lambda: reject_overrides(None, "必须是对象"))
 
@@ -177,7 +183,7 @@ write(USER_CONFIG, '{"developer": }')
 check("用户配置无效时暂停分派而不是回退内置默认",
       lambda: expect_error("用户配置"))
 USER_CONFIG.unlink()
-write(USER_CONFIG, with_role("developer", model="easyagy/gemini-4-neon-high"))
+write(USER_CONFIG, with_role("developer", model="easyagy/gemini-4-neon"))
 check("用户配置里 developer 用 easyagy/ 时在配置校验期暂停分派",
       lambda: expect_error("easyagy"))
 USER_CONFIG.unlink()

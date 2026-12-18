@@ -1,6 +1,6 @@
 # easyagy 只读驱动
 
-只读 model 用 `easyagy/<agy slug>`：`agy models` 核对后去 `easyagy/` 前缀，slug 原样传 `--model`。reviewer→`--mode review`，designer→`--mode design`。effort：inherit 不传，off→none，minimal→low（注明），其余同名。同 cwd 串行。
+只读 model 用 `easyagy/<模型族>`（如 `easyagy/gemini-4-neon`，不带 `-low/-medium/-high/-xhigh/-max` 档位后缀）：`agy models` 的 `族-档` 是组合名，核对族后去 `easyagy/` 前缀把族名传 `--model`。档位只写 reasoning_effort，映射 `--effort`：inherit 不传，off→none，minimal→low（注明），其余同名。reviewer→`--mode review`，designer→`--mode design`。同 cwd 串行。
 
 runner 依次找 `<easydev 根>/../easyagy/scripts/agy_run.py`、`~/.agents/skills/easyagy/scripts/agy_run.py`，找不到按 [能力降级](workspace.md#能力降级与审查包) 报受阻。执行/权限/成功判据/退出码与安全红线见 [easyagy SKILL](../../easyagy/SKILL.md)；重试见 [分派与生效核对](environment.md#分派与生效核对)。
 

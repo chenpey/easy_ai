@@ -623,9 +623,9 @@ PY
 echo "=== 10. 规则文档总量棘轮 ==="
 # 范围只含 SKILL.md 与 references/*.md（运行时实际下发的规则正文）；维护材料与 README 不计。
 # AGENTS.md 每轮都进上下文，单设棘轮：合成体逐个校验（AGENTS.md、base+每份 profile、其余 always_on 附加规则）。
-# 2.27.0 由 54000 上调至 54200；2.30.0 去重后实测 51757 B（对 51900 余 143 B）；2.34.0 补 Pi 并发派发口径后 52168 B，上调至 52300；2.36.0 新增 easyagy 只读桥接冷页与链接后 54786 B，上调至 54900。
+# 2.27.0 由 54000 上调至 54200；2.30.0 去重后实测 51757 B（对 51900 余 143 B）；2.34.0 补 Pi 并发派发口径后 52168 B，上调至 52300；2.36.0 新增 easyagy 只读桥接冷页与链接后 54786 B，上调至 54900；2.37.0 明确 easyagy 模型族/档位后实测 55035 B，上调至 55200。
 # MAX_TOTAL 只是库存总量兜底（整仓文件相加）；真正管住“开发其他项目时的上下文”的是下面按场景计量的闭包预算。
-MAX_TOTAL=54900
+MAX_TOTAL=55200
 # 2.29.0 由 11000 下调至 7200；2.30.0 实测 6796 B（base.md 4393 + profile 2301 + 生成头）。下次新增仍须先删减同等篇幅。
 AGENTS_MAX=6900
 TOTAL=$(cat easydev/SKILL.md easydev/references/*.md | tr -d '\r' | wc -c | tr -d ' ')
@@ -654,12 +654,12 @@ R = "easydev/references/"
 SCENARIOS = {
     "quick 单写": (int(os.environ["EASYDEV_MAX_SIZE"]), [S]),
     "normal 并发": (31400, [S, R + "triage.md", R + "engineering.md", R + "workspace.md", R + "roles.md", R + "environment.md", R + "parallel.md"]),
-    "full 并发": (49300, [S, R + "triage.md", R + "engineering.md", R + "workspace.md", R + "roles.md", R + "environment.md", R + "parallel.md", R + "full.md", R + "design.md", R + "review.md"]),
+    "full 并发": (49400, [S, R + "triage.md", R + "engineering.md", R + "workspace.md", R + "roles.md", R + "environment.md", R + "parallel.md", R + "full.md", R + "design.md", R + "review.md"]),
     "子代理 roles.md": (5300, [R + "roles.md"]),
 }
 # 按任务类型偶然加载的单页：逐页设限，不进任何场景闭包。
 COLD_PAGES = {R + "clarify.md", R + "debug.md", R + "gate.md", R + "easyagy.md"}
-COLD_PAGE_CAP = 1500
+COLD_PAGE_CAP = 1700
 
 
 def size(path):

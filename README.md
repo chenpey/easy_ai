@@ -6,8 +6,8 @@
 
 | 名称 | 版本 | 说明 |
 | --- | --- | --- |
-| [EasyDev](easydev/README.md) | 2.36.0 | 跨模块/高风险开发、独立设计与审查、排障的按需编排（日常局部编码直接走全局 `AGENTS.md`）。 |
-| [Easyagy](easyagy/README.md) | 0.5.2 | 本地 Antigravity CLI（agy）的只读 design/review 技能，可选公开只读 `search_web` 检索。 |
+| [EasyDev](easydev/README.md) | 2.37.0 | 跨模块/高风险开发、独立设计与审查、排障的按需编排（日常局部编码直接走全局 `AGENTS.md`）。 |
+| [Easyagy](easyagy/README.md) | 0.6.0 | 本地 Antigravity CLI（agy）的只读 design/review 技能，可选公开只读 `search_web` 检索。 |
 | [EasyResearch](easyresearch/README.md) | 1.2.0 | 面向复杂主题的多代理并行深度调研技能（子问题拆解、一手核验与带引用综合报告）。 |
 
 ## 安装

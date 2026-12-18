@@ -8,7 +8,7 @@ description: >-
   Use when the user asks Gemini, agy, or Antigravity to design something or
   review a design, architecture, code, or diff.
 metadata:
-  version: "0.5.2"
+  version: "0.6.0"
 ---
 
 # easyagy
@@ -31,8 +31,8 @@ metadata:
 |---|---|
 | `--mode` | 必填：`design`（设计/方案/评审设计）或 `review`（审查代码/diff/实现/文档） |
 | `--brief` / `--brief-file` | 必填二选一，长 brief 优先 `--brief-file`（UTF-8 ≤256KiB 普通文件；Linux 组合后的 prompt 还受单 argv 约 128KiB 上限约束，大文件用路径引用）。brief 会经 `-p` 进入 argv，**严禁放密钥、令牌、PII 或敏感代码摘录** |
-| `--model` | 可选；仅用户点名时传（用 `agy models` 查 slug，不要猜），未指定则省略 |
-| `--effort` | 可选：`none`、`low`、`medium`、`high`、`xhigh`、`max`；用户说“仔细想/高强度”时映射到对应档位，未指定则省略 |
+| `--model` | 可选；仅用户点名时传（用 `agy models` 核对模型族，只填族名如 `gemini-4-neon`，不得带 `-low/-medium/-high/-xhigh/-max` 档位后缀；未指定则省略） |
+| `--effort` | 可选：`none`、`low`、`medium`、`high`、`xhigh`、`max`；档位只在这里传，用户说“仔细想/高强度”时映射到对应档位，未指定则省略 |
 | `--timeout` | 可选，Go 正时长（如 `5m`、`15m`），默认 `15m` |
 | `--cwd` | 可选，默认当前目录；不能是 `/`、`$HOME`、home 祖先目录或 `~/.gemini` 及其子目录 |
 | `--run-dir` | 可选，默认在系统临时目录新建 `easyagy-*`；显式指定时须**不存在或为空**（不可复用旧目录） |

@@ -2262,6 +2262,47 @@ def test_cli_rejects_short_heartbeat_and_disables_empty_stall():
         assert meta["final_status"] == "SUCCESS"
 
 
+def test_cli_rejects_effort_suffixed_model_names():
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        cases = (
+            ("high-only", ["--model", "gemini-4-neon-high"]),
+            ("high", ["--model", "gemini-4-neon-high", "--effort", "high"]),
+            ("xhigh", ["--model", "gemini-4-neon-xhigh", "--effort", "xhigh"]),
+            ("max", ["--model", "gemini-4-neon-max", "--effort", "max"]),
+        )
+        for name, flags in cases:
+            run_dir = td / ("run-suffix-" + name)
+            result = _run(
+                td,
+                run_dir=run_dir,
+                cwd=td,
+                brief="Valid brief.",
+                flags=flags,
+            )
+            assert result.returncode == 2, (
+                name,
+                result.returncode,
+                result.stdout,
+                result.stderr,
+            )
+            assert not run_dir.exists(), name
+            assert "effort suffix" in result.stderr, (name, result.stderr)
+
+        run_dir = td / "run-base-family"
+        result = _run(
+            td,
+            run_dir=run_dir,
+            cwd=td,
+            brief="Valid brief.",
+            flags=["--model", "gemini-4-neon", "--effort", "high"],
+        )
+        assert result.returncode == 0, (result.returncode, result.stdout, result.stderr)
+        argv = _load(_fake_dir(run_dir) / "fake-args.json")
+        assert argv[argv.index("--model") + 1] == "gemini-4-neon"
+        assert argv[argv.index("--effort") + 1] == "high"
+
+
 def test_cli_rejects_non_utf8_and_empty_text_options_without_artifacts():
     with tempfile.TemporaryDirectory() as td:
         td = Path(td)

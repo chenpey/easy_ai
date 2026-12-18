@@ -22,6 +22,7 @@ OPTIONAL_ROLES = ("designer",)
 TOP_LEVEL_KEYS = REQUIRED_ROLES + OPTIONAL_ROLES
 ROLE_KEYS = ("model", "reasoning_effort")
 EASYAGY_PREFIX = "easyagy/"
+EASYAGY_EFFORT_SUFFIXES = ("low", "medium", "high", "xhigh", "max")
 
 
 class ConfigError(Exception):
@@ -76,6 +77,10 @@ def validate_model(value: Any, path: str) -> None:
         name.startswith("-") or "\x00" in name or any(ch.isspace() for ch in name)
     ):
         raise ConfigError(path, "easyagy/ 的 slug 不得含空白、以 - 开头或含 NUL")
+    if value.startswith(EASYAGY_PREFIX) and any(
+        name.endswith("-" + suffix) for suffix in EASYAGY_EFFORT_SUFFIXES
+    ):
+        raise ConfigError(path, "easyagy/ 的 model 只填模型族，不能带档位后缀；档位写入 reasoning_effort")
 
 
 def validate_effort(value: Any, path: str) -> None:
