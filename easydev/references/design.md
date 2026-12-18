@@ -27,7 +27,7 @@
 
 ## 设计者
 
-按 [模型配置](environment.md#模型配置) 核实 `designer`（缺省 `inherit` 由主代理设计）。配了模型或深度仍不可用，或无子代理能力时暂停报受阻，停施工闸前交用户选改配置、停止或授权自查（授权自查按 [能力降级](workspace.md#能力降级与审查包) 兜底，不称设计或 `full` 闭环）。前序已确认 `design`/`demo` 落盘为 `design.md` v1（已有独立审查计 `d=1`，否则补审）。
+按 [模型配置](environment.md#模型配置) 核实 `designer`（缺省 `inherit` 由主代理设计）。配了模型或深度仍不可用，或所用驱动（子代理 / easyagy runner）不可用时暂停报受阻，停施工闸前交用户选改配置、停止或授权自查（授权自查按 [能力降级](workspace.md#能力降级与审查包) 兜底，不称设计或 `full` 闭环）。前序已确认 `design`/`demo` 落盘为 `design.md` v1（已有独立审查计 `d=1`，否则补审）。`designer` 走 [easyagy](easyagy.md) 时主代理只按固定模板落盘其结果，不改写设计。
 
 ## 实例隔离
 

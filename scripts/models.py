@@ -21,6 +21,7 @@ REQUIRED_ROLES = ("developer", "reviewer")
 OPTIONAL_ROLES = ("designer",)
 TOP_LEVEL_KEYS = REQUIRED_ROLES + OPTIONAL_ROLES
 ROLE_KEYS = ("model", "reasoning_effort")
+EASYAGY_PREFIX = "easyagy/"
 
 
 class ConfigError(Exception):
@@ -71,6 +72,10 @@ def validate_model(value: Any, path: str) -> None:
     provider, separator, name = value.partition("/")
     if not separator or not provider.strip() or not name.strip():
         raise ConfigError(path, "model 必须是完整 ID（供应商与模型名都非空）或 inherit")
+    if value.startswith(EASYAGY_PREFIX) and (
+        name.startswith("-") or "\x00" in name or any(ch.isspace() for ch in name)
+    ):
+        raise ConfigError(path, "easyagy/ 的 slug 不得含空白、以 - 开头或含 NUL")
 
 
 def validate_effort(value: Any, path: str) -> None:
@@ -78,17 +83,24 @@ def validate_effort(value: Any, path: str) -> None:
         raise ConfigError(path, "reasoning_effort 不在允许集合内")
 
 
-def validate_role(value: Any, path: str) -> None:
+def _reject_developer_easyagy(role_name: str, model: Any, path: str) -> None:
+    """easyagy 只支持只读角色；developer 在配置期直接拒绝，避免任务中途才受阻。"""
+    if role_name == "developer" and isinstance(model, str) and model.startswith(EASYAGY_PREFIX):
+        raise ConfigError(path, "developer 不能使用 easyagy/ 模型（只支持 reviewer/designer）")
+
+
+def validate_role(value: Any, path: str, role_name: str = "") -> None:
     role = _require_object(value, path)
     _reject_unknown(role, ROLE_KEYS, path)
     for key in ROLE_KEYS:
         if key not in role:
             raise ConfigError(path + "." + key, "缺少必需字段")
     validate_model(role["model"], path + ".model")
+    _reject_developer_easyagy(role_name, role["model"], path + ".model")
     validate_effort(role["reasoning_effort"], path + ".reasoning_effort")
 
 
-def validate_role_partial(value: Any, path: str) -> None:
+def validate_role_partial(value: Any, path: str, role_name: str = "") -> None:
     """对话 role_overrides：只校验实际提供的字段，至少一项。"""
     role = _require_object(value, path)
     _reject_unknown(role, ROLE_KEYS, path)
@@ -96,6 +108,7 @@ def validate_role_partial(value: Any, path: str) -> None:
         raise ConfigError(path, "覆盖不能是空对象")
     if "model" in role:
         validate_model(role["model"], path + ".model")
+        _reject_developer_easyagy(role_name, role["model"], path + ".model")
     if "reasoning_effort" in role:
         validate_effort(role["reasoning_effort"], path + ".reasoning_effort")
 
@@ -107,9 +120,9 @@ def validate_config(value: Any) -> None:
     for role_name in REQUIRED_ROLES:
         if role_name not in config:
             raise ConfigError("$." + role_name, "缺少必需角色")
-        validate_role(config[role_name], "$." + role_name)
+        validate_role(config[role_name], "$." + role_name, role_name)
     if "designer" in config:
-        validate_role(config["designer"], "$.designer")
+        validate_role(config["designer"], "$.designer", "designer")
 
 
 def validate_overrides(value: Any) -> Dict[str, Dict[str, Any]]:
@@ -119,7 +132,7 @@ def validate_overrides(value: Any) -> Dict[str, Dict[str, Any]]:
         raise ConfigError("$.role_overrides", "覆盖不能是空对象；省略该字段才表示不覆盖")
     _reject_unknown(overrides, REQUIRED_ROLES + OPTIONAL_ROLES, "$.role_overrides")
     for role_name, role_value in overrides.items():
-        validate_role_partial(role_value, "$.role_overrides." + role_name)
+        validate_role_partial(role_value, "$.role_overrides." + role_name, role_name)
     return overrides  # type: ignore[return-value]
 
 

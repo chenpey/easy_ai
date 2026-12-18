@@ -128,6 +128,11 @@ export default function (pi: ExtensionAPI) {
 
     const model = developer.model;
     if (typeof model === "string" && model !== "inherit") {
+      if (model.startsWith("easyagy/")) {
+        // 整份配置在 scripts/models.py 已属无效：不注入任何部分（含 reasoning_effort），保留原模型。
+        warn("models.json 的 developer.model 不能使用 easyagy/（仅 reviewer/designer 可走只读 easyagy 驱动），保留原模型");
+        return;
+      }
       const found = ctx.modelRegistry === undefined
         ? undefined
         : resolveRegisteredModel(ctx.modelRegistry.getAll(), model);

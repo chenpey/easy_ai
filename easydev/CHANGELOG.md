@@ -2,6 +2,19 @@
 
 版本变更记录。最近一次更新见 [README](README.md)。
 
+## 2.36.0 更新说明（2026-12-18）
+
+给 EasyDev 只读角色加一层薄桥接：`models.json` 里 `model` 写 `easyagy/<agy slug>` 的 `reviewer`/`designer` 改由 easyagy 的 `agy_run.py` 只读驱动（沿用 easyagy 现成 runner 与安全边界）；`developer` 的 `easyagy/` 在配置校验期直接拒绝。执行细则不复制进 EasyDev，单独放冷路径 `references/easyagy.md`；easyagy skill 本身与 schema 未改。
+
+- **路由与校验**（`scripts/models.py`、`agent-hooks/pi/apply-model.ts`）：`easyagy/<agy slug>` 仍按完整 ID 校验；`validate_role` / `validate_role_partial` 按角色拒绝 `developer` 的 `easyagy/`（含 `role_overrides`）；Pi 适配器对 developer 的 `easyagy/` 给出明确提示并保留原模型。
+- **冷路径桥接**（`easydev/references/easyagy.md`，新增并登记 `COLD_PAGES`）：只接 reviewer/designer（`review`/`design` 模式）；effort `off`→`none`、`minimal`→`low`（报告注明）、`inherit` 不传；runner 先找 `../easyagy/scripts/agy_run.py` 再找 `~/.agents/skills/easyagy/scripts/agy_run.py`，找不到报受阻；执行/权限/成功判据/退出码/STALL 指回 easyagy SKILL；design 全字段模板落盘、review 字段映射；easyagy 无状态（无 `--resume`），终审二阶段改为新起一次 review 并披露「独立续审实例」；同 cwd 串行；涉密或禁止外发查询的仓库不得配置。
+- **最小入口与链接**（`references/environment.md`、`roles.md`、`design.md`、`review.md`、`parallel.md`、`workspace.md`、`full.md`、`README.md`）：environment.md 只加字段说明与一句路由；能力判据改为看 easyagy runner；其余链接到冷页。
+- **门禁与预算**（`scripts/check.sh`）：`normal 并发` 30700→31400 B、`full 并发` 48300→49300 B、`子代理 roles.md` 5150→5300 B、`MAX_TOTAL` 52300→54900 B（`SKILL.md` 5299 B 仍 ≤5350）；easyagy 冷页 1482 B 未扩容 `COLD_PAGE_CAP`；脑图总账上限与卡片同步。
+- **测试**（`easydev/tests/cases/models-config/run.sh`）：新增 reviewer/designer 接受 `easyagy/`、developer 的配置与 `role_overrides` 拒绝、用户配置含 developer `easyagy/` 时暂停分派等用例。
+- **审计修正**：明确 `--model` 只收去掉 `easyagy/` 前缀后的 slug；easyagy 角色跳过 subagent doctor 且宿主在线模型列表只约束宿主子代理模型；`category: "simplification"` 的 findings 映射为 `[建议]` 并汇总 `精简：约可净减 N 行`；design 缺节按重试口径处置；slug 拒绝空白、`-` 开头与 NUL；`validate_role*` 的 `role_name` 加默认值保持外部调用兼容；`review.md` 的二阶段细节只留 easyagy.md 单源，撤回 `COLD_PAGE_CAP` 扩容。
+- **验证**：`bash scripts/check.sh` 全项通过（`§11` pytest **419 项**）；`bash scripts/smoke-install.sh`、`bash easydev/tests/cases/version-gate/run.sh`、`bash easydev/tests/cases/models-config/run.sh` 通过。
+- **版本串**：2.36.0 同步 `SKILL.md` 的 `metadata.version`、`easydev/README.md` 的「当前版本」与脑图 alt、根 `README.md` 技能表、`easydev/assets/easydev-mindmap.svg` 的 `<title>` 与 `EASYDEV` 眉标，以及本段。
+
 ## 2.35.0 更新说明（2026-12-16）
 
 让 Pi 宿主对 stdin `</dev/null` 写法错误（首段缺封闭、管道尾段误贴）直接回写完整修复命令；审计后补齐嵌套命令与边界安全，避免内层片段被当成整条命令。新增自动回写能力，按中版本从 2.34.0 升至 2.35.0。
