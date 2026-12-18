@@ -1,6 +1,6 @@
 # easyagy
 
-当前版本：`0.5.0`
+当前版本：`0.5.1`
 
 `easyagy` 是一个 DSH skill：用本机 Antigravity CLI（`agy`，个人 Google AI Pro 额度）
 做只读的设计（`design`）或审查（`review`）。两种模式支持可选的 `search_web` 公开
@@ -77,7 +77,7 @@ brief 不能为空/仅空白、不能含 NUL，UTF-8 不超过 256KiB；`--brief
 `[easyagy HH:MM:SS]` 时间戳（自运行开始计时）；START 打印
 `mode=/model=/effort=/timeout=/grace=/allow_credits=`，未指定
 model/effort 显示 `agy-default`；step 只列非空字段（至少 `step`，可带 `in=/out=` 用量
-后缀）。详见 SKILL.md 的“stdout 进度行”。`run_dir=` 只在 START 打印一次，`result=`/
+后缀）。详见 `scripts/agy_run.py` 的进度输出。`run_dir=` 只在 START 打印一次，`result=`/
 `meta=` 仅在 meta 与 final 都发布成功后打印（发布失败不打印 FINISHED/error=/result=/meta=）。
 持续非 JSON 输出不会重置安静计时，仍会按 `stall-after` 发 STALL。
 
