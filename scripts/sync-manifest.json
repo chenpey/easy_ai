@@ -62,6 +62,15 @@
         "antigravity": "~/.gemini/config/skills/easydev"
       }
     },
+    "easyagy": {
+      "source": "easyagy",
+      "include": ["SKILL.md", "scripts", "assets"],
+      "target": "~/.agents/skills/easyagy",
+      "links": {
+        "pi": "~/.pi/agent/skills/easyagy",
+        "antigravity": "~/.gemini/config/skills/easyagy"
+      }
+    },
     "easyresearch": {
       "source": "easyresearch",
       "include": ["SKILL.md", "LICENSE", "references"],

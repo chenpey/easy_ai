@@ -122,6 +122,11 @@ groups = {
         "mindmap title": ("easydev/assets/easydev-mindmap.svg", r"<title[^>]*>EasyDev\s+([0-9]+\.[0-9]+\.[0-9]+)\s"),
         "mindmap eyebrow": ("easydev/assets/easydev-mindmap.svg", r">EASYDEV\s+([0-9]+\.[0-9]+\.[0-9]+)\s"),
     },
+    "easyagy": {
+        "root README": ("README.md", r"\|\s*\[Easyagy\]\(easyagy/README\.md\)\s*\|\s*([0-9]+\.[0-9]+\.[0-9]+)\s*\|"),
+        "README.md": ("easyagy/README.md", r"^当前版本：`([0-9]+\.[0-9]+\.[0-9]+)`"),
+        "SKILL.md": ("easyagy/SKILL.md", None),
+    },
     "easyresearch": {
         "root README": ("README.md", r"\|\s*\[EasyResearch\]\(easyresearch/README\.md\)\s*\|\s*([0-9]+\.[0-9]+\.[0-9]+)\s*\|"),
         "README.md": ("easyresearch/README.md", r"^当前版本：`([0-9]+\.[0-9]+\.[0-9]+)`"),
@@ -245,6 +250,7 @@ files = (
     ["README.md", "AGENTS.md"]
     + sorted(glob.glob("agent-rules/**/*.md", recursive=True))
     + sorted(glob.glob("easydev/**/*.md", recursive=True))
+    + sorted(glob.glob("easyagy/**/*.md", recursive=True))
     + sorted(glob.glob("easyresearch/**/*.md", recursive=True))
     + sorted(glob.glob("bench/**/*.md", recursive=True))
 )
@@ -285,7 +291,7 @@ echo "=== 5. README bash 代码块语法检查 (bash -n) ==="
 "$PYTHON_BIN" -c '
 import re, subprocess, sys
 
-for readme in ("README.md", "easydev/README.md", "easyresearch/README.md", "bench/README.md", "bench/research/README.md"):
+for readme in ("README.md", "easydev/README.md", "easyagy/README.md", "easyresearch/README.md", "bench/README.md", "bench/research/README.md"):
     with open(readme, "r", encoding="utf-8") as f:
         content = f.read()
 
