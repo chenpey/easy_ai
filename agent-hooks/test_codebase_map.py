@@ -9,10 +9,7 @@ SCRIPT = ROOT / "agent-hooks" / "codebase_map.py"
 
 def run(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [sys.executable, str(SCRIPT), str(root), *args],
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
+        [sys.executable, str(SCRIPT), str(root), *args], stdin=subprocess.DEVNULL, capture_output=True, text=True,
         timeout=30,
     )
 
@@ -53,8 +50,7 @@ def test_respects_budget_and_prefers_shared_code(tmp_path: Path) -> None:
     write(
         tmp_path,
         {
-            "zzz/plain.py": "def plain_helper():\n    pass\n",
-            "lib/util.py": "def shared_helper():\n    pass\n",
+            "zzz/plain.py": "def plain_helper():\n    pass\n", "lib/util.py": "def shared_helper():\n    pass\n",
         },
     )
     proc = run(tmp_path, "--budget", "25")
@@ -119,30 +115,16 @@ def test_shared_directory_wins_past_git_candidate_limit(tmp_path: Path) -> None:
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, stdin=subprocess.DEVNULL, check=True)
     subprocess.run(["git", "add", "zzz/lib/util.py"], cwd=tmp_path, stdin=subprocess.DEVNULL, check=True)
     blob = subprocess.run(
-        ["git", "hash-object", "-w", "--stdin"],
-        cwd=tmp_path,
-        input="def unused():\n    pass\n",
-        text=True,
-        capture_output=True,
-        check=True,
-        timeout=30,
+        ["git", "hash-object", "-w", "--stdin"], cwd=tmp_path, input="def unused():\n    pass\n", text=True,
+        capture_output=True, check=True, timeout=30,
     ).stdout.strip()
     entries = "".join(f"100644 blob {blob}\ta/{i:05d}.py\n" for i in range(10050))
     subprocess.run(
-        ["git", "update-index", "--index-info"],
-        cwd=tmp_path,
-        input=entries,
-        text=True,
-        capture_output=True,
-        check=True,
-        timeout=30,
+        ["git", "update-index", "--index-info"], cwd=tmp_path, input=entries, text=True, capture_output=True,
+        check=True, timeout=30,
     )
     listed = subprocess.run(
-        ["git", "ls-files", "--cached", "--others"],
-        cwd=tmp_path,
-        text=True,
-        capture_output=True,
-        check=True,
+        ["git", "ls-files", "--cached", "--others"], cwd=tmp_path, text=True, capture_output=True, check=True,
         timeout=30,
     ).stdout.splitlines()
     assert listed.index("zzz/lib/util.py") > 10000
@@ -167,8 +149,7 @@ def test_recognizes_kotlin_and_swift_declarations(tmp_path: Path) -> None:
                 "public func fetchUser() -> Session { Session() }\n\n"
                 "class func singleton() {}\n"
             ),
-            "java/Account.java": "public final class Account {}\n",
-            "cs/Program.cs": "public class Foo {}\n",
+            "java/Account.java": "public final class Account {}\n", "cs/Program.cs": "public class Foo {}\n",
             "php/Service.php": "<?php\n\nclass Service {\n    public function bar() {}\n}\n",
         },
     )
@@ -212,8 +193,7 @@ def test_does_not_follow_symlinks_out_of_root(tmp_path: Path) -> None:
 
 def test_keeps_non_ascii_and_space_paths(tmp_path: Path) -> None:
     write(
-        tmp_path,
-        {"app/中文模块.py": "def cn_fn():\n    pass\n", "app/my module.py": "def spaced_fn():\n    pass\n"},
+        tmp_path, {"app/中文模块.py": "def cn_fn():\n    pass\n", "app/my module.py": "def spaced_fn():\n    pass\n"},
     )
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, stdin=subprocess.DEVNULL, check=True)
     subprocess.run(["git", "add", "-A"], cwd=tmp_path, stdin=subprocess.DEVNULL, check=True)

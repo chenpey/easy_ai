@@ -6,7 +6,7 @@ Antigravity CLI（`agy`，个人 Google AI Pro 额度）做 `design` 或 `review
 指定模型和 `--effort` 思考强度、可配置超时；三宿主用各自后台执行方式启动并轮询流式
 进度（DSH 用 `job_output`）。
 
-当前版本：0.7.1（与 `SKILL.md` 的 `metadata.version` 一致）。
+当前版本：0.7.2（与 `SKILL.md` 的 `metadata.version` 一致）。
 
 ## 位置
 
@@ -28,9 +28,7 @@ Antigravity CLI（`agy`，个人 Google AI Pro 额度）做 `design` 或 `review
   参数以 `runner --help` 为准，本 README 仅源码仓库参考。
 - `scripts/agy_run.py` — 启动 `agy`，解析 `--output-format stream-json`，打印进度、
   强制超时、写 `final.json` / `meta.json`。
-- `assets/design-prompt.md` / `review-prompt.md` — 两种模式提示词（含 brief 随机 nonce
-  定界与 brief/工作区不可信规则；允许可选的 `search_web` 公开只读检索，并明确
-  隐私、不可信结果、引用与只读输出规则）。
+- `assets/common-prompt.md` + `design-prompt.md` / `review-prompt.md` — 共享只读/nonce/检索规则与两种模式提示词。
 - `assets/design.schema.json` / `review.schema.json` — 结构化输出 schema（供 agy 约束
   输出，并由 runner 做轻量校验：`type`/`required`/`properties`/`additionalProperties`/
   `items`/`enum` 子集，`bool` 与 `int` 不互等（嵌套数组/对象递归比较）、`number` 要求
@@ -184,14 +182,6 @@ model/effort 显示 `agy-default`；step 只列非空字段（至少 `step`，�
 - 已知后置限制：stdout 队列无界、readline 无单行上限、`events.ndjson` 无总大小上限；
   当前单任务、私有 0700 run 目录且受 timeout/grace 约束，本版不改；`stderr.log`
   同样没有总量上限。macOS zombie 进程告警抑制仍未实施（仅建议）。
-- 0.5.2 修复：非 UTF-8 argv 与空或仅空白的 `--model`/`--agy` 在创建 run_dir 前
-  exit 2，`--brief-file ""` 明确报错；启用时的 `--stall-after` 最小 50ms
-  （空或仅空白串仍禁用）；清理 warning 立即写到 stdout；继承的 `SIG_IGN` 不被覆盖；
-  final 发布后信号恢复失败只告警、不改已发布退出码；schema 无效的 `SUCCESS` 不再打印
-  verdict/title 摘要。
-- 0.6.0 修复：`--model` 只接受模型族名，带 `-low/-medium/-high/-xhigh/-max`
-  档位后缀的组合名会在创建 run_dir 前 exit 2；档位只由 `--effort` 单独指定
-  （如 `--model gemini-4-neon --effort high`）。
 - 取消/清理：SIGINT/SIGTERM/SIGHUP 取消分别 exit 130/143/129；进程组清理不因 leader
   已退出而跳过（TERM 与 KILL 各至多一次，reap 后再探活）。`--grace`（默认 30s）是
   timeout 后到 SIGTERM 的额外等待；SIGTERM 后 runner 内部最多等 5s 再 SIGKILL（result
@@ -258,29 +248,13 @@ bash scripts/check.sh
 ```
 
 这些入口都直接执行全部普通 `def test_*` 用例，`-B` 避免生成 `tests/__pycache__`。当前
-`pytest --collect-only` 收集 106 个用例，只使用 fake agy 与 CLI，不调用真实模型、不消耗额度
+测试套件只使用 fake agy 与 CLI，不调用真实模型、不消耗额度
 （真实调用才消耗 Google AI Pro 的 Antigravity 额度）：覆盖参数/时长与 `--run-dir`/cwd/brief
 预检、退出码与 help 契约、schema 子集与结构化输出判定、进程组清理与取消信号、超时/静默、
 产物发布顺序与降级、`reader_errors` 快照、`search_web` fake 步骤与 stdout EOF 挂起等；fake
 观察文件写在 `<run_dir>.fake/`。
 
-### 最近变更
-
-精简 `SKILL.md`，新增 `test_help_documents_exit_codes_and_publication_order`；审计整改新增
-`test_default_and_expanded_run_dir_reject_non_utf8_before_creating_dir`（默认与展开后的
-`--run-dir` 在创建目录前以 exit 2 拒绝非 UTF-8 路径）。两条直接入口与根仓库 `bash scripts/check.sh`
-§11 的 `pytest` 门禁均已接入。
-
-本轮审计修复新增：`--resume-conversation` 校验/透传与 `resumed_from`、run-dir `flock`
-并发互斥（冲突/锁错误 exit 2）、result 后 3s drain + 2s TERM + 1s KILL + 0.5s reap/join
-的 7.5s 代码等待上界、非有限浮点/孤代理保行净化、schema `1e999` 加载拒绝、
-`-none`/空白/控制字符/大小写后缀拒绝、fake 的 settings/argv 契约校验及
-`overflow_result`/`overflow_usage`/`overflow_step`/`surrogate_result`/`sleep_before_result`
-与 `ignore_term` 支持；新增 6 个回归用例（共 106 个）。
-
 ### 兼容性与关键行为变化
 
-- 初始整改：已有/被复用的非空 `--run-dir`、不安全 cwd、非普通文件或超 256KiB 的 brief、超限时长及带前导 `-`/NUL 的 `--model` 在创建产物前 exit 2；SIGTERM 退出码 130 → 143，SIGHUP 取消 129；无效 `structured_output` 从 0 改为 3，有 result 后杀进程不再丢 result。`structured_output_valid` 按 schema 子集校验（旧版“任意 dict 即 valid”可能 exit 3）；`--disable-slash-commands` 需要 agy 1.5.32+；`PATH` 只保留非空绝对路径。
-- 0.5.x：发布顺序 meta → final，final 失败时 meta 尽力降级为 ERROR 并清除 verdict 摘要；`run_dir=` 只在 START 打印一次；stdout/stderr 完整性由 `stdout_complete`/`stderr_complete`/`reader_errors` 记录；SIGTERM 清理覆盖整个进程组，超时后最多等 5s 再 SIGKILL；内部错误改为 `final.status=ERROR`/exit 1；`timeout`/`grace`/`heartbeat`/`stall-after` 共用严格时长语法与上界（heartbeat 默认 25s，启用 `--stall-after` 时最小 50ms）；继承的 `SIG_IGN` 不被覆盖。0.5.2 起非 UTF-8 argv、空/仅空白 `--model`/`--agy` 与 `--brief-file ""` 在创建产物前 exit 2，清理 warning 立即写 stdout，final 发布后恢复信号失败只告警。
-- 0.6.0：`--model` 只接受模型族名，带 `-low/-medium/-high/-xhigh/-max` 档位后缀会在创建 run_dir 前 exit 2；档位只由 `--effort` 指定。
-- 旧运行目录只是历史证据，新版本拒绝复用，不迁移、不清空、不重写；真实 `agy` 核验记录见上文“真实 `agy` 1.5.32 核验记录”，只按需在隔离目录付费回归。
+- `run-dir` 拒绝复用且通过 `flock` 互斥（冲突/锁错误 exit 2）；`--model` 仅接受模型族名（档位由 `--effort` 指定）；`--resume-conversation` 续跑要求新 `run-dir`；非 UTF-8 argv、空/空白参数、不安全 cwd、非普通文件/超限 brief 均在创建产物前 exit 2。
+- 退出码：`SIGTERM` 143、`SIGHUP` 129、`SIGINT` 130；无效 `structured_output` 或 init 权限不符 exit 3；发布顺序 `meta.json` → `final.json`（final 失败尽力降级 meta）；`result` 后短收尾 7.5s 上界不丢 result；非有限浮点/孤代理保行净化。

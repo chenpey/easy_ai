@@ -26,28 +26,18 @@ ROLES = tuple(REQUIRED_ROLES) + tuple(OPTIONAL_ROLES)
 ROLE_DOCS = dict(zip(ROLES, ("role-dev.md", "role-review.md", "role-design.md")))
 MANAGED_MARKER = "<!-- managed by easy_ai install.py -->"
 PROVIDER_MODEL = "magpie/ollama-cloud/deepseek-v4.1-flash:1214"
-ANTIGRAVITY_DEV_TOOLS = (
-    "[read_file, edit_file, write_file, run_command, manage_task, search_web]"
-)
+ANTIGRAVITY_DEV_TOOLS = ("[read_file, edit_file, write_file, run_command, manage_task, search_web]")
 ANTIGRAVITY_READ_TOOLS = "[read_file, run_command, search_web]"
 RULE_ENTRIES = (
-    Path(".dsh") / "AGENTS.md",
-    Path(".gemini") / "config" / "AGENTS.md",
+    Path(".dsh") / "AGENTS.md", Path(".gemini") / "config" / "AGENTS.md",
     Path(".config") / "opencode" / "AGENTS.md",
 )
 
 
-def run_installer(
-    executable: Path, home: Path, *args: str
-) -> subprocess.CompletedProcess[str]:
+def run_installer(executable: Path, home: Path, *args: str) -> subprocess.CompletedProcess[str]:
     env = {**os.environ, "HOME": str(home)}
     return subprocess.run(
-        [sys.executable, str(executable), *args],
-        text=True,
-        capture_output=True,
-        check=False,
-        env=env,
-        timeout=30,
+        [sys.executable, str(executable), *args], text=True, capture_output=True, check=False, env=env, timeout=30,
         stdin=subprocess.DEVNULL,
     )
 
@@ -69,9 +59,7 @@ def backup_dirs(home: Path) -> list[Path]:
     root = home / ".config" / "agent-rules" / ".backups"
     if not root.is_dir():
         return []
-    return sorted(
-        path for path in root.iterdir() if path.is_dir() and not path.name.startswith(".")
-    )
+    return sorted(path for path in root.iterdir() if path.is_dir() and not path.name.startswith("."))
 
 
 def agent_paths(home: Path, role: str) -> dict[str, Path]:
@@ -129,8 +117,7 @@ def test_manifest_declares_three_hosts_and_skill_links() -> None:
     assert rules["compose"]["base"] == "agent-rules/base.md"
     assert rules["compose"]["target"] == "~/.config/agent-rules/AGENTS.md"
     assert rules["compose"]["entries"] == {
-        "dsh": "~/.dsh/AGENTS.md",
-        "antigravity": "~/.gemini/config/AGENTS.md",
+        "dsh": "~/.dsh/AGENTS.md", "antigravity": "~/.gemini/config/AGENTS.md",
         "opencode": "~/.config/opencode/AGENTS.md",
     }
     assert "entry" not in rules["compose"]
@@ -176,14 +163,7 @@ def test_all_install_and_check(tmp_path: Path) -> None:
         assert set(opencode) == {"description", "mode"}
         assert opencode["mode"] == "subagent"
         antigravity = parse_frontmatter(agent_paths(tmp_path, role)["antigravity"])
-        assert set(antigravity) == {
-            "name",
-            "description",
-            "subagent",
-            "mainAgent",
-            "tools",
-            "model",
-        }
+        assert set(antigravity) == {"name", "description", "subagent", "mainAgent", "tools", "model",}
         assert antigravity["name"] == f"easydev-{role}"
         assert antigravity["subagent"] == "true"
         assert antigravity["mainAgent"] == "false"
@@ -203,13 +183,8 @@ def test_hosts_flag_is_gone(tmp_path: Path) -> None:
 
 def test_compose_matches_committed_agents_md() -> None:
     proc = subprocess.run(
-        [sys.executable, str(INSTALL), "--compose"],
-        text=True,
-        capture_output=True,
-        check=False,
-        cwd=ROOT,
-        timeout=30,
-        stdin=subprocess.DEVNULL,
+        [sys.executable, str(INSTALL), "--compose"], text=True, capture_output=True, check=False, cwd=ROOT,
+        timeout=30, stdin=subprocess.DEVNULL,
     )
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout == (ROOT / "AGENTS.md").read_text(encoding="utf-8")
@@ -343,15 +318,12 @@ def test_apply_refuses_real_file_at_symlink_entry(tmp_path: Path, relative: Path
 @pytest.mark.parametrize(
     ("component", "relative"),
     [
-        ("--rules", Path(".dsh") / "AGENTS.md"),
-        ("--rules", Path(".gemini") / "config" / "AGENTS.md"),
+        ("--rules", Path(".dsh") / "AGENTS.md"), ("--rules", Path(".gemini") / "config" / "AGENTS.md"),
         ("--rules", Path(".config") / "opencode" / "AGENTS.md"),
         ("--skills", Path(".gemini") / "config" / "skills" / "easydev"),
     ],
 )
-def test_apply_refuses_foreign_symlink_before_backup(
-    tmp_path: Path, component: str, relative: Path
-) -> None:
+def test_apply_refuses_foreign_symlink_before_backup(tmp_path: Path, component: str, relative: Path) -> None:
     target = tmp_path / relative
     target.parent.mkdir(parents=True)
     outside = tmp_path / "outside-target"
@@ -462,23 +434,14 @@ def test_models_config_agent_frontmatter(tmp_path: Path) -> None:
     assert opencode["description"].strip()
 
     antigravity = parse_frontmatter(agent_paths(tmp_path, ROLES[0])["antigravity"])
-    assert set(antigravity) == {
-        "name",
-        "description",
-        "subagent",
-        "mainAgent",
-        "tools",
-        "model",
-    }
+    assert set(antigravity) == {"name", "description", "subagent", "mainAgent", "tools", "model",}
     assert antigravity["name"] == f"easydev-{ROLES[0]}"
     assert antigravity["subagent"] == "true"
     assert antigravity["mainAgent"] == "false"
     assert antigravity["tools"] == ANTIGRAVITY_DEV_TOOLS
     assert antigravity["model"] == "inherit"  # 其它完整 ID 不能映射，写 inherit 由路由契约暂停
     for host in ("antigravity", "opencode"):
-        assert "reasoning_effort" not in parse_frontmatter(
-            agent_paths(tmp_path, ROLES[0])[host]
-        )
+        assert "reasoning_effort" not in parse_frontmatter(agent_paths(tmp_path, ROLES[0])[host])
 
     omitted = parse_frontmatter(agent_paths(tmp_path, ROLES[1])["opencode"])
     assert set(omitted) == {"description", "mode"}
@@ -490,25 +453,11 @@ def test_models_config_agent_frontmatter(tmp_path: Path) -> None:
     assert designer_opencode["model"] == json.dumps("antigravity/flash#high")
 
     reviewer = parse_frontmatter(agent_paths(tmp_path, ROLES[1])["antigravity"])
-    assert set(reviewer) == {
-        "name",
-        "description",
-        "subagent",
-        "mainAgent",
-        "tools",
-        "model",
-    }
+    assert set(reviewer) == {"name", "description", "subagent", "mainAgent", "tools", "model",}
     assert reviewer["tools"] == ANTIGRAVITY_READ_TOOLS
     assert reviewer["model"] == "inherit"  # easyagy/ 走 runner，不写宿主模型
     designer = parse_frontmatter(agent_paths(tmp_path, ROLES[2])["antigravity"])
-    assert set(designer) == {
-        "name",
-        "description",
-        "subagent",
-        "mainAgent",
-        "tools",
-        "model",
-    }
+    assert set(designer) == {"name", "description", "subagent", "mainAgent", "tools", "model",}
     assert designer["tools"] == ANTIGRAVITY_READ_TOOLS
     assert designer["model"] == "flash"
     assert "reasoning_effort" not in designer
@@ -534,17 +483,10 @@ def test_models_config_missing_designer_defaults_to_inherit(tmp_path: Path) -> N
     assert proc.returncode == 0, proc.stderr
 
     assert parse_frontmatter(agent_paths(tmp_path, ROLES[2])["antigravity"])["model"] == "inherit"
-    assert set(parse_frontmatter(agent_paths(tmp_path, ROLES[2])["opencode"])) == {
-        "description",
-        "mode",
-    }
+    assert set(parse_frontmatter(agent_paths(tmp_path, ROLES[2])["opencode"])) == {"description", "mode",}
     # model=inherit 时即使 effort 非 inherit 也省略 model
     disabled = parse_frontmatter(agent_paths(tmp_path, ROLES[0])["opencode"])
-    assert set(disabled) == {
-        "description",
-        "mode",
-        "disabled",
-    }
+    assert set(disabled) == {"description", "mode", "disabled",}
     assert disabled["disabled"] == "true"  # 无法在 OpenCode 表示，停用并要求路由停派
     # effort=inherit 时不追加 #inherit 后缀
     developer_opencode = parse_frontmatter(agent_paths(tmp_path, ROLES[1])["opencode"])
@@ -570,9 +512,7 @@ def test_config_change_check_apply_and_rollback(tmp_path: Path) -> None:
 
     applied = run(tmp_path, "--skills", "--apply")
     assert applied.returncode == 0, applied.stderr
-    assert parse_frontmatter(developer["opencode"])["model"] == json.dumps(
-        "anthropic/claude-opus-4-1#low"
-    )
+    assert parse_frontmatter(developer["opencode"])["model"] == json.dumps("anthropic/claude-opus-4-1#low")
     assert parse_frontmatter(developer["antigravity"])["model"] == "inherit"
     assert parse_frontmatter(designer["antigravity"])["model"] == "pro"
     designer_opencode = parse_frontmatter(designer["opencode"])
@@ -606,9 +546,7 @@ def test_rollback_removes_new_skill_links_and_role_agents(tmp_path: Path) -> Non
             assert not path.exists(), (role, path)
 
 
-@pytest.mark.parametrize(
-    "kind", ["invalid-json", "symlink", "oversize", "non-utf8", "directory"]
-)
+@pytest.mark.parametrize("kind", ["invalid-json", "symlink", "oversize", "non-utf8", "directory"])
 def test_invalid_models_config_fails_before_backup(tmp_path: Path, kind: str) -> None:
     config = tmp_path / ".config" / "easydev" / "models.json"
     config.parent.mkdir(parents=True)
@@ -787,18 +725,12 @@ def test_skills_install_runtime_fileset_contract(tmp_path: Path) -> None:
     assert stat.S_IMODE((easyagy / "scripts" / "agy_run.py").stat().st_mode) == 0o755
     assert stat.S_IMODE((easyagy / "assets" / "review.schema.json").stat().st_mode) == 0o644
 
-    residue = [
-        p for p in tmp_path.rglob("*") if p.name.startswith(".install.") and p.name.endswith(".tmp")
-    ]
+    residue = [p for p in tmp_path.rglob("*") if p.name.startswith(".install.") and p.name.endswith(".tmp")]
     assert residue == []
 
     version_proc = subprocess.run(
-        [sys.executable, str(ROOT / "scripts" / "skill_version.py"), str(easydev / "SKILL.md")],
-        text=True,
-        capture_output=True,
-        check=False,
-        timeout=30,
-        stdin=subprocess.DEVNULL,
+        [sys.executable, str(ROOT / "scripts" / "skill_version.py"), str(easydev / "SKILL.md")], text=True,
+        capture_output=True, check=False, timeout=30, stdin=subprocess.DEVNULL,
     )
     assert version_proc.returncode == 0, version_proc.stderr
     version = version_proc.stdout.strip()
@@ -822,9 +754,7 @@ def test_update_install_backs_up_under_config_outside_skills(tmp_path: Path) -> 
     assert proc.returncode == 0, proc.stderr
     assert removed.is_file()
 
-    backups = sorted(
-        p for p in (tmp_path / ".config" / "agent-rules" / ".backups").iterdir() if p.is_dir()
-    )
+    backups = sorted(p for p in (tmp_path / ".config" / "agent-rules" / ".backups").iterdir() if p.is_dir())
     assert len(backups) == 2
     manifest = json.loads((backups[-1] / "manifest.json").read_text(encoding="utf-8"))
     records = [record for record in manifest["actions"] if record["target"] == str(easyagy)]
@@ -890,18 +820,9 @@ def test_apply_failure_reports_backup_and_can_rollback(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     "corruption",
-    [
-        "truncated",
-        "missing-actions",
-        "missing-backup",
-        "null-backup",
-        "missing-prior",
-        "huge-integer",
-    ],
+    ["truncated", "missing-actions", "missing-backup", "null-backup", "missing-prior", "huge-integer",],
 )
-def test_rollback_bad_manifest_fails_cleanly_without_traceback(
-    tmp_path: Path, corruption: str
-) -> None:
+def test_rollback_bad_manifest_fails_cleanly_without_traceback(tmp_path: Path, corruption: str) -> None:
     target = tmp_path / ".config" / "agent-rules" / "AGENTS.md"
     target.parent.mkdir(parents=True)
     target.write_text("旧规则\n", encoding="utf-8")
@@ -967,19 +888,11 @@ def test_new_install_directories_ignore_umask(tmp_path: Path, mask: int) -> None
         os.umask(previous)
     assert proc.returncode == 0, proc.stderr
     dirs = [
-        tmp_path / ".agents",
-        tmp_path / ".agents" / "skills",
-        tmp_path / ".agents" / "skills" / "easydev",
-        tmp_path / ".agents" / "skills" / "easydev" / "references",
-        tmp_path / ".config",
-        tmp_path / ".config" / "agent-rules",
-        tmp_path / ".config" / "agent-hooks",
-        tmp_path / ".config" / "opencode",
-        tmp_path / ".config" / "opencode" / "agents",
-        tmp_path / ".dsh",
-        tmp_path / ".gemini",
-        tmp_path / ".gemini" / "config",
-        tmp_path / ".gemini" / "config" / "skills",
+        tmp_path / ".agents", tmp_path / ".agents" / "skills", tmp_path / ".agents" / "skills" / "easydev",
+        tmp_path / ".agents" / "skills" / "easydev" / "references", tmp_path / ".config",
+        tmp_path / ".config" / "agent-rules", tmp_path / ".config" / "agent-hooks",
+        tmp_path / ".config" / "opencode", tmp_path / ".config" / "opencode" / "agents", tmp_path / ".dsh",
+        tmp_path / ".gemini", tmp_path / ".gemini" / "config", tmp_path / ".gemini" / "config" / "skills",
         tmp_path / ".gemini" / "config" / "agents",
     ]
     backups = backup_dirs(tmp_path)
@@ -1008,11 +921,8 @@ def test_apply_waits_for_install_lock(tmp_path: Path) -> None:
     with lock_path.open("a", encoding="utf-8") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         proc = subprocess.Popen(
-            [sys.executable, str(INSTALL), "--skills", "--apply"],
-            text=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            env=env,
+            [sys.executable, str(INSTALL), "--skills", "--apply"], text=True, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, env=env,
         )
         try:
             first_line = proc.stdout.readline()
@@ -1117,24 +1027,14 @@ def test_validate_manifest_rejects_invalid_shapes() -> None:
         data["skills"]["easydev"]["target"] = ""
 
     mutations = {
-        "missing-easydev": drop_easydev,
-        "version-bool": version_bool,
-        "top-level-extra": top_level_extra,
-        "rules-extra": rules_extra,
-        "compose-missing-entries": compose_missing_entries,
-        "compose-base-empty": compose_base_empty,
-        "entries-empty": entries_empty,
-        "entries-value-empty": entries_value_empty,
-        "shared-not-list": shared_not_list,
-        "shared-extra-key": shared_extra_key,
-        "shared-source-empty": shared_source_empty,
-        "skills-empty": skills_empty,
-        "skill-extra-key": skill_extra_key,
-        "skill-source-empty": skill_source_empty,
-        "skill-include-empty": skill_include_empty,
-        "skill-include-non-string": skill_include_non_string,
-        "skill-links-non-string": skill_links_non_string,
-        "skill-target-empty": skill_target_empty,
+        "missing-easydev": drop_easydev, "version-bool": version_bool, "top-level-extra": top_level_extra,
+        "rules-extra": rules_extra, "compose-missing-entries": compose_missing_entries,
+        "compose-base-empty": compose_base_empty, "entries-empty": entries_empty,
+        "entries-value-empty": entries_value_empty, "shared-not-list": shared_not_list,
+        "shared-extra-key": shared_extra_key, "shared-source-empty": shared_source_empty,
+        "skills-empty": skills_empty, "skill-extra-key": skill_extra_key, "skill-source-empty": skill_source_empty,
+        "skill-include-empty": skill_include_empty, "skill-include-non-string": skill_include_non_string,
+        "skill-links-non-string": skill_links_non_string, "skill-target-empty": skill_target_empty,
     }
     for name, mutate in mutations.items():
         data = copy.deepcopy(valid_manifest())
@@ -1145,9 +1045,7 @@ def test_validate_manifest_rejects_invalid_shapes() -> None:
 
 
 @pytest.mark.parametrize("corruption", ["duplicate-key", "missing-easydev"])
-def test_invalid_manifest_fails_cleanly_without_traceback(
-    tmp_path: Path, corruption: str
-) -> None:
+def test_invalid_manifest_fails_cleanly_without_traceback(tmp_path: Path, corruption: str) -> None:
     text = (ROOT / "scripts" / "sync-manifest.json").read_text(encoding="utf-8")
     if corruption == "duplicate-key":
         broken = text.replace('"version": 2,', '"version": 2,\n  "version": 2,', 1)
@@ -1184,13 +1082,7 @@ def test_rollback_rejects_duplicate_key_backup_manifest_cleanly(tmp_path: Path) 
 
 
 SKILL_STATE_KINDS = (
-    "duplicate-key",
-    "truncated",
-    "invalid-sha256",
-    "escaping-path",
-    "non-object",
-    "deep-nesting",
-    "state-symlink",
+    "duplicate-key", "truncated", "invalid-sha256", "escaping-path", "non-object", "deep-nesting", "state-symlink",
     "state-directory",
 )
 
@@ -1199,10 +1091,7 @@ def damage_skill_state(skill: Path, outside: Path, kind: str) -> None:
     state_path = skill / ".install-state.json"
     text = state_path.read_text(encoding="utf-8")
     if kind == "duplicate-key":
-        state_path.write_text(
-            text.replace("{", '{\n  "SKILL.md": "' + "0" * 64 + '",', 1),
-            encoding="utf-8",
-        )
+        state_path.write_text(text.replace("{", '{\n  "SKILL.md": "' + "0" * 64 + '",', 1), encoding="utf-8",)
     elif kind == "truncated":
         state_path.write_text("{", encoding="utf-8")
     elif kind == "invalid-sha256":
@@ -1369,16 +1258,9 @@ def test_rollback_works_without_manifest_or_profile(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     "flags",
     [
-        ("--compose", "--rules"),
-        ("--compose", "--skills"),
-        ("--compose", "--all"),
-        ("--compose", "--check"),
-        ("--compose", "--apply"),
-        ("--compose", "--rollback"),
-        ("--rollback", "--rules"),
-        ("--rollback", "--skills"),
-        ("--rollback", "--all"),
-        ("--rollback", "--profile", "default"),
+        ("--compose", "--rules"), ("--compose", "--skills"), ("--compose", "--all"), ("--compose", "--check"),
+        ("--compose", "--apply"), ("--compose", "--rollback"), ("--rollback", "--rules"),
+        ("--rollback", "--skills"), ("--rollback", "--all"), ("--rollback", "--profile", "default"),
     ],
 )
 def test_invalid_flag_combinations_exit_2(tmp_path: Path, flags: tuple[str, ...]) -> None:
@@ -1390,9 +1272,7 @@ def test_invalid_flag_combinations_exit_2(tmp_path: Path, flags: tuple[str, ...]
     assert not (tmp_path / ".agents").exists()
 
 
-def test_load_models_config_missing_defaults_all_roles(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_load_models_config_missing_defaults_all_roles(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import install
 
     monkeypatch.setenv("HOME", str(tmp_path))
@@ -1402,9 +1282,7 @@ def test_load_models_config_missing_defaults_all_roles(
     }
 
 
-def test_load_models_config_rejects_symlink(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_load_models_config_rejects_symlink(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import install
 
     monkeypatch.setenv("HOME", str(tmp_path))
@@ -1420,10 +1298,7 @@ def test_load_models_config_rejects_symlink(
 
 @pytest.mark.parametrize(("extra_bytes", "accepted"), [(0, True), (1, False)])
 def test_load_models_config_size_boundary(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    extra_bytes: int,
-    accepted: bool,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extra_bytes: int, accepted: bool,
 ) -> None:
     import install
 
@@ -1452,9 +1327,7 @@ def test_load_models_config_size_boundary(
         ("vendor/model: beta #note", "inherit", "vendor/model: beta #note"),
     ],
 )
-def test_render_agent_opencode_model_is_yaml_safe(
-    model: str, effort: str, expected: str
-) -> None:
+def test_render_agent_opencode_model_is_yaml_safe(model: str, effort: str, expected: str) -> None:
     import yaml
 
     import install
@@ -1490,12 +1363,8 @@ def test_apply_failure_restores_original_state_immediately(tmp_path: Path) -> No
 
 
 def _setup_midway_apply_failure(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    fail_exc: BaseException,
-    *,
-    restore_exc: BaseException | None = None,
-    fail_on_call: int = 2,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail_exc: BaseException, *,
+    restore_exc: BaseException | None = None, fail_on_call: int = 2,
 ) -> tuple[Any, list[dict], Path, list[str]]:
     """准备含旧规则的 rules 安装环境，在第 fail_on_call 次 apply_action 抛出 fail_exc；
     当 restore_exc 非空时注入 _restore_records 失败桩。返回 (install, actions, target, calls)。
@@ -1506,9 +1375,7 @@ def _setup_midway_apply_failure(
     target = tmp_path / ".config" / "agent-rules" / "AGENTS.md"
     target.parent.mkdir(parents=True)
     target.write_text("旧规则\n", encoding="utf-8")
-    actions = install.build_actions(
-        install.load_manifest(str(ROOT / "scripts")), "rules", str(ROOT), "default"
-    )
+    actions = install.build_actions(install.load_manifest(str(ROOT / "scripts")), "rules", str(ROOT), "default")
     real_apply = install.apply_action
     calls: list[str] = []
 
@@ -1521,9 +1388,7 @@ def _setup_midway_apply_failure(
     monkeypatch.setattr(install, "apply_action", _failing_apply)
     if restore_exc is not None:
         # 严格对齐 scripts/install.py::_restore_records(records, rollback_pre=None)
-        def _failing_restore(
-            records: list[dict], rollback_pre: str | None = None
-        ) -> None:
+        def _failing_restore(records: list[dict], rollback_pre: str | None = None) -> None:
             raise restore_exc
 
         monkeypatch.setattr(install, "_restore_records", _failing_restore)
@@ -1533,9 +1398,7 @@ def _setup_midway_apply_failure(
 def test_apply_system_exit_midway_restores_prefix_and_exits_cleanly(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    install, actions, target, calls = _setup_midway_apply_failure(
-        tmp_path, monkeypatch, SystemExit(3)
-    )
+    install, actions, target, calls = _setup_midway_apply_failure(tmp_path, monkeypatch, SystemExit(3))
     with pytest.raises(SystemExit) as excinfo:
         install.run_apply(actions)
     message = str(excinfo.value)
@@ -1550,9 +1413,7 @@ def test_apply_system_exit_midway_restores_prefix_and_exits_cleanly(
 def test_apply_keyboard_interrupt_midway_rolls_back_and_reraises(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    install, actions, target, _ = _setup_midway_apply_failure(
-        tmp_path, monkeypatch, KeyboardInterrupt()
-    )
+    install, actions, target, _ = _setup_midway_apply_failure(tmp_path, monkeypatch, KeyboardInterrupt())
     with pytest.raises(KeyboardInterrupt):
         install.run_apply(actions)
     err = capsys.readouterr().err
@@ -1567,10 +1428,7 @@ def test_apply_rollback_failure_does_not_lie_about_auto_rollback(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     install, actions, target, _ = _setup_midway_apply_failure(
-        tmp_path,
-        monkeypatch,
-        RuntimeError("模拟写入失败"),
-        restore_exc=RuntimeError("模拟回滚失败"),
+        tmp_path, monkeypatch, RuntimeError("模拟写入失败"), restore_exc=RuntimeError("模拟回滚失败"),
     )
     with pytest.raises(SystemExit) as excinfo:
         install.run_apply(actions)
@@ -1589,9 +1447,7 @@ def test_compose_invalid_utf8_source_fails_cleanly(tmp_path: Path) -> None:
     source = tmp_path / "source"
     (source / "agent-rules" / "profiles").mkdir(parents=True)
     (source / "agent-rules" / "base.md").write_bytes(b"\xff\xfe")
-    (source / "agent-rules" / "profiles" / "default.md").write_text(
-        "profile\n", encoding="utf-8"
-    )
+    (source / "agent-rules" / "profiles" / "default.md").write_text("profile\n", encoding="utf-8")
     proc = run(tmp_path / "home", "--compose", "--source-root", str(source))
     assert proc.returncode != 0
     assert "Error:" in proc.stderr

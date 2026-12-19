@@ -118,8 +118,7 @@ metadata:
     + "payload: "
     + "[" * 2000
     + "]" * 2000
-    + "\nmetadata:\n  version: \"0.14.5\"\n---\n",
-    "huge-integer-version.md": HEADER
+    + "\nmetadata:\n  version: \"0.14.5\"\n---\n", "huge-integer-version.md": HEADER
     + "metadata:\n  version: "
     + "1" * 4301
     + "\n---\n",
@@ -128,23 +127,15 @@ metadata:
 
 def extract(path: Path) -> subprocess.CompletedProcess:
     return subprocess.run(
-        [sys.executable, str(EXTRACTOR), str(path)],
-        stdin=subprocess.DEVNULL,
-        text=True,
-        capture_output=True,
-        check=False,
-        timeout=30,
+        [sys.executable, str(EXTRACTOR), str(path)], stdin=subprocess.DEVNULL, text=True, capture_output=True,
+        check=False, timeout=30,
     )
 
 
 def validate(path: Path) -> subprocess.CompletedProcess:
     return subprocess.run(
-        [sys.executable, str(EXTRACTOR), "--validate", str(path)],
-        stdin=subprocess.DEVNULL,
-        text=True,
-        capture_output=True,
-        check=False,
-        timeout=30,
+        [sys.executable, str(EXTRACTOR), "--validate", str(path)], stdin=subprocess.DEVNULL, text=True,
+        capture_output=True, check=False, timeout=30,
     )
 
 
@@ -183,12 +174,9 @@ def test_valid_frontmatter_returns_exact_version(tmp_path: Path, fixture: str) -
 @pytest.mark.parametrize(
     "fixture, message",
     [
-        ("duplicate-version.md", "重复键"),
-        ("misplaced-version.md", "metadata"),
-        ("description-only-version.md", "metadata.version"),
-        ("quoted-duplicate-version.md", "重复键"),
-        ("escaped-duplicate-version.md", "重复键"),
-        ("nested-quotes.md", "不是合法 YAML|metadata.version"),
+        ("duplicate-version.md", "重复键"), ("misplaced-version.md", "metadata"),
+        ("description-only-version.md", "metadata.version"), ("quoted-duplicate-version.md", "重复键"),
+        ("escaped-duplicate-version.md", "重复键"), ("nested-quotes.md", "不是合法 YAML|metadata.version"),
         ("unclosed-quote.md", "不是合法 YAML|metadata.version"),
     ],
 )
@@ -202,9 +190,7 @@ def test_invalid_frontmatter_is_rejected(tmp_path: Path, fixture: str, message: 
 
 
 @pytest.mark.parametrize("fixture", ["complex-list-key.md", "complex-map-key.md"])
-def test_unhashable_frontmatter_keys_are_rejected_cleanly(
-    tmp_path: Path, fixture: str
-) -> None:
+def test_unhashable_frontmatter_keys_are_rejected_cleanly(tmp_path: Path, fixture: str) -> None:
     path = tmp_path / fixture
     path.write_text(FIXTURES[fixture], encoding="utf-8")
     proc = extract(path)
@@ -236,31 +222,15 @@ def test_validate_accepts_agent_skills_frontmatter(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     "content, message",
     [
-        (
-            FULL_SKILL.replace(
-                "license: Apache-2.0\n", "license: Apache-2.0\nhost: dsh\n"
-            ),
-            "未知顶层字段",
-        ),
+        (FULL_SKILL.replace("license: Apache-2.0\n", "license: Apache-2.0\nhost: dsh\n"), "未知顶层字段",),
         (FULL_SKILL.replace("name: easydev", "name: easyagy"), "name 必须为 easydev"),
         (FULL_SKILL.replace("description: 演示技能。\n", ""), "缺少非空 description"),
         (FULL_SKILL.replace("description: 演示技能。", 'description: ""'), "缺少非空 description"),
+        (FULL_SKILL.replace("description: 演示技能。", "description: " + "x" * 1025), "description 长度不合规",),
+        (FULL_SKILL.replace('metadata:\n  version: "0.14.5"\n', ""), "缺少 metadata 映射",),
+        (FULL_SKILL.replace('metadata:\n  version: "0.14.5"\n', "metadata: 文本\n"), "缺少 metadata 映射",),
         (
-            FULL_SKILL.replace("description: 演示技能。", "description: " + "x" * 1025),
-            "description 长度不合规",
-        ),
-        (
-            FULL_SKILL.replace('metadata:\n  version: "0.14.5"\n', ""),
-            "缺少 metadata 映射",
-        ),
-        (
-            FULL_SKILL.replace('metadata:\n  version: "0.14.5"\n', "metadata: 文本\n"),
-            "缺少 metadata 映射",
-        ),
-        (
-            FULL_SKILL.replace(
-                'metadata:\n  version: "0.14.5"\n', "metadata:\n  category: skill\n"
-            ),
+            FULL_SKILL.replace('metadata:\n  version: "0.14.5"\n', "metadata:\n  category: skill\n"),
             "metadata.version",
         ),
         (FULL_SKILL.replace('version: "0.14.5"', 'version: "0.14"'), "metadata.version"),
@@ -268,22 +238,12 @@ def test_validate_accepts_agent_skills_frontmatter(tmp_path: Path) -> None:
         ("---\n- 列表\n---\n", "必须是 YAML 映射"),
     ],
     ids=[
-        "unknown-top-level-key",
-        "name-must-match-directory",
-        "missing-description",
-        "empty-description",
-        "description-too-long",
-        "missing-metadata",
-        "metadata-not-mapping",
-        "missing-version",
-        "version-not-x-y-z",
-        "version-with-prefix",
-        "frontmatter-not-mapping",
+        "unknown-top-level-key", "name-must-match-directory", "missing-description", "empty-description",
+        "description-too-long", "missing-metadata", "metadata-not-mapping", "missing-version", "version-not-x-y-z",
+        "version-with-prefix", "frontmatter-not-mapping",
     ],
 )
-def test_validate_rejects_invalid_frontmatter(
-    tmp_path: Path, content: str, message: str
-) -> None:
+def test_validate_rejects_invalid_frontmatter(tmp_path: Path, content: str, message: str) -> None:
     proc = validate(write_skill(tmp_path, content))
     assert proc.returncode != 0
     assert proc.stdout == ""
@@ -293,17 +253,11 @@ def test_validate_rejects_invalid_frontmatter(
 
 def test_validate_description_length_boundary(tmp_path: Path) -> None:
     exact = validate(
-        write_skill(
-            tmp_path / "exact",
-            FULL_SKILL.replace("description: 演示技能。", "description: " + "x" * 1024),
-        )
+        write_skill(tmp_path / "exact", FULL_SKILL.replace("description: 演示技能。", "description: " + "x" * 1024),)
     )
     assert exact.returncode == 0, exact.stderr
     over = validate(
-        write_skill(
-            tmp_path / "over",
-            FULL_SKILL.replace("description: 演示技能。", "description: " + "x" * 1025),
-        )
+        write_skill(tmp_path / "over", FULL_SKILL.replace("description: 演示技能。", "description: " + "x" * 1025),)
     )
     assert over.returncode != 0
     assert "description 长度不合规" in over.stderr, over.stderr

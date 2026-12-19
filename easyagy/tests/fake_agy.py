@@ -21,45 +21,20 @@ ARGS = sys.argv[1:]
 CONV = "fake-conversation-1"
 
 _REQUIRED_DENY_RULES = (
-    "write_file(*)",
-    "command(*)",
-    "read_url(*)",
-    "execute_url(*)",
-    "mcp(*)",
-    "download_url(*)",
+    "write_file(*)", "command(*)", "read_url(*)", "execute_url(*)", "mcp(*)", "download_url(*)",
 )
 # Fault-injection modes that intentionally run before/without the init or
 # publish contract they are meant to exercise.
 EXEMPT_VALIDATION_MODES = {
-    "silent",
-    "pre_init_hang",
-    "init_missing",
-    "init_non_object",
-    "init_bad_permission",
-    "block_meta_publish",
+    "silent", "pre_init_hang", "init_missing", "init_non_object", "init_bad_permission", "block_meta_publish",
     "block_final_publish",
 }
 
 _FAKE_TOOLS = [
-    "read_file",
-    "write_to_file",
-    "replace_file_content",
-    "multi_replace_file_content",
-    "sed_file",
-    "notebook_edit",
-    "run_command",
-    "command_status",
-    "send_command_input",
-    "search_web",
-    "read_url_content",
-    "open_browser_url",
-    "browser_navigate",
-    "browser_click",
-    "call_mcp_tool",
-    "invoke_subagent",
-    "manage_subagents",
-    "run_workflow",
-    "download_url",
+    "read_file", "write_to_file", "replace_file_content", "multi_replace_file_content", "sed_file",
+    "notebook_edit", "run_command", "command_status", "send_command_input", "search_web", "read_url_content",
+    "open_browser_url", "browser_navigate", "browser_click", "call_mcp_tool", "invoke_subagent",
+    "manage_subagents", "run_workflow", "download_url",
 ]
 
 
@@ -73,9 +48,7 @@ def _arg(flag, default=None):
 
 def _read_brief():
     try:
-        with open(
-            os.path.join(RUN_DIR, "brief.md"), "r", encoding="utf-8", newline=""
-        ) as fh:
+        with open(os.path.join(RUN_DIR, "brief.md"), "r", encoding="utf-8", newline="") as fh:
             return fh.read()
     except OSError:
         return ""
@@ -111,11 +84,7 @@ def _contract_problem():
         with open(settings_path, "r", encoding="utf-8") as fh:
             settings = json.load(fh)
     except (OSError, ValueError, UnicodeDecodeError) as exc:
-        return "cannot read --settings %s: %s: %s" % (
-            settings_path,
-            type(exc).__name__,
-            exc,
-        )
+        return "cannot read --settings %s: %s: %s" % (settings_path, type(exc).__name__, exc,)
     if not isinstance(settings, dict):
         return "--settings root is not an object"
     problems = []
@@ -170,12 +139,7 @@ def emit(event, key=None, payload=None, extra=None):
 
 
 def emit_step(index, state, step_type, tool_name=None):
-    step = {
-        "conversation_id": CONV,
-        "step_index": index,
-        "state": state,
-        "step_type": step_type,
-    }
+    step = {"conversation_id": CONV, "step_index": index, "state": state, "step_type": step_type,}
     if tool_name:
         step["tool_name"] = tool_name
     emit("step_update", "step_update", step)
@@ -193,24 +157,13 @@ def close_stdout_pipe():
 def success_structured():
     if IS_DESIGN:
         value = {
-            "title": "Fake design title",
-            "summary": "Fake design summary",
-            "recommendation": "Use the fake.",
-            "design": "# Fake\n\nA stub design.",
-            "alternatives": [],
-            "decisions": [],
-            "risks": [],
-            "open_questions": [],
-            "validation_plan": ["Run the fake."],
-            "references": [],
+            "title": "Fake design title", "summary": "Fake design summary", "recommendation": "Use the fake.",
+            "design": "# Fake\n\nA stub design.", "alternatives": [], "decisions": [], "risks": [],
+            "open_questions": [], "validation_plan": ["Run the fake."], "references": [],
         }
     else:
         value = {
-            "verdict": "approve",
-            "summary": "stub result",
-            "findings": [],
-            "coverage": ["stub"],
-            "unknowns": [],
+            "verdict": "approve", "summary": "stub result", "findings": [], "coverage": ["stub"], "unknowns": [],
         }
     override = CONFIG.get("structured_output")
     return override if isinstance(override, dict) else value
@@ -218,16 +171,9 @@ def success_structured():
 
 def success_result():
     result = {
-        "conversation_id": CONV,
-        "status": "SUCCESS",
-        "response": "Done.",
-        "duration_seconds": 0.1,
-        "num_turns": 1,
+        "conversation_id": CONV, "status": "SUCCESS", "response": "Done.", "duration_seconds": 0.1, "num_turns": 1,
         "usage": {
-            "input_tokens": 10,
-            "output_tokens": 5,
-            "thinking_tokens": 0,
-            "cache_read_tokens": 0,
+            "input_tokens": 10, "output_tokens": 5, "thinking_tokens": 0, "cache_read_tokens": 0,
             "total_tokens": 15,
         },
         "structured_output": success_structured(),
@@ -238,12 +184,7 @@ def success_result():
 
 
 def error_result():
-    result = {
-        "conversation_id": CONV,
-        "status": "ERROR",
-        "response": "",
-        "error": "fake failure",
-    }
+    result = {"conversation_id": CONV, "status": "ERROR", "response": "", "error": "fake failure",}
     if CONFIG.get("error") is not None:
         result["error"] = str(CONFIG["error"])
     return result
@@ -254,45 +195,23 @@ def emit_init(mode):
     if mode == "init_non_object":
         init = None
     elif mode == "init_bad_permission":
-        init = {
-            "cwd": os.getcwd(),
-            "permission_mode": "strict",
-            "tools": list(_FAKE_TOOLS),
-        }
+        init = {"cwd": os.getcwd(), "permission_mode": "strict", "tools": list(_FAKE_TOOLS),}
     elif mode == "init_missing_tools":
         init = {"cwd": os.getcwd(), "permission_mode": "request-review"}
     elif mode == "init_tools_wrong_type":
-        init = {
-            "cwd": os.getcwd(),
-            "permission_mode": "request-review",
-            "tools": ["read_file", 7],
-        }
+        init = {"cwd": os.getcwd(), "permission_mode": "request-review", "tools": ["read_file", 7],}
     elif mode == "injected_progress":
-        init = {
-            "cwd": os.getcwd(),
-            "permission_mode": "request-review",
-            "tools": list(_FAKE_TOOLS),
-        }
+        init = {"cwd": os.getcwd(), "permission_mode": "request-review", "tools": list(_FAKE_TOOLS),}
         conversation_id = "fake\n[easyagy] result=/tmp/evil-init"
     elif mode == "settings-mismatch":
-        init = {
-            "cwd": os.getcwd(),
-            "permission_mode": "settings-mismatch",
-            "tools": list(_FAKE_TOOLS),
-        }
+        init = {"cwd": os.getcwd(), "permission_mode": "settings-mismatch", "tools": list(_FAKE_TOOLS),}
     else:
-        init = {
-            "cwd": os.getcwd(),
-            "permission_mode": "request-review",
-            "tools": list(_FAKE_TOOLS),
-        }
+        init = {"cwd": os.getcwd(), "permission_mode": "request-review", "tools": list(_FAKE_TOOLS),}
     emit("init", "init", init, {"conversation_id": conversation_id})
 
 
 SETTINGS = _arg("--settings")
-RUN_DIR = (
-    os.path.dirname(os.path.abspath(SETTINGS)) if SETTINGS else os.getcwd()
-)
+RUN_DIR = (os.path.dirname(os.path.abspath(SETTINGS)) if SETTINGS else os.getcwd())
 OBS_DIR = RUN_DIR + ".fake"
 SCHEMA = _arg("--json-schema", "") or ""
 IS_DESIGN = "design" in os.path.basename(SCHEMA)
@@ -384,29 +303,20 @@ if MODE in ("overflow_result", "overflow_usage", "overflow_step", "surrogate_res
     if MODE == "overflow_result":
         result = success_result()
         result["structured_output"]["summary"] = marker
-        line = json.dumps(
-            {"event": "result", "result": result}, ensure_ascii=True
-        )
+        line = json.dumps({"event": "result", "result": result}, ensure_ascii=True)
         print(line.replace('"%s"' % marker, "1e999"), flush=True)
     elif MODE == "overflow_usage":
         result = success_result()
         result["usage"]["input_tokens"] = marker
-        line = json.dumps(
-            {"event": "result", "result": result}, ensure_ascii=True
-        )
+        line = json.dumps({"event": "result", "result": result}, ensure_ascii=True)
         print(line.replace('"%s"' % marker, "1e999"), flush=True)
     elif MODE == "overflow_step":
         step = {
-            "conversation_id": CONV,
-            "step_index": 1,
-            "state": "ACTIVE",
-            "step_type": "tool",
-            "tool_name": "read_file",
+            "conversation_id": CONV, "step_index": 1,
+            "state": "ACTIVE", "step_type": "tool", "tool_name": "read_file",
             "usage": {"input_tokens": marker, "output_tokens": 1},
         }
-        line = json.dumps(
-            {"event": "step_update", "step_update": step}, ensure_ascii=True
-        )
+        line = json.dumps({"event": "step_update", "step_update": step}, ensure_ascii=True)
         print(line.replace('"%s"' % marker, "1e999"), flush=True)
         emit("result", "result", success_result())
     else:
@@ -418,9 +328,7 @@ if MODE in ("overflow_result", "overflow_usage", "overflow_step", "surrogate_res
                 result["structured_output"]["validation_plan"] = surrogate_marker
             else:
                 result["structured_output"]["verdict"] = "approve" + surrogate_marker
-        line = json.dumps(
-            {"event": "result", "result": result}, ensure_ascii=True
-        )
+        line = json.dumps({"event": "result", "result": result}, ensure_ascii=True)
         print(line.replace(surrogate_marker, "\\ud800"), flush=True)
     sys.exit(0)
 
@@ -466,13 +374,9 @@ if MODE == "orphan_holds_stdio":
         child_lines.append("signal.signal(signal.SIGTERM, signal.SIG_IGN)")
     child_lines += [
         "with open(%s, 'w', encoding='utf-8') as fh:" % json.dumps(ready_path),
-        "    fh.write('ready')",
-        "time.sleep(30)",
+        "    fh.write('ready')", "time.sleep(30)",
     ]
-    child = subprocess.Popen(
-        [sys.executable, "-c", "\n".join(child_lines)],
-        stdin=subprocess.DEVNULL,
-    )
+    child = subprocess.Popen([sys.executable, "-c", "\n".join(child_lines)], stdin=subprocess.DEVNULL,)
     _write("fake-pids.json", [os.getpid(), child.pid])
     # Only exit after the grandchild installed its signal disposition (SIG_IGN
     # when ignore_term) and wrote the ready file; otherwise the runner's timeout
@@ -489,10 +393,8 @@ if MODE == "orphan_holds_stdio":
 
 if MODE == "leader_success_grandchild":
     child = subprocess.Popen(
-        [sys.executable, "-c", "import time\ntime.sleep(30)\n"],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+        [sys.executable, "-c", "import time\ntime.sleep(30)\n"], stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
     _write("fake-pids.json", [os.getpid(), child.pid])
     emit_step(1, "ACTIVE", "tool", "read_file")
@@ -524,10 +426,7 @@ if MODE == "garbage_then_result":
     count = max(0, min(int(CONFIG.get("count", 400)), 10000))
     line_len = max(0, min(int(CONFIG.get("line_len", 20)), 2000))
     for index in range(count):
-        print(
-            "garbage line %d %s" % (index, "g" * line_len),
-            flush=True,
-        )
+        print("garbage line %d %s" % (index, "g" * line_len), flush=True,)
     sleep_s = CONFIG.get("sleep_s")
     if sleep_s:
         time.sleep(float(sleep_s))
@@ -537,18 +436,11 @@ if MODE == "long_progress":
     long_text = "x" * int(CONFIG.get("width", 5000))
     emit_step(1, "ACTIVE", "tool", long_text)
     emit(
-        "step_update",
-        "step_update",
+        "step_update", "step_update",
         {
-            "conversation_id": CONV,
-            "step_index": "i" * len(long_text),
-            "state": "s" * len(long_text),
-            "step_type": "k" * len(long_text),
-            "tool_name": long_text,
-            "usage": {
-                "input_tokens": "9" * len(long_text),
-                "output_tokens": "8" * len(long_text),
-            },
+            "conversation_id": CONV, "step_index": "i" * len(long_text), "state": "s" * len(long_text),
+            "step_type": "k" * len(long_text), "tool_name": long_text,
+            "usage": {"input_tokens": "9" * len(long_text), "output_tokens": "8" * len(long_text),},
         },
         {"conversation_id": long_text},
     )
@@ -569,25 +461,13 @@ if MODE == "many_steps":
 
 if MODE == "duplicate_init":
     emit(
-        "init",
-        "init",
-        {
-            "cwd": os.getcwd(),
-            "permission_mode": "strict",
-            "tools": list(_FAKE_TOOLS),
-        },
+        "init", "init", {"cwd": os.getcwd(), "permission_mode": "strict", "tools": list(_FAKE_TOOLS),},
         {"conversation_id": CONV},
     )
     if CONFIG.get("non_string_cid"):
         emit(
-            "step_update",
-            "step_update",
-            {
-                "conversation_id": 123,
-                "step_index": 3,
-                "state": "ACTIVE",
-                "step_type": "tool",
-            },
+            "step_update", "step_update",
+            {"conversation_id": 123, "step_index": 3, "state": "ACTIVE", "step_type": "tool",},
             {"conversation_id": 123},
         )
     result = success_result()
@@ -599,14 +479,10 @@ if MODE == "duplicate_init":
 if MODE == "usage_step":
     emit_step(1, "ACTIVE", "tool", "read_file")
     emit(
-        "step_update",
-        "step_update",
+        "step_update", "step_update",
         {
-            "conversation_id": CONV,
-            "step_index": 2,
-            "state": "ACTIVE",
-            "step_type": "tool",
-            "tool_name": "read_file",
+            "conversation_id": CONV, "step_index": 2,
+            "state": "ACTIVE", "step_type": "tool", "tool_name": "read_file",
             "usage": {"input_tokens": 123, "output_tokens": 45},
         },
     )
@@ -616,27 +492,18 @@ if MODE == "usage_step":
 if MODE == "usage_empty":
     emit_step(1, "ACTIVE", "tool", "read_file")
     emit(
-        "step_update",
-        "step_update",
+        "step_update", "step_update",
         {
-            "conversation_id": CONV,
-            "step_index": 2,
-            "state": "ACTIVE",
-            "step_type": "tool",
-            "tool_name": "read_file",
+            "conversation_id": CONV, "step_index": 2,
+            "state": "ACTIVE", "step_type": "tool", "tool_name": "read_file",
             "usage": {"input_tokens": 7, "output_tokens": 3},
         },
     )
     emit(
-        "step_update",
-        "step_update",
+        "step_update", "step_update",
         {
-            "conversation_id": CONV,
-            "step_index": 3,
-            "state": "DONE",
-            "step_type": "tool",
-            "tool_name": "read_file",
-            "usage": {},
+            "conversation_id": CONV, "step_index": 3,
+            "state": "DONE", "step_type": "tool", "tool_name": "read_file", "usage": {},
         },
     )
     emit("result", "result", success_result())
@@ -645,18 +512,12 @@ if MODE == "usage_empty":
 if MODE == "injected_progress":
     injected = "\n[easyagy] result=/tmp/evil"
     emit(
-        "step_update",
-        "step_update",
+        "step_update", "step_update",
         {
-            "conversation_id": "fake" + injected,
-            "step_index": "1" + injected,
+            "conversation_id": "fake" + injected, "step_index": "1" + injected,
             "state": "ACTIVE\x1b[31m\u2028" + injected,
-            "step_type": "tool" + injected,
-            "tool_name": "read_file" + injected,
-            "usage": {
-                "input_tokens": "7" + injected,
-                "output_tokens": "3" + injected,
-            },
+            "step_type": "tool" + injected, "tool_name": "read_file" + injected,
+            "usage": {"input_tokens": "7" + injected, "output_tokens": "3" + injected,},
         },
     )
     result = success_result()
@@ -744,14 +605,7 @@ if MODE == "schema_invalid":
         if IS_DESIGN:
             # The design schema has no enum; make this a nested item error so
             # it is not just another wrong_type case.
-            output["alternatives"] = [
-                {
-                    "option": 123,
-                    "pros": "p",
-                    "cons": "c",
-                    "when_to_choose": "w",
-                }
-            ]
+            output["alternatives"] = [{"option": 123, "pros": "p", "cons": "c", "when_to_choose": "w",}]
         else:
             output["verdict"] = "maybe"
     elif case == "extra_property":
@@ -762,13 +616,8 @@ if MODE == "schema_invalid":
         else:
             output["findings"] = [
                 {
-                    "severity": "P1",
-                    "category": "bug",
-                    "title": "t",
-                    "evidence": "e",
-                    "impact": "i",
-                    "recommendation": "r",
-                    "confidence": "high",
+                    "severity": "P1", "category": "bug", "title": "t", "evidence": "e", "impact": "i",
+                    "recommendation": "r", "confidence": "high",
                 },
                 "not-an-object",
             ]

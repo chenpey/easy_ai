@@ -11,9 +11,7 @@ import yaml
 
 FRONTMATTER_RE = re.compile(r"\A---\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", re.DOTALL)
 VERSION_RE = re.compile(r"\d+\.\d+\.\d+")
-TOP_LEVEL_KEYS = frozenset(
-    {"name", "description", "license", "compatibility", "allowed-tools", "metadata"}
-)
+TOP_LEVEL_KEYS = frozenset({"name", "description", "license", "compatibility", "allowed-tools", "metadata"})
 DESCRIPTION_MAX = 1024
 
 
@@ -87,9 +85,7 @@ def validate_skill(path: Path) -> tuple[str, int]:
     if not isinstance(desc, str) or not desc.strip():
         raise FrontmatterError(f"{path} frontmatter 缺少非空 description")
     if len(desc) > DESCRIPTION_MAX:
-        raise FrontmatterError(
-            f"{path} description 长度不合规 ({len(desc)} > {DESCRIPTION_MAX})"
-        )
+        raise FrontmatterError(f"{path} description 长度不合规 ({len(desc)} > {DESCRIPTION_MAX})")
     return extract_version(data, path), len(desc)
 
 

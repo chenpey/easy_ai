@@ -87,9 +87,7 @@ def load(directory: str) -> dict:
     if (
         not isinstance(caps, dict)
         or set(caps) != {"d", "r", "attempt"}
-        or any(
-            not _is_nonneg_int(caps.get(kind)) for kind in ("d", "r", "attempt")
-        )
+        or any(not _is_nonneg_int(caps.get(kind)) for kind in ("d", "r", "attempt"))
     ):
         sys.exit(f"Error: {path} 结构损坏：caps 须恰含 d/r/attempt 非负整数")
     counters = data.get("counters")
@@ -150,12 +148,9 @@ def summary(data: dict) -> dict:
     """单行摘要：只有计数、上限、余量与事件条数。"""
     caps, counters = data["caps"], data["counters"]
     return {
-        "task": data.get("task", ""),
-        "counters": counters,
-        "caps": caps,
+        "task": data.get("task", ""), "counters": counters, "caps": caps,
         "remaining": {
-            "d": caps["d"] - counters["d"],
-            "r": caps["r"] - counters["r"],
+            "d": caps["d"] - counters["d"], "r": caps["r"] - counters["r"],
             "stage_review": max(0, caps["r"] - 2 - counters["r"]),
             "attempt": {issue: caps["attempt"] - used for issue, used in data["attempts"].items()},
         },
@@ -177,18 +172,14 @@ def bump(directory: str, kind: str, issue: str, note: str, verbose: bool) -> int
         key = None
         if kind == "attempt":
             canon = _canon_issue(clean)
-            key = next(
-                (existing for existing in data["attempts"] if _canon_issue(existing) == canon),
-                clean,
-            )
+            key = next((existing for existing in data["attempts"] if _canon_issue(existing) == canon), clean,)
             used = data["attempts"].get(key, 0)
         else:
             used = data["counters"][kind]
         if used >= data["caps"][kind]:
             print(
                 json.dumps(
-                    {"kind": kind, "issue": key, "used": used,
-                     "cap": data["caps"][kind], "state": "capped"},
+                    {"kind": kind, "issue": key, "used": used, "cap": data["caps"][kind], "state": "capped"},
                     ensure_ascii=False,
                 )
             )
@@ -198,9 +189,7 @@ def bump(directory: str, kind: str, issue: str, note: str, verbose: bool) -> int
         else:
             data["counters"][kind] = used + 1
         data["updated_at"] = now()
-        data["events"].append(
-            {"at": data["updated_at"], "kind": kind, "issue": key, "note": note}
-        )
+        data["events"].append({"at": data["updated_at"], "kind": kind, "issue": key, "note": note})
         save(directory, data)
     emit(data, verbose)
     return 0
@@ -218,10 +207,7 @@ def main() -> int:
     init_cmd.add_argument("--d", type=int, default=0, help="继承的已用设计审查轮次（如 normal 转 full）")
     init_cmd.add_argument("--r", type=int, default=0, help="继承的已用施工审核轮次（如 normal 转 full）")
     init_cmd.add_argument("--attempt",
-        action="append",
-        default=[],
-        metavar="ISSUE=USED",
-        help="继承的已用尝试次数，可重复（如 normal 转 full）",
+        action="append", default=[], metavar="ISSUE=USED", help="继承的已用尝试次数，可重复（如 normal 转 full）",
     )
 
     bump_cmd = sub.add_parser("bump", help="递增计数，达上限时以 3 退出", parents=[common])
@@ -270,22 +256,14 @@ def main() -> int:
                 sys.exit(f"Error: {path} 已存在，拒绝覆盖")
             ts = now()
             data = {
-                "version": 1,
-                "task": args.task,
-                "created_at": ts,
-                "updated_at": ts,
-                "caps": dict(CAPS),
-                "counters": counters,
-                "attempts": attempts,
-                "events": [],
+                "version": 1, "task": args.task, "created_at": ts, "updated_at": ts, "caps": dict(CAPS),
+                "counters": counters, "attempts": attempts, "events": [],
             }
             if any(counters.values()) or attempts:
                 inherited = {"d": args.d, "r": args.r, "attempt": attempts}
                 data["events"].append(
                     {
-                        "at": ts,
-                        "kind": "init",
-                        "issue": None,
+                        "at": ts, "kind": "init", "issue": None,
                         "note": json.dumps(inherited, ensure_ascii=False, sort_keys=True),
                     }
                 )
@@ -306,21 +284,21 @@ def main() -> int:
         with _locked(args.dir):
             data = load(args.dir)
             used = {
-                "d": data["counters"]["d"],
-                "r": data["counters"]["r"],
+                "d": data["counters"]["d"], "r": data["counters"]["r"],
                 "attempt": max(data["attempts"].values(), default=0),
             }
             for kind, value in updates.items():
                 if value < used[kind]:
                     sys.exit(f"Error: {kind} 新上限 {value} 小于已用 {used[kind]}")
                 if value <= data["caps"][kind]:
-                    sys.exit(
-                        f"Error: {kind} 新上限 {value} 未高于当前上限 {data['caps'][kind]}；extend 仅用于严格上调"
-                    )
+                    sys.exit(f"Error: {kind} 新上限 {value} 未高于当前上限 {data['caps'][kind]}；extend 仅用于严格上调")
                 data["caps"][kind] = value
             data["updated_at"] = now()
             data["events"].append(
-                {"at": data["updated_at"], "kind": "extend", "issue": None, "note": str(updates)}
+                {
+                    "at": data["updated_at"], "kind": "extend", "issue": None,
+                    "note": json.dumps(updates, ensure_ascii=False, sort_keys=True),
+                }
             )
             save(args.dir, data)
         emit(data, args.verbose)

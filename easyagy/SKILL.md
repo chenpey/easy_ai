@@ -8,7 +8,7 @@ description: >-
   Use when the user asks Gemini, agy, or Antigravity to design something or
   review a design, architecture, code, or diff.
 metadata:
-  version: "0.7.1"
+  version: "0.7.2"
 ---
 
 # easyagy

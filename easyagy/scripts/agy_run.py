@@ -48,7 +48,6 @@ EXIT_RESULT_ERROR = 3
 EXIT_TIMEOUT = 124
 
 EFFORTS = ("none", "low", "medium", "high", "xhigh", "max")
-EFFORT_SUFFIXES = ("none", "low", "medium", "high", "xhigh", "max")
 
 # Untrusted stream fields are bounded before printing so a single event cannot
 # make progress output unbounded.  events.ndjson still keeps the raw lines.
@@ -63,62 +62,17 @@ RESULT_READER_JOIN_SECONDS = 0.5
 
 # Environment names passed to agy: an explicit whitelist, never inherited.
 _POSIX_ENV_NAMES = (
-    "PATH",
-    "HOME",
-    "USER",
-    "LOGNAME",
-    "TMPDIR",
-    "LANG",
-    "LC_ALL",
-    "LC_CTYPE",
-    "SSL_CERT_FILE",
-    "SSL_CERT_DIR",
-    "NODE_EXTRA_CA_CERTS",
-    "HTTP_PROXY",
-    "HTTPS_PROXY",
-    "NO_PROXY",
-    "ALL_PROXY",
-    "http_proxy",
-    "https_proxy",
-    "no_proxy",
-    "all_proxy",
+    "PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "SSL_CERT_FILE", "SSL_CERT_DIR",
+    "NODE_EXTRA_CA_CERTS", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "http_proxy", "https_proxy",
+    "no_proxy", "all_proxy",
 )
 # Fields projected from the single meta dictionary into final.json's "easyagy".
 EASYAGY_FIELDS = (
-    "mode",
-    "model",
-    "effort",
-    "resumed_from",
-    "started_at",
-    "ended_at",
-    "duration_seconds",
-    "state",
-    "final_status",
-    "run_dir",
-    "cwd",
-    "prompt_file",
-    "brief_file",
-    "settings_file",
-    "events_file",
-    "stderr_file",
-    "final_file",
-    "meta_file",
-    "allow_credits",
-    "exit_code",
-    "runner_exit_code",
-    "timed_out",
-    "killed_after_result",
-    "canceled",
-    "cancel_signal",
-    "events",
-    "conversation_id",
-    "last_usage",
-    "init",
-    "structured_output_valid",
-    "warnings",
-    "stdout_complete",
-    "stderr_complete",
-    "reader_errors",
+    "mode", "model", "effort", "resumed_from", "started_at", "ended_at", "duration_seconds", "state",
+    "final_status", "run_dir", "cwd", "prompt_file", "brief_file", "settings_file", "events_file", "stderr_file",
+    "final_file", "meta_file", "allow_credits", "exit_code", "runner_exit_code", "timed_out",
+    "killed_after_result", "canceled", "cancel_signal", "events", "conversation_id", "last_usage", "init",
+    "structured_output_valid", "warnings", "stdout_complete", "stderr_complete", "reader_errors",
 )
 
 _O_CLOEXEC = getattr(os, "O_CLOEXEC", 0)
@@ -127,30 +81,15 @@ _O_DIRECTORY = getattr(os, "O_DIRECTORY", 0)
 
 _MAX_BRIEF_BYTES = 256 * 1024
 _LINK_FALLBACK_ERRNOS = {errno.EPERM, errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP}
-_DIR_FSYNC_UNSUPPORTED = {
-    errno.EINVAL,
-    errno.ENOTSUP,
-    errno.EOPNOTSUPP,
-    errno.EROFS,
-}
+_DIR_FSYNC_UNSUPPORTED = {errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EROFS,}
 
-_DURATION_TOKEN = re.compile(
-    r"([0-9]+(?:\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h)", re.ASCII
-)
+_DURATION_TOKEN = re.compile(r"([0-9]+(?:\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h)", re.ASCII)
 _NS_PER_UNIT = {
-    "ns": 1,
-    "us": 1000,
-    "µs": 1000,
-    "μs": 1000,
-    "ms": 10 ** 6,
-    "s": 10 ** 9,
-    "m": 60 * 10 ** 9,
+    "ns": 1, "us": 1000, "µs": 1000, "μs": 1000, "ms": 10 ** 6, "s": 10 ** 9, "m": 60 * 10 ** 9,
     "h": 3600 * 10 ** 9,
 }
 _MAX_DURATION_NS = 9223372036854775807
-_MAX_TIMEOUT_NS = min(
-    _MAX_DURATION_NS, int(threading.TIMEOUT_MAX) * 1_000_000_000
-)
+_MAX_TIMEOUT_NS = min(_MAX_DURATION_NS, int(threading.TIMEOUT_MAX) * 1_000_000_000)
 _MISSING = object()
 _STDOUT_EOF = object()
 _STDOUT_ERROR = object()
@@ -181,9 +120,7 @@ def parse_duration(value: str) -> float:
     while pos < len(text):
         match = _DURATION_TOKEN.match(text, pos)
         if not match:
-            raise ValueError(
-                "invalid duration %r (use e.g. 30s, 5m, 1m30s)" % (value,)
-            )
+            raise ValueError("invalid duration %r (use e.g. 30s, 5m, 1m30s)" % (value,))
         number = match.group(1)
         whole, _, fraction = number.partition(".")
         unit = _NS_PER_UNIT[match.group(2)]
@@ -254,19 +191,10 @@ def say(message: str) -> None:
 def readonly_settings(allow_credits: bool) -> Dict[str, Any]:
     """Per-run settings for agy: read inside the workspace, block write/command/URL/MCP; public search_web is intentionally allowed."""
     return {
-        "agentMode": "",
-        "toolPermission": "request-review",
-        "allowNonWorkspaceAccess": False,
+        "agentMode": "", "toolPermission": "request-review", "allowNonWorkspaceAccess": False,
         "useG1Credits": bool(allow_credits),
         "permissions": {
-            "deny": [
-                "write_file(*)",
-                "command(*)",
-                "read_url(*)",
-                "execute_url(*)",
-                "mcp(*)",
-                "download_url(*)",
-            ]
+            "deny": ["write_file(*)", "command(*)", "read_url(*)", "execute_url(*)", "mcp(*)", "download_url(*)",]
         },
     }
 
@@ -312,25 +240,10 @@ def _json_bytes(value: Any) -> bytes:
     return _json_text(clean).encode("utf-8")
 
 
-def _build_command(
-    args: argparse.Namespace,
-    prompt: str,
-    schema_path: str,
-    settings_path: str,
-) -> List[str]:
+def _build_command(args: argparse.Namespace, prompt: str, schema_path: str, settings_path: str,) -> List[str]:
     cmd = [
-        args.agy,
-        "-p",
-        prompt,
-        "--output-format",
-        "stream-json",
-        "--json-schema",
-        str(schema_path),
-        "--print-timeout",
-        _normalise_duration(args.timeout),
-        "--sandbox",
-        "--settings",
-        str(settings_path),
+        args.agy, "-p", prompt, "--output-format", "stream-json", "--json-schema", str(schema_path),
+        "--print-timeout", _normalise_duration(args.timeout), "--sandbox", "--settings", str(settings_path),
         "--disable-slash-commands",
     ]
     if args.model:
@@ -343,15 +256,9 @@ def _build_command(
 
 
 def _child_environment() -> Dict[str, str]:
-    env = {
-        name: os.environ[name] for name in _POSIX_ENV_NAMES if name in os.environ
-    }
+    env = {name: os.environ[name] for name in _POSIX_ENV_NAMES if name in os.environ}
     if "PATH" in env:
-        parts = [
-            part
-            for part in env["PATH"].split(os.pathsep)
-            if part and os.path.isabs(part)
-        ]
+        parts = [part for part in env["PATH"].split(os.pathsep) if part and os.path.isabs(part)]
         if parts:
             env["PATH"] = os.pathsep.join(parts)
         else:
@@ -386,17 +293,14 @@ def _signal_group(state: Dict[str, Any], sig: int) -> bool:
         return False
     except OSError as exc:
         _warn(
-            state,
-            "could not signal process group %d with %s: %s: %s"
+            state, "could not signal process group %d with %s: %s: %s"
             % (pgid, _signal_name(sig), type(exc).__name__, exc),
         )
         return False
     return True
 
 
-def _stop_process(
-    state: Dict[str, Any], grace: float = 5.0, kill_wait: float = 5.0
-) -> None:
+def _stop_process(state: Dict[str, Any], grace: float = 5.0, kill_wait: float = 5.0) -> None:
     """Terminate the agy process group with TERM once, then KILL once.
 
     grace bounds the TERM wait and kill_wait bounds the wait after SIGKILL.
@@ -460,10 +364,7 @@ def _stop_process(
             return
         now = time.monotonic()
         if now >= hard_deadline:
-            _warn(
-                state,
-                "process group %d still present after SIGKILL" % pgid,
-            )
+            _warn(state, "process group %d still present after SIGKILL" % pgid,)
             return
         time.sleep(min(0.05, hard_deadline - now))
 
@@ -472,15 +373,11 @@ def _read_brief(args: argparse.Namespace) -> str:
     if args.brief_file is not None:
         if not args.brief_file:
             raise _UsageError("brief-file must not be empty")
-        fd = os.open(
-            args.brief_file, os.O_RDONLY | _O_CLOEXEC | os.O_NONBLOCK
-        )
+        fd = os.open(args.brief_file, os.O_RDONLY | _O_CLOEXEC | os.O_NONBLOCK)
         try:
             st = os.fstat(fd)
             if not stat.S_ISREG(st.st_mode):
-                raise _UsageError(
-                    "brief-file is not a regular file: %s" % args.brief_file
-                )
+                raise _UsageError("brief-file is not a regular file: %s" % args.brief_file)
             if st.st_size > _MAX_BRIEF_BYTES:
                 raise _UsageError(
                     "brief-file is too large: %d bytes (limit %d bytes)"
@@ -490,10 +387,7 @@ def _read_brief(args: argparse.Namespace) -> str:
                 fd = -1
                 raw = fh.read(_MAX_BRIEF_BYTES + 1)
             if len(raw) > _MAX_BRIEF_BYTES:
-                raise _UsageError(
-                    "brief-file grew past the %d-byte limit while being read"
-                    % _MAX_BRIEF_BYTES
-                )
+                raise _UsageError("brief-file grew past the %d-byte limit while being read" % _MAX_BRIEF_BYTES)
             return raw.decode("utf-8")
         finally:
             if fd >= 0:
@@ -539,8 +433,30 @@ def _new_nonce(brief: str) -> str:
     raise RuntimeError("could not generate a brief nonce absent from the brief")
 
 
+def _load_common_prompt_sections() -> Dict[str, str]:
+    raw = (ASSETS_DIR / "common-prompt.md").read_text(encoding="utf-8")
+    sections: Dict[str, List[str]] = {}
+    current: Optional[str] = None
+    for line in raw.splitlines():
+        match = re.fullmatch(r"<!-- easyagy:section:([a-z0-9-]+) -->", line.strip())
+        if match:
+            current = match.group(1)
+            sections[current] = []
+        elif current is not None:
+            sections[current].append(line)
+    return {k: "\n".join(v).rstrip() for k, v in sections.items()}
+
+
 def _compose_prompt(mode: str, brief: str) -> str:
     template = (ASSETS_DIR / ("%s-prompt.md" % mode)).read_text(encoding="utf-8")
+    if "{{COMMON_" in template:
+        sections = _load_common_prompt_sections()
+        for key, placeholder in (
+            ("common-rules", "{{COMMON_RULES}}"), ("common-web-search-intro", "{{COMMON_WEB_SEARCH_INTRO}}"),
+            ("common-web-search-outro", "{{COMMON_WEB_SEARCH_OUTRO}}"),
+        ):
+            if placeholder in template:
+                template = template.replace(placeholder, sections[key])
     nonce = _new_nonce(brief)
     body = brief if brief.endswith("\n") else brief + "\n"
     return (
@@ -565,9 +481,7 @@ def _require_secure_dir_support() -> None:
         and fcntl is not None
         and hasattr(os, "geteuid")
         and hasattr(os, "fchmod")
-        and all(
-            hasattr(os, name) for name in ("O_DIRECTORY", "O_NOFOLLOW", "O_CLOEXEC")
-        )
+        and all(hasattr(os, name) for name in ("O_DIRECTORY", "O_NOFOLLOW", "O_CLOEXEC"))
         and all(fn in os.supports_dir_fd for fn in needed)
     )
     if not supported:
@@ -634,9 +548,7 @@ def _prepare_run_dir(requested: Optional[str]):
             if not stat.S_ISDIR(st.st_mode):
                 raise _RunDirError("--run-dir is not a directory: %s" % path)
             if st.st_uid != os.geteuid():
-                raise _RunDirError(
-                    "--run-dir is not owned by the current user: %s" % path
-                )
+                raise _RunDirError("--run-dir is not owned by the current user: %s" % path)
 
     flags = os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW | _O_CLOEXEC
     try:
@@ -647,56 +559,36 @@ def _prepare_run_dir(requested: Optional[str]):
         try:
             fst = os.fstat(fd)
         except OSError as exc:
-            raise _RunDirError(
-                "cannot inspect opened run directory %s: %s" % (path, exc)
-            )
+            raise _RunDirError("cannot inspect opened run directory %s: %s" % (path, exc))
         if not stat.S_ISDIR(fst.st_mode):
             raise _RunDirError("--run-dir is not a directory: %s" % path)
         if fst.st_uid != os.geteuid():
-            raise _RunDirError(
-                "--run-dir is not owned by the current user: %s" % path
-            )
+            raise _RunDirError("--run-dir is not owned by the current user: %s" % path)
         if not created and st is not None:
-            if (fst.st_dev, fst.st_ino, fst.st_uid) != (
-                st.st_dev,
-                st.st_ino,
-                st.st_uid,
-            ):
-                raise _RunDirError(
-                    "--run-dir changed while it was being validated: %s" % path
-                )
+            if (fst.st_dev, fst.st_ino, fst.st_uid) != (st.st_dev, st.st_ino, st.st_uid,):
+                raise _RunDirError("--run-dir changed while it was being validated: %s" % path)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise _RunDirError(
-                "--run-dir is already locked by another run: %s" % path
-            )
+            raise _RunDirError("--run-dir is already locked by another run: %s" % path)
         except OSError as exc:
-            raise _RunDirError(
-                "cannot lock run directory %s: %s" % (path, exc)
-            )
+            raise _RunDirError("cannot lock run directory %s: %s" % (path, exc))
         try:
             entries = os.listdir(fd)
         except OSError as exc:
             raise _RunDirError("cannot list run directory %s: %s" % (path, exc))
         if entries:
-            raise _RunDirError(
-                "--run-dir is not empty (it must be new or empty): %s" % path
-            )
+            raise _RunDirError("--run-dir is not empty (it must be new or empty): %s" % path)
         try:
             os.fchmod(fd, 0o700)
         except OSError as exc:
-            raise _RunDirError(
-                "cannot set permissions on run directory %s: %s" % (path, exc)
-            )
+            raise _RunDirError("cannot set permissions on run directory %s: %s" % (path, exc))
         try:
             entries = os.listdir(fd)
         except OSError as exc:
             raise _RunDirError("cannot list run directory %s: %s" % (path, exc))
         if entries:
-            raise _RunDirError(
-                "--run-dir is not empty (it must be new or empty): %s" % path
-            )
+            raise _RunDirError("--run-dir is not empty (it must be new or empty): %s" % path)
     except BaseException:
         os.close(fd)
         raise
@@ -714,12 +606,7 @@ def _write_all(fd: int, data: bytes) -> None:
 
 def _create_text_file(dirfd: int, name: str, text: str) -> None:
     """Exclusively create a 0600 artifact and write its complete contents."""
-    fd = os.open(
-        name,
-        os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW | _O_CLOEXEC,
-        0o600,
-        dir_fd=dirfd,
-    )
+    fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW | _O_CLOEXEC, 0o600, dir_fd=dirfd,)
     try:
         os.fchmod(fd, 0o600)
         _write_all(fd, text.encode("utf-8"))
@@ -730,12 +617,7 @@ def _create_text_file(dirfd: int, name: str, text: str) -> None:
 
 def _open_text_file_new(dirfd: int, name: str):
     """Exclusively create a 0600 artifact and return the single text handle."""
-    fd = os.open(
-        name,
-        os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW | _O_CLOEXEC,
-        0o600,
-        dir_fd=dirfd,
-    )
+    fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW | _O_CLOEXEC, 0o600, dir_fd=dirfd,)
     try:
         os.fchmod(fd, 0o600)
         os.fsync(fd)
@@ -755,10 +637,7 @@ def _write_temp_file(dirfd: int, data: bytes) -> str:
         candidate = ".easyagy-tmp-%s" % secrets.token_hex(12)
         try:
             fd = os.open(
-                candidate,
-                os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW | _O_CLOEXEC,
-                0o600,
-                dir_fd=dirfd,
+                candidate, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW | _O_CLOEXEC, 0o600, dir_fd=dirfd,
             )
         except FileExistsError:
             continue
@@ -815,12 +694,7 @@ def _publish_final(dirfd: int, final: Dict[str, Any]) -> None:
                 # The stat-then-replace step is not atomic against a same-uid
                 # concurrent replacement, matching the runner's documented
                 # "does not defend against adversarial same-uid races" scope.
-                os.replace(
-                    tmp,
-                    "final.json",
-                    src_dir_fd=dirfd,
-                    dst_dir_fd=dirfd,
-                )
+                os.replace(tmp, "final.json", src_dir_fd=dirfd, dst_dir_fd=dirfd,)
             else:
                 raise FileExistsError(errno.EEXIST, "final.json already exists")
     finally:
@@ -832,13 +706,8 @@ def _publish_final(dirfd: int, final: Dict[str, Any]) -> None:
             os.unlink("final.json", dir_fd=dirfd)
         except OSError as cleanup_exc:
             raise OSError(
-                exc.errno,
-                "%s; failed to remove final.json after fsync failure: %s: %s"
-                % (
-                    exc.strerror or str(exc),
-                    type(cleanup_exc).__name__,
-                    cleanup_exc,
-                ),
+                exc.errno, "%s; failed to remove final.json after fsync failure: %s: %s"
+                % (exc.strerror or str(exc), type(cleanup_exc).__name__, cleanup_exc,),
             ) from exc
         raise
 
@@ -868,117 +737,43 @@ def _publish_meta(dirfd: int, meta: Dict[str, Any]) -> None:
 
 def _empty_init() -> Dict[str, Any]:
     return {
-        "seen": False,
-        "cwd": None,
-        "permission_mode": None,
-        "permission_mode_valid": False,
-        "tools": None,
-        "tool_count": None,
-        "checked": False,
-        "warnings": [],
+        "seen": False, "cwd": None, "permission_mode": None, "permission_mode_valid": False, "tools": None,
+        "tool_count": None, "checked": False, "warnings": [],
     }
 
 
 def _new_state(
-    args: argparse.Namespace,
-    run_dir: str,
-    dirfd: int,
-    timeout_s: float,
-    grace_s: float,
-    heartbeat_s: float,
-    stall_after_s: float,
-    started_at: str,
+    args: argparse.Namespace, run_dir: str, dirfd: int, timeout_s: float, grace_s: float, heartbeat_s: float,
+    stall_after_s: float, started_at: str,
 ) -> Dict[str, Any]:
     init_state = _empty_init()
     meta = {
-        "mode": args.mode,
-        "model": args.model,
-        "effort": args.effort,
-        "resumed_from": args.resume_conversation,
-        "timeout": _normalise_duration(args.timeout),
-        "grace": _normalise_duration(args.grace),
-        "heartbeat": _normalise_duration(args.heartbeat),
-        "stall_after": _normalise_duration(args.stall_after),
-        "started_at": started_at,
-        "ended_at": None,
-        "duration_seconds": None,
-        "state": "running",
-        "run_dir": run_dir,
-        "cwd": args.cwd,
-        "prompt_file": os.path.join(run_dir, "prompt.md"),
-        "brief_file": os.path.join(run_dir, "brief.md"),
-        "settings_file": os.path.join(run_dir, "settings.json"),
-        "events_file": os.path.join(run_dir, "events.ndjson"),
-        "stderr_file": os.path.join(run_dir, "stderr.log"),
-        "final_file": os.path.join(run_dir, "final.json"),
-        "meta_file": os.path.join(run_dir, "meta.json"),
-        "allow_credits": bool(args.allow_credits),
-        "exit_code": None,
-        "runner_exit_code": None,
-        "final_status": None,
-        "timed_out": False,
-        "killed_after_result": False,
-        "canceled": False,
-        "cancel_signal": None,
-        "events": 0,
-        "conversation_id": None,
-        "last_usage": None,
-        "init": init_state,
-        "structured_output_valid": False,
-        "warnings": [],
-        "stdout_complete": False,
-        "stderr_complete": False,
+        "mode": args.mode, "model": args.model, "effort": args.effort, "resumed_from": args.resume_conversation,
+        "timeout": _normalise_duration(args.timeout), "grace": _normalise_duration(args.grace),
+        "heartbeat": _normalise_duration(args.heartbeat), "stall_after": _normalise_duration(args.stall_after),
+        "started_at": started_at, "ended_at": None, "duration_seconds": None, "state": "running",
+        "run_dir": run_dir, "cwd": args.cwd, "prompt_file": os.path.join(run_dir, "prompt.md"),
+        "brief_file": os.path.join(run_dir, "brief.md"), "settings_file": os.path.join(run_dir, "settings.json"),
+        "events_file": os.path.join(run_dir, "events.ndjson"), "stderr_file": os.path.join(run_dir, "stderr.log"),
+        "final_file": os.path.join(run_dir, "final.json"), "meta_file": os.path.join(run_dir, "meta.json"),
+        "allow_credits": bool(args.allow_credits), "exit_code": None, "runner_exit_code": None,
+        "final_status": None, "timed_out": False, "killed_after_result": False, "canceled": False,
+        "cancel_signal": None, "events": 0, "conversation_id": None, "last_usage": None, "init": init_state,
+        "structured_output_valid": False, "warnings": [], "stdout_complete": False, "stderr_complete": False,
         "reader_errors": [],
     }
     return {
-        "args": args,
-        "run_dir": run_dir,
-        "dirfd": dirfd,
-        "meta": meta,
-        "init": init_state,
-        "warnings": meta["warnings"],
-        "reader_errors": [],
-        "reader_lock": threading.Lock(),
-        "result": None,
-        "timed_out": False,
-        "killed_after_result": False,
-        "cancel_signal": None,
-        "defer_signals": False,
-        "fatal_error": None,
-        "internal_error": None,
-        "start_failed": None,
-        "events": 0,
-        "conversation_id": None,
-        "non_string_cid_warned": False,
-        "non_json_ignored": 0,
-        "non_json_warned": 0,
-        "non_json_reported": 0,
-        "warning_stats": {},
-        "last_usage": None,
-        "result_structured_nonfinite": False,
-        "stderr_tail": deque(maxlen=30),
-        "stderr_lock": threading.Lock(),
-        "stdout_complete": False,
-        "stderr_complete": False,
-        "stdout_eof": False,
-        "stderr_eof": False,
-        "stdout_thread": None,
-        "stderr_thread": None,
-        "events_fh": None,
-        "stderr_fh": None,
-        "proc": None,
-        "pgid": None,
-        "group_term_sent": False,
-        "group_term_deadline": None,
-        "group_kill_sent": False,
-        "group_gone": False,
-        "exit_code": -1,
-        "finalized": False,
-        "monotonic_start": time.monotonic(),
-        "timeout_s": timeout_s,
-        "grace_s": grace_s,
-        "heartbeat_s": heartbeat_s,
-        "stall_after_s": stall_after_s,
+        "args": args, "run_dir": run_dir, "dirfd": dirfd, "meta": meta, "init": init_state,
+        "warnings": meta["warnings"], "reader_errors": [], "reader_lock": threading.Lock(), "result": None,
+        "timed_out": False, "killed_after_result": False, "cancel_signal": None, "defer_signals": False,
+        "fatal_error": None, "internal_error": None, "start_failed": None, "events": 0, "conversation_id": None,
+        "non_string_cid_warned": False, "warning_stats": {}, "last_usage": None,
+        "result_structured_nonfinite": False, "stderr_tail": deque(maxlen=30), "stderr_lock": threading.Lock(),
+        "stdout_complete": False, "stderr_complete": False, "stdout_eof": False, "stderr_eof": False,
+        "stdout_thread": None, "stderr_thread": None, "events_fh": None, "stderr_fh": None, "proc": None,
+        "pgid": None, "group_term_sent": False, "group_term_deadline": None, "group_kill_sent": False,
+        "group_gone": False, "exit_code": -1, "finalized": False, "monotonic_start": time.monotonic(),
+        "timeout_s": timeout_s, "grace_s": grace_s, "heartbeat_s": heartbeat_s, "stall_after_s": stall_after_s,
     }
 
 
@@ -990,44 +785,10 @@ def _warn(state: Dict[str, Any], message: str, init: bool = False) -> None:
     say("[easyagy] WARN %s" % message)
 
 
-def _warn_non_json_line(state: Dict[str, Any], line_len: int) -> None:
-    total = state.get("non_json_ignored", 0) + 1
-    state["non_json_ignored"] = total
-    warned = state.get("non_json_warned", 0)
-    if warned < _NON_JSON_IMMEDIATE_WARNINGS:
-        state["non_json_warned"] = warned + 1
-        state["non_json_reported"] = state.get("non_json_reported", 0) + 1
-        _warn(state, "non-JSON stdout line ignored (%d chars)" % line_len)
-    # Additional non-JSON lines are only counted; heartbeat/finalize summarize.
+_NON_JSON_CATEGORY = "non-JSON stdout"
 
 
-def _report_non_json_progress(state: Dict[str, Any]) -> None:
-    total = state.get("non_json_ignored", 0)
-    reported = state.get("non_json_reported", 0)
-    if total <= reported:
-        return
-    say(
-        "[easyagy] WARN %d more non-JSON stdout lines ignored (%d total)"
-        % (total - reported, total)
-    )
-    state["non_json_reported"] = total
-
-
-def _final_non_json_summary(state: Dict[str, Any]) -> Optional[str]:
-    total = state.get("non_json_ignored", 0)
-    warned = state.get("non_json_warned", 0)
-    if total <= warned:
-        return None
-    return (
-        "non-JSON stdout summary: %d lines ignored "
-        "(%d suppressed after first %d immediate warnings)"
-        % (total, total - warned, warned)
-    )
-
-
-def _warn_limited(
-    state: Dict[str, Any], category: str, message: str, init: bool = False
-) -> None:
+def _warn_limited(state: Dict[str, Any], category: str, message: str, init: bool = False) -> None:
     """Keep the first 3 warnings per category; count the rest for summary."""
     stats = state.setdefault("warning_stats", {})
     entry = stats.get(category)
@@ -1047,10 +808,10 @@ def _report_limited_warning_progress(state: Dict[str, Any]) -> None:
         reported = entry.get("reported", 0)
         if total <= reported:
             continue
-        say(
-            "[easyagy] WARN %d more %s warnings (%d total)"
-            % (total - reported, category, total)
-        )
+        if category == _NON_JSON_CATEGORY:
+            say("[easyagy] WARN %d more non-JSON stdout lines ignored (%d total)" % (total - reported, total))
+        else:
+            say("[easyagy] WARN %d more %s warnings (%d total)" % (total - reported, category, total))
         entry["reported"] = total
 
 
@@ -1061,11 +822,18 @@ def _final_limited_warning_summaries(state: Dict[str, Any]) -> List[str]:
         warned = entry.get("warned", 0)
         if total <= warned:
             continue
-        summaries.append(
-            "%s summary: %d total "
-            "(%d suppressed after first %d immediate warnings)"
-            % (category, total, total - warned, warned)
-        )
+        if category == _NON_JSON_CATEGORY:
+            summaries.append(
+                "non-JSON stdout summary: %d lines ignored "
+                "(%d suppressed after first %d immediate warnings)"
+                % (total, total - warned, warned)
+            )
+        else:
+            summaries.append(
+                "%s summary: %d total "
+                "(%d suppressed after first %d immediate warnings)"
+                % (category, total, total - warned, warned)
+            )
     return summaries
 
 
@@ -1086,9 +854,7 @@ def _reader_error_snapshot(state: Dict[str, Any]) -> List[str]:
         return list(state["reader_errors"])
 
 
-def _note_conversation_id(
-    state: Dict[str, Any], value: Any, replace: bool = False
-) -> None:
+def _note_conversation_id(state: Dict[str, Any], value: Any, replace: bool = False) -> None:
     if value is _MISSING:
         return
     if isinstance(value, str):
@@ -1097,20 +863,13 @@ def _note_conversation_id(
         return
     if not state.get("non_string_cid_warned"):
         state["non_string_cid_warned"] = True
-        _warn(
-            state,
-            "ignored non-string conversation_id (type=%s)" % type(value).__name__,
-        )
+        _warn(state, "ignored non-string conversation_id (type=%s)" % type(value).__name__,)
 
 
 def _observe_init(obj: Dict[str, Any], state: Dict[str, Any]) -> None:
     init_state = state["init"]
     if init_state["seen"]:
-        _warn_limited(
-            state,
-            "duplicate init event ignored",
-            "duplicate init event ignored",
-        )
+        _warn_limited(state, "duplicate init event ignored", "duplicate init event ignored",)
         return
     init_state["seen"] = True
     _note_conversation_id(state, obj.get("conversation_id", _MISSING))
@@ -1139,9 +898,7 @@ def _observe_init(obj: Dict[str, Any], state: Dict[str, Any]) -> None:
     init_state["permission_mode_valid"] = permission_valid
 
     tools = payload.get("tools")
-    tools_valid = isinstance(tools, list) and all(
-        isinstance(name, str) for name in tools
-    )
+    tools_valid = isinstance(tools, list) and all(isinstance(name, str) for name in tools)
     if tools_valid:
         init_state["tools"] = list(tools)
         init_state["tool_count"] = len(tools)
@@ -1149,17 +906,13 @@ def _observe_init(obj: Dict[str, Any], state: Dict[str, Any]) -> None:
         init_state["tools"] = None
         init_state["tool_count"] = None
         _warn(
-            state,
-            "init tools is not a list of strings (type=%s); tools not recorded"
-            % type(tools).__name__,
-            init=True,
+            state, "init tools is not a list of strings (type=%s); tools not recorded"
+            % type(tools).__name__, init=True,
         )
     init_state["checked"] = bool(permission_valid and tools_valid)
 
     if not permission_valid:
-        message = "init permission_mode is %s, expected 'request-review'" % (
-            _bounded_repr(permission_mode),
-        )
+        message = "init permission_mode is %s, expected 'request-review'" % (_bounded_repr(permission_mode),)
         _warn(state, message, init=True)
         if state["fatal_error"] is None:
             state["fatal_error"] = message
@@ -1167,8 +920,7 @@ def _observe_init(obj: Dict[str, Any], state: Dict[str, Any]) -> None:
     say(
         "[easyagy] INIT conversation=%s permission=%s tools=%s"
         % (
-            _bounded_text(state["conversation_id"] or "?"),
-            _bounded_text(permission_mode),
+            _bounded_text(state["conversation_id"] or "?"), _bounded_text(permission_mode),
             init_state["tool_count"]
             if init_state["tool_count"] is not None
             else "?",
@@ -1177,18 +929,11 @@ def _observe_init(obj: Dict[str, Any], state: Dict[str, Any]) -> None:
 
 
 def _observe_result(
-    obj: Dict[str, Any],
-    state: Dict[str, Any],
-    start: float,
-    structured_nonfinite: bool = False,
+    obj: Dict[str, Any], state: Dict[str, Any], start: float, structured_nonfinite: bool = False,
 ) -> None:
     state["result_structured_nonfinite"] = bool(structured_nonfinite)
     if state["result"] is not None:
-        _warn_limited(
-            state,
-            "multiple result events; last one wins",
-            "multiple result events; last one wins",
-        )
+        _warn_limited(state, "multiple result events; last one wins", "multiple result events; last one wins",)
     payload = obj.get("result")
     if isinstance(payload, dict):
         result = dict(payload)
@@ -1200,15 +945,9 @@ def _observe_result(
                 response = json.dumps(payload, ensure_ascii=False, allow_nan=False)
             except (TypeError, ValueError):
                 response = repr(payload)
-        result = {
-            "status": "ERROR",
-            "response": response,
-            "error": "malformed result payload",
-        }
+        result = {"status": "ERROR", "response": response, "error": "malformed result payload",}
         _warn_limited(
-            state,
-            "result payload is not an object",
-            "result payload is not an object (type=%s); marked ERROR"
+            state, "result payload is not an object", "result payload is not an object (type=%s); marked ERROR"
             % type(payload).__name__,
         )
     state["result"] = result
@@ -1222,10 +961,7 @@ def _observe_result(
     status = result.get("status")
     say(
         "[easyagy %s] RESULT status=%s"
-        % (
-            clock(time.monotonic() - start),
-            _bounded_text(status) if isinstance(status, str) else "?",
-        )
+        % (clock(time.monotonic() - start), _bounded_text(status) if isinstance(status, str) else "?",)
     )
 
 
@@ -1252,16 +988,10 @@ def _print_result_brief(final: Dict[str, Any]) -> None:
         if "verdict" in out:
             findings = out.get("findings")
             count = len(findings) if isinstance(findings, list) else "?"
-            summary = " verdict=%s findings=%s" % (
-                _bounded_text(out.get("verdict")),
-                count,
-            )
+            summary = " verdict=%s findings=%s" % (_bounded_text(out.get("verdict")), count,)
         elif "title" in out:
             summary = " title=%s" % _bounded_repr(out.get("title"))
-    say(
-        "[easyagy] FINISHED status=%s%s"
-        % (_bounded_text(status), summary)
-    )
+    say("[easyagy] FINISHED status=%s%s" % (_bounded_text(status), summary))
 
 
 def _truncate_error(text: str) -> str:
@@ -1276,11 +1006,7 @@ def _truncate_error(text: str) -> str:
 
 
 def _print_heartbeat(
-    now: float,
-    start: float,
-    last_event: float,
-    state: Dict[str, Any],
-    last_step: Optional[str],
+    now: float, start: float, last_event: float, state: Dict[str, Any], last_step: Optional[str],
 ) -> None:
     quiet = max(0, int(now - last_event))
     suffix = (" last_step=%s" % last_step) if last_step else ""
@@ -1291,23 +1017,8 @@ def _print_heartbeat(
 
 
 _SCHEMA_ANNOTATIONS = {"$schema", "$id", "title", "description"}
-_SCHEMA_KEYWORDS = {
-    "type",
-    "required",
-    "properties",
-    "additionalProperties",
-    "items",
-    "enum",
-}
-_SCHEMA_TYPES = {
-    "object",
-    "array",
-    "string",
-    "boolean",
-    "integer",
-    "number",
-    "null",
-}
+_SCHEMA_KEYWORDS = {"type", "required", "properties", "additionalProperties", "items", "enum",}
+_SCHEMA_TYPES = {"object", "array", "string", "boolean", "integer", "number", "null",}
 
 
 def _reject_json_constant(token: str):
@@ -1363,11 +1074,7 @@ def _json_type_matches(value: Any, type_name: str) -> bool:
 
 def _json_equal(left: Any, right: Any) -> bool:
     if isinstance(left, bool) or isinstance(right, bool):
-        return (
-            isinstance(left, bool)
-            and isinstance(right, bool)
-            and left == right
-        )
+        return (isinstance(left, bool) and isinstance(right, bool) and left == right)
     if isinstance(left, (int, float)) and isinstance(right, (int, float)):
         return left == right
     if isinstance(left, list) and isinstance(right, list):
@@ -1376,9 +1083,7 @@ def _json_equal(left: Any, right: Any) -> bool:
             for left_item, right_item in zip(left, right)
         )
     if isinstance(left, dict) and isinstance(right, dict):
-        return left.keys() == right.keys() and all(
-            _json_equal(left[key], right[key]) for key in left
-        )
+        return left.keys() == right.keys() and all(_json_equal(left[key], right[key]) for key in left)
     if type(left) is not type(right):
         return False
     return left == right
@@ -1399,9 +1104,7 @@ def _schema_errors(instance: Any, schema: Any, path: str = "$") -> List[str]:
             errors.append("%s: unsupported schema keyword %r" % (path, key))
     additional = schema.get("additionalProperties", True)
     if not isinstance(additional, (bool, dict)):
-        errors.append(
-            "%s: additionalProperties must be a boolean or an object" % path
-        )
+        errors.append("%s: additionalProperties must be a boolean or an object" % path)
 
     if "type" in schema:
         type_name = schema["type"]
@@ -1409,10 +1112,7 @@ def _schema_errors(instance: Any, schema: Any, path: str = "$") -> List[str]:
             errors.append("%s: unsupported schema type %r" % (path, type_name))
             return errors
         if not _json_type_matches(instance, type_name):
-            errors.append(
-                "%s: expected %s, got %s"
-                % (path, type_name, _json_type_name(instance))
-            )
+            errors.append("%s: expected %s, got %s" % (path, type_name, _json_type_name(instance)))
             return errors
 
     if "enum" in schema:
@@ -1420,71 +1120,44 @@ def _schema_errors(instance: Any, schema: Any, path: str = "$") -> List[str]:
         if not isinstance(enum, list):
             errors.append("%s: enum must be an array" % path)
         elif not any(_json_equal(instance, item) for item in enum):
-            errors.append(
-                "%s: value %s is not one of %s"
-                % (path, _bounded_repr(instance), _bounded_repr(enum))
-            )
+            errors.append("%s: value %s is not one of %s" % (path, _bounded_repr(instance), _bounded_repr(enum)))
 
     if isinstance(instance, dict):
         if "required" in schema:
             required = schema["required"]
-            if not isinstance(required, list) or not all(
-                isinstance(name, str) for name in required
-            ):
+            if not isinstance(required, list) or not all(isinstance(name, str) for name in required):
                 errors.append("%s: required must be an array of strings" % path)
             else:
                 for name in required:
                     if name not in instance:
-                        errors.append(
-                            "%s: missing required property %s"
-                            % (path, _bounded_repr(name))
-                        )
+                        errors.append("%s: missing required property %s" % (path, _bounded_repr(name)))
         props = schema.get("properties", {})
         if not isinstance(props, dict):
             errors.append("%s: properties must be an object" % path)
             props = {}
         for name, subschema in props.items():
             if name in instance:
-                errors.extend(
-                    _schema_errors(
-                        instance[name], subschema, "%s.%s" % (path, name)
-                    )
-                )
+                errors.extend(_schema_errors(instance[name], subschema, "%s.%s" % (path, name)))
         if additional is False:
             for name in instance:
                 if name not in props:
-                    errors.append(
-                        "%s: unexpected additional property %s"
-                        % (path, _bounded_repr(name))
-                    )
+                    errors.append("%s: unexpected additional property %s" % (path, _bounded_repr(name)))
         elif isinstance(additional, dict):
             for name in instance:
                 if name not in props:
                     errors.extend(
-                        _schema_errors(
-                            instance[name],
-                            additional,
-                            "%s.%s" % (path, _bounded_text(name)),
-                        )
+                        _schema_errors(instance[name], additional, "%s.%s" % (path, _bounded_text(name)),)
                     )
     elif "required" in schema or "properties" in schema:
-        errors.append(
-            "%s: expected object for required/properties, got %s"
-            % (path, _json_type_name(instance))
-        )
+        errors.append("%s: expected object for required/properties, got %s" % (path, _json_type_name(instance)))
 
     if "items" in schema:
         items = schema["items"]
         if not isinstance(instance, list):
-            errors.append(
-                "%s: expected array for items, got %s"
-                % (path, _json_type_name(instance))
-            )
+            errors.append("%s: expected array for items, got %s" % (path, _json_type_name(instance)))
         elif isinstance(items, dict):
             for index, item in enumerate(instance):
-                errors.extend(
-                    _schema_errors(item, items, "%s[%d]" % (path, index))
-                )
+                errors.extend(_schema_errors(item, items, "%s[%d]" % (path, index)))
         else:
             errors.append("%s: unsupported items schema %r" % (path, items))
     return errors
@@ -1546,9 +1219,7 @@ def execute(proc: subprocess.Popen, state: Dict[str, Any]) -> None:
                 for line in iter(proc.stdout.readline, ""):
                     out_q.put(line)
         except BaseException as exc:
-            _record_reader_error(
-                state, "stdout: %s: %s" % (type(exc).__name__, exc)
-            )
+            _record_reader_error(state, "stdout: %s: %s" % (type(exc).__name__, exc))
             out_q.put(_STDOUT_ERROR)
         else:
             out_q.put(_STDOUT_EOF)
@@ -1573,16 +1244,10 @@ def execute(proc: subprocess.Popen, state: Dict[str, Any]) -> None:
                     fh.flush()
                 except Exception as exc:
                     if not write_error_recorded:
-                        _record_reader_error(
-                            state,
-                            "stderr: write failed: %s: %s"
-                            % (type(exc).__name__, exc),
-                        )
+                        _record_reader_error(state, "stderr: write failed: %s: %s" % (type(exc).__name__, exc),)
                         write_error_recorded = True
         except BaseException as exc:
-            _record_reader_error(
-                state, "stderr: %s: %s" % (type(exc).__name__, exc)
-            )
+            _record_reader_error(state, "stderr: %s: %s" % (type(exc).__name__, exc))
         finally:
             if fh is not None:
                 try:
@@ -1603,36 +1268,29 @@ def execute(proc: subprocess.Popen, state: Dict[str, Any]) -> None:
         try:
             obj = json.loads(line, parse_constant=_reject_json_constant)
         except (ValueError, RecursionError):
-            _warn_non_json_line(state, len(line))
+            _warn_limited(state, _NON_JSON_CATEGORY, "non-JSON stdout line ignored (%d chars)" % len(line),)
             return False
         if not isinstance(obj, dict):
             _warn_limited(
-                state,
-                "non-object stdout JSON line ignored",
-                "non-object stdout JSON line ignored (type=%s)"
+                state, "non-object stdout JSON line ignored", "non-object stdout JSON line ignored (type=%s)"
                 % type(obj).__name__,
             )
             return False
         raw_result = obj.get("result")
         structured_nonfinite = False
         if isinstance(raw_result, dict):
-            _, structured_nonfinite, _ = _sanitize_json_value(
-                raw_result.get("structured_output")
-            )
+            _, structured_nonfinite, _ = _sanitize_json_value(raw_result.get("structured_output"))
         obj, had_nonfinite, had_surrogate = _sanitize_json_value(obj)
         event = obj.get("event")
         if had_surrogate:
             _warn_limited(
-                state,
-                "replaced lone UTF-16 surrogate(s) with U+FFFD",
+                state, "replaced lone UTF-16 surrogate(s) with U+FFFD",
                 "replaced lone UTF-16 surrogate(s) with U+FFFD in %s event"
                 % _bounded_text(event or "unknown"),
             )
         if had_nonfinite and event != "result":
             _warn_limited(
-                state,
-                "ignored non-finite float event",
-                "ignored %s event with non-finite float (overflow)"
+                state, "ignored non-finite float event", "ignored %s event with non-finite float (overflow)"
                 % _bounded_text(event or "unknown"),
             )
             return False
@@ -1643,15 +1301,12 @@ def execute(proc: subprocess.Popen, state: Dict[str, Any]) -> None:
             step = obj.get("step_update")
             if not isinstance(step, dict):
                 _warn_limited(
-                    state,
-                    "step_update payload is not an object",
+                    state, "step_update payload is not an object",
                     "step_update payload is not an object (type=%s); ignored"
                     % type(step).__name__,
                 )
                 return True
-            _note_conversation_id(
-                state, step.get("conversation_id", _MISSING)
-            )
+            _note_conversation_id(state, step.get("conversation_id", _MISSING))
             usage = step.get("usage")
             if isinstance(usage, dict) and usage:
                 state["last_usage"] = usage
@@ -1664,28 +1319,20 @@ def execute(proc: subprocess.Popen, state: Dict[str, Any]) -> None:
                         _bounded_text(usage_state.get("input_tokens", "?")),
                         _bounded_text(usage_state.get("output_tokens", "?")),
                     )
-                say(
-                    "[easyagy %s] %s%s"
-                    % (clock(time.monotonic() - start), description, suffix)
-                )
+                say("[easyagy %s] %s%s" % (clock(time.monotonic() - start), description, suffix))
                 last_step_text = description
         elif event == "result":
             if had_nonfinite:
                 _warn_limited(
-                    state,
-                    "result event contained non-finite float",
+                    state, "result event contained non-finite float",
                     "result event contained non-finite float (overflow); "
                     "replaced with null",
                 )
             _observe_result(obj, state, start, structured_nonfinite)
         return True
 
-    out_thread = threading.Thread(
-        target=read_stdout, name="easyagy-stdout", daemon=True
-    )
-    err_thread = threading.Thread(
-        target=read_stderr, args=(stderr_fh,), name="easyagy-stderr", daemon=True
-    )
+    out_thread = threading.Thread(target=read_stdout, name="easyagy-stdout", daemon=True)
+    err_thread = threading.Thread(target=read_stderr, args=(stderr_fh,), name="easyagy-stderr", daemon=True)
     previous_defer = state["defer_signals"]
     state["defer_signals"] = True
     try:
@@ -1714,7 +1361,6 @@ def execute(proc: subprocess.Popen, state: Dict[str, Any]) -> None:
         nonlocal next_heartbeat, next_stall
         if now >= next_heartbeat:
             _print_heartbeat(now, start, last_event, state, last_step_text)
-            _report_non_json_progress(state)
             _report_limited_warning_progress(state)
             next_heartbeat = now + heartbeat_s
         if next_stall is not None and now >= next_stall:
@@ -1745,11 +1391,7 @@ def execute(proc: subprocess.Popen, state: Dict[str, Any]) -> None:
 
     def stop_after_deadline() -> None:
         if state["killed_after_result"]:
-            _stop_process(
-                state,
-                grace=RESULT_STOP_GRACE_SECONDS,
-                kill_wait=RESULT_KILL_WAIT_SECONDS,
-            )
+            _stop_process(state, grace=RESULT_STOP_GRACE_SECONDS, kill_wait=RESULT_KILL_WAIT_SECONDS,)
         else:
             _stop_process(state)
 
@@ -1780,9 +1422,7 @@ def execute(proc: subprocess.Popen, state: Dict[str, Any]) -> None:
             if stall_after_s > 0:
                 next_stall = last_event + stall_after_s
             if result_deadline is None and state["result"] is not None:
-                result_deadline = min(
-                    deadline, time.monotonic() + RESULT_DRAIN_SECONDS
-                )
+                result_deadline = min(deadline, time.monotonic() + RESULT_DRAIN_SECONDS)
         if state["fatal_error"] is not None:
             break
         report_due(time.monotonic())
@@ -1819,11 +1459,7 @@ def _shutdown_child(state: Dict[str, Any]) -> None:
     try:
         try:
             if fast_stop:
-                _stop_process(
-                    state,
-                    grace=RESULT_STOP_GRACE_SECONDS,
-                    kill_wait=RESULT_KILL_WAIT_SECONDS,
-                )
+                _stop_process(state, grace=RESULT_STOP_GRACE_SECONDS, kill_wait=RESULT_KILL_WAIT_SECONDS,)
             else:
                 _stop_process(state)
         except BaseException as exc:
@@ -1835,23 +1471,14 @@ def _shutdown_child(state: Dict[str, Any]) -> None:
         try:
             if proc.returncode is None:
                 try:
-                    proc.wait(
-                        timeout=(
-                            RESULT_REAP_WAIT_SECONDS if fast_stop else 5.0
-                        )
-                    )
+                    proc.wait(timeout=(RESULT_REAP_WAIT_SECONDS if fast_stop else 5.0))
                 except subprocess.TimeoutExpired:
                     proc.poll()
         except BaseException as exc:
             if state["internal_error"] is None:
-                state["internal_error"] = (
-                    "failed to reap the agy process: %s: %s"
-                    % (type(exc).__name__, exc)
-                )
+                state["internal_error"] = ("failed to reap the agy process: %s: %s" % (type(exc).__name__, exc))
     finally:
-        state["exit_code"] = (
-            proc.returncode if isinstance(proc.returncode, int) else -1
-        )
+        state["exit_code"] = (proc.returncode if isinstance(proc.returncode, int) else -1)
         _join_readers(state, timeout=reader_timeout)
 
 
@@ -1865,11 +1492,7 @@ def _close_events(state: Dict[str, Any]) -> None:
             finally:
                 fh.close()
         except Exception as exc:
-            _warn(
-                state,
-                "failed to close events.ndjson cleanly: %s: %s"
-                % (type(exc).__name__, exc),
-            )
+            _warn(state, "failed to close events.ndjson cleanly: %s: %s" % (type(exc).__name__, exc),)
 
 
 def _close_streams(state: Dict[str, Any]) -> None:
@@ -1880,11 +1503,7 @@ def _close_streams(state: Dict[str, Any]) -> None:
         try:
             fh.close()
         except Exception as exc:
-            _warn(
-                state,
-                "failed to close stderr.log cleanly: %s: %s"
-                % (type(exc).__name__, exc),
-            )
+            _warn(state, "failed to close stderr.log cleanly: %s: %s" % (type(exc).__name__, exc),)
     proc = state.get("proc")
     if state.get("stdout_thread") is None:
         stream = getattr(proc, "stdout", None) if proc is not None else None
@@ -1928,11 +1547,7 @@ def _install_signal_handlers(state: Dict[str, Any]) -> Dict[int, Any]:
 
     installed: Dict[int, Any] = {}
     try:
-        for sig in (
-            signal.SIGINT,
-            signal.SIGTERM,
-            getattr(signal, "SIGHUP", None),
-        ):
+        for sig in (signal.SIGINT, signal.SIGTERM, getattr(signal, "SIGHUP", None),):
             if sig is None:
                 continue
             old = signal.getsignal(sig)
@@ -2014,23 +1629,14 @@ def _finalize(state: Dict[str, Any]) -> int:
         or cancel_signal is not None
         or start_failed is not None
     ):
-        warnings.append(
-            _truncate_error("additional runner internal error: %s" % internal_error)
-        )
+        warnings.append(_truncate_error("additional runner internal error: %s" % internal_error))
     if start_failed is not None and cancel_signal is not None:
-        warnings.append(
-            _truncate_error(
-                "start failure also recorded before cancellation: %s" % start_failed
-            )
-        )
+        warnings.append(_truncate_error("start failure also recorded before cancellation: %s" % start_failed))
 
     if cancel_signal is not None:
         final = dict(result) if isinstance(result, dict) else {}
         final["status"] = "CANCELED"
-        final["error"] = "canceled by %s (signal %s)" % (
-            _signal_name(cancel_signal),
-            cancel_signal,
-        )
+        final["error"] = "canceled by %s (signal %s)" % (_signal_name(cancel_signal), cancel_signal,)
         final.setdefault("response", "")
     elif start_failed is not None:
         final = {"status": "START_FAILED", "response": "", "error": start_failed}
@@ -2045,22 +1651,15 @@ def _finalize(state: Dict[str, Any]) -> int:
             final["status"] = "ERROR"
             final["error"] = "malformed result: missing or non-string status"
         final.setdefault("response", "")
-        if final.get("status") == "SUCCESS" and not init.get(
-            "permission_mode_valid"
-        ):
+        if final.get("status") == "SUCCESS" and not init.get("permission_mode_valid"):
             final["status"] = "ERROR"
             final["error"] = "success result without validated request-review init"
             warnings.append("success result without validated request-review init")
     elif state["timed_out"]:
         final = {
-            "status": "TIMED_OUT",
-            "response": "",
-            "conversation_id": state["conversation_id"],
+            "status": "TIMED_OUT", "response": "", "conversation_id": state["conversation_id"],
             "error": "timeout: agy did not finish within %s (+%s grace)"
-            % (
-                _normalise_duration(args.timeout),
-                _normalise_duration(args.grace),
-            ),
+            % (_normalise_duration(args.timeout), _normalise_duration(args.grace),),
         }
     else:
         exit_code = state["exit_code"] if isinstance(state["exit_code"], int) else -1
@@ -2068,14 +1667,10 @@ def _finalize(state: Dict[str, Any]) -> int:
             err_lines = [line for line in list(state["stderr_tail"])[-3:] if line]
         err = " | ".join(err_lines)
         error = "agy exited without a result event; exit_code=%s%s" % (
-            exit_code,
-            ("; stderr: " + err) if err else "",
+            exit_code, ("; stderr: " + err) if err else "",
         )
         final = {
-            "status": "NO_RESULT",
-            "response": "",
-            "conversation_id": state["conversation_id"],
-            "error": error,
+            "status": "NO_RESULT", "response": "", "conversation_id": state["conversation_id"], "error": error,
         }
 
     if not final.get("conversation_id") and state["conversation_id"]:
@@ -2086,13 +1681,9 @@ def _finalize(state: Dict[str, Any]) -> int:
     if status == "SUCCESS":
         structured_output = final.get("structured_output")
         if isinstance(structured_output, dict):
-            schema_errors = _schema_errors(
-                structured_output, state.get("schema")
-            )
+            schema_errors = _schema_errors(structured_output, state.get("schema"))
             if state.get("result_structured_nonfinite"):
-                schema_errors.append(
-                    "$: structured_output contained non-finite float"
-                )
+                schema_errors.append("$: structured_output contained non-finite float")
             structured_valid = not schema_errors
             if schema_errors:
                 detail = "; ".join(schema_errors[:5])
@@ -2111,9 +1702,6 @@ def _finalize(state: Dict[str, Any]) -> int:
                 "structured_output_valid=false; inspect response manually"
             )
 
-    non_json_summary = _final_non_json_summary(state)
-    if non_json_summary is not None:
-        warnings.append(non_json_summary)
     for summary in _final_limited_warning_summaries(state):
         warnings.append(_truncate_error(summary))
 
@@ -2169,9 +1757,7 @@ def _finalize(state: Dict[str, Any]) -> int:
         _publish_final(state["dirfd"], final)
     except Exception as exc:
         detail = "%s: %s" % (type(exc).__name__, exc)
-        warnings.append(
-            _truncate_error("final.json publish failed: %s" % detail)
-        )
+        warnings.append(_truncate_error("final.json publish failed: %s" % detail))
         meta["runner_exit_code"] = EXIT_ERROR
         meta["final_status"] = "ERROR"
         meta["structured_output_valid"] = False
@@ -2183,9 +1769,7 @@ def _finalize(state: Dict[str, Any]) -> int:
             try:
                 print(
                     "easyagy: meta.json may still describe the pre-failure result; "
-                    "do not treat this run as successful",
-                    file=sys.stderr,
-                    flush=True,
+                    "do not treat this run as successful", file=sys.stderr, flush=True,
                 )
             except Exception:
                 pass
@@ -2200,9 +1784,7 @@ def _report_write_error(name: str, exc: Exception) -> None:
     try:
         print(
             "easyagy: failed to write %s: %s: %s"
-            % (name, type(exc).__name__, exc),
-            file=sys.stderr,
-            flush=True,
+            % (name, type(exc).__name__, exc), file=sys.stderr, flush=True,
         )
     except Exception:
         pass
@@ -2213,8 +1795,7 @@ def _report_write_error(name: str, exc: Exception) -> None:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="agy_run.py",
-        description="Run a read-only Antigravity CLI (agy) design/review job with "
+        prog="agy_run.py", description="Run a read-only Antigravity CLI (agy) design/review job with "
         "streamed progress and a hard timeout.",
         epilog=(
             "Exit codes: 0 = valid structured success; 1 = startup/NO_RESULT/template or "
@@ -2228,15 +1809,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--mode", choices=("design", "review"), required=True)
     brief = parser.add_mutually_exclusive_group(required=True)
     brief.add_argument(
-        "--brief",
-        help="Brief text. Prefer --brief-file for long briefs. Do not include "
+        "--brief", help="Brief text. Prefer --brief-file for long briefs. Do not include "
         "secrets or sensitive excerpts: argv is visible to the same user. "
         "UTF-8 size limit 256 KiB; must not be blank or contain NUL.",
     )
-    brief.add_argument(
-        "--brief-file",
-        help="Path to a regular UTF-8 brief file (at most 256 KiB).",
-    )
+    brief.add_argument("--brief-file", help="Path to a regular UTF-8 brief file (at most 256 KiB).",)
     parser.add_argument(
         "--model",
         help="agy model family without an effort suffix (no NUL, whitespace, "
@@ -2246,43 +1823,32 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--effort", choices=EFFORTS, help="agy reasoning effort")
     parser.add_argument(
-        "--resume-conversation",
-        metavar="ID",
-        default=None,
+        "--resume-conversation", metavar="ID", default=None,
         help="resume an existing agy conversation (requires agy >= 1.6.0); "
         "still requires a new --run-dir; the brief is the follow-up "
         "instruction; this combination has not been exercised against the "
         "real paid CLI",
     )
     parser.add_argument(
-        "--timeout",
-        default="15m",
-        help="strict Go-style duration for agy --print-timeout; positive and at "
+        "--timeout", default="15m", help="strict Go-style duration for agy --print-timeout; positive and at "
         "most the smaller of int64 nanoseconds and Python threading.TIMEOUT_MAX "
         "(default 15m). Only leading/trailing whitespace is ignored. The hard "
         "deadline is timeout + grace.",
     )
     parser.add_argument(
-        "--grace",
-        default="30s",
-        help="extra Go-style duration before SIGTERM; the runner then waits "
+        "--grace", default="30s", help="extra Go-style duration before SIGTERM; the runner then waits "
         "up to 5s internally before SIGKILL (default 30s)",
     )
     parser.add_argument(
-        "--heartbeat",
-        default="25s",
-        help="progress heartbeat interval, Go-style; minimum 50ms (default 25s)",
+        "--heartbeat", default="25s", help="progress heartbeat interval, Go-style; minimum 50ms (default 25s)",
     )
     parser.add_argument(
-        "--stall-after",
-        default="5m",
-        help="warn (repeating) if no valid JSON object event arrives for this "
+        "--stall-after", default="5m", help="warn (repeating) if no valid JSON object event arrives for this "
         "Go-style duration; minimum 50ms when enabled; empty or whitespace-only "
         "disables the warning (default 5m)",
     )
     parser.add_argument(
-        "--cwd",
-        help="workspace directory for agy (default: current directory); must "
+        "--cwd", help="workspace directory for agy (default: current directory); must "
         "resolve to a directory that is not /, the home directory, an "
         "ancestor of home, or inside ~/.gemini",
     )
@@ -2292,14 +1858,11 @@ def build_parser() -> argparse.ArgumentParser:
         "new 0700 temp dir); the final path component must not be a symlink",
     )
     parser.add_argument(
-        "--agy",
-        default="agy",
-        help="trusted agy executable or path (default: agy on PATH); must be "
+        "--agy", default="agy", help="trusted agy executable or path (default: agy on PATH); must be "
         "non-empty and contain no NUL; executed without a shell",
     )
     parser.add_argument(
-        "--allow-credits",
-        action="store_true",
+        "--allow-credits", action="store_true",
         help="allow agy to use AI credits after the plan quota is exhausted",
     )
     return parser
@@ -2367,10 +1930,7 @@ def _resolve_cwd(value: Optional[str]) -> Path:
         except OSError:
             pass
     if path_ident in home_idents:
-        raise _UsageError(
-            "--cwd must not be the home directory or one of its ancestors: %s"
-            % path
-        )
+        raise _UsageError("--cwd must not be the home directory or one of its ancestors: %s" % path)
     for candidate in [path] + list(path.parents):
         try:
             ident = _ident(candidate)
@@ -2384,11 +1944,24 @@ def _resolve_cwd(value: Optional[str]) -> Path:
 def _start_failure_message(agy: str, exc: OSError) -> str:
     text = "cannot start %s: %s" % (agy, exc)
     if getattr(exc, "errno", None) == errno.E2BIG:
-        text += (
-            " (E2BIG: argv is too large; shorten the brief or reference files "
-            "by path)"
-        )
+        text += (" (E2BIG: argv is too large; shorten the brief or reference files " "by path)")
     return text
+
+
+def _validate_safe_cli_arg(flag: str, value: str, *, max_bytes: Optional[int] = None) -> Optional[str]:
+    if "\x00" in value:
+        return "easyagy: %s must not contain a NUL byte" % flag
+    if not value.strip():
+        return "easyagy: %s must not be empty" % flag
+    if value.startswith("-"):
+        return "easyagy: %s must not start with '-'" % flag
+    if any(ch.isspace() or unicodedata.category(ch) in ("Cc", "Cf") for ch in value):
+        return ("easyagy: %s must not contain whitespace or control characters" % flag)
+    if max_bytes is not None:
+        size = _utf8_length(value)
+        if size > max_bytes:
+            return ("easyagy: %s is too large: %d bytes UTF-8 (limit %d bytes)" % (flag, size, max_bytes))
+    return None
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -2399,19 +1972,13 @@ def main(argv: Optional[List[str]] = None) -> int:
             try:
                 value.encode("utf-8")
             except UnicodeEncodeError:
-                print(
-                    "easyagy: --%s must be valid UTF-8"
-                    % name.replace("_", "-"),
-                    file=sys.stderr,
-                )
+                print("easyagy: --%s must be valid UTF-8" % name.replace("_", "-"), file=sys.stderr,)
                 return EXIT_USAGE
     try:
         timeout_s = parse_duration(args.timeout)
         grace_s = parse_duration(args.grace)
         heartbeat_s = parse_duration(args.heartbeat)
-        stall_after_s = (
-            parse_duration(args.stall_after) if args.stall_after.strip() else 0.0
-        )
+        stall_after_s = (parse_duration(args.stall_after) if args.stall_after.strip() else 0.0)
     except ValueError as exc:
         parser.error(str(exc))
     if heartbeat_s < 0.05:
@@ -2426,83 +1993,25 @@ def main(argv: Optional[List[str]] = None) -> int:
         print("easyagy: --agy must not contain a NUL byte", file=sys.stderr)
         return EXIT_USAGE
     if args.model is not None:
-        if "\x00" in args.model:
-            print("easyagy: --model must not contain a NUL byte", file=sys.stderr)
+        err = _validate_safe_cli_arg("--model", args.model)
+        if err is not None:
+            print(err, file=sys.stderr)
             return EXIT_USAGE
-        if not args.model.strip():
-            print("easyagy: --model must not be empty", file=sys.stderr)
-            return EXIT_USAGE
-        if args.model.startswith("-"):
-            print("easyagy: --model must not start with '-'", file=sys.stderr)
-            return EXIT_USAGE
-        if any(
-            ch.isspace() or unicodedata.category(ch) in ("Cc", "Cf")
-            for ch in args.model
-        ):
-            print(
-                "easyagy: --model must not contain whitespace or control "
-                "characters",
-                file=sys.stderr,
-            )
-            return EXIT_USAGE
-        if args.model.lower().endswith(
-            tuple("-" + suffix for suffix in EFFORT_SUFFIXES)
-        ):
+        if args.model.lower().endswith(tuple("-" + suffix for suffix in EFFORTS)):
             print(
                 "easyagy: --model must not include an effort suffix "
                 "(-none/-low/-medium/-high/-xhigh/-max); pass the base model "
-                "family and use --effort instead",
-                file=sys.stderr,
+                "family and use --effort instead", file=sys.stderr,
             )
             return EXIT_USAGE
     if args.resume_conversation is not None:
-        resume_id = args.resume_conversation
-        if not resume_id:
-            print(
-                "easyagy: --resume-conversation must not be empty",
-                file=sys.stderr,
-            )
+        err = _validate_safe_cli_arg("--resume-conversation", args.resume_conversation, max_bytes=256)
+        if err is not None:
+            print(err, file=sys.stderr)
             return EXIT_USAGE
-        if "\x00" in resume_id:
-            print(
-                "easyagy: --resume-conversation must not contain a NUL byte",
-                file=sys.stderr,
-            )
-            return EXIT_USAGE
-        if resume_id.startswith("-"):
-            print(
-                "easyagy: --resume-conversation must not start with '-'",
-                file=sys.stderr,
-            )
-            return EXIT_USAGE
-        if any(
-            ch.isspace() or unicodedata.category(ch) in ("Cc", "Cf")
-            for ch in resume_id
-        ):
-            print(
-                "easyagy: --resume-conversation must not contain whitespace "
-                "or control characters",
-                file=sys.stderr,
-            )
-            return EXIT_USAGE
-        resume_bytes = _utf8_length(resume_id)
-        if resume_bytes > 256:
-            print(
-                "easyagy: --resume-conversation is too large: %d bytes UTF-8 "
-                "(limit 256 bytes)" % resume_bytes,
-                file=sys.stderr,
-            )
-            return EXIT_USAGE
-    for label, value in (
-        ("--cwd", args.cwd),
-        ("--brief-file", args.brief_file),
-        ("--run-dir", args.run_dir),
-    ):
+    for label, value in (("--cwd", args.cwd), ("--brief-file", args.brief_file), ("--run-dir", args.run_dir),):
         if value is not None and "\x00" in value:
-            print(
-                "easyagy: %s must not contain a NUL byte" % label,
-                file=sys.stderr,
-            )
+            print("easyagy: %s must not contain a NUL byte" % label, file=sys.stderr,)
             return EXIT_USAGE
 
     try:
@@ -2523,8 +2032,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     if brief_bytes > _MAX_BRIEF_BYTES:
         print(
             "easyagy: brief is too large: %d bytes UTF-8 (limit %d bytes)"
-            % (brief_bytes, _MAX_BRIEF_BYTES),
-            file=sys.stderr,
+            % (brief_bytes, _MAX_BRIEF_BYTES), file=sys.stderr,
         )
         return EXIT_USAGE
 
@@ -2546,53 +2054,34 @@ def main(argv: Optional[List[str]] = None) -> int:
         print("easyagy: schema not found: %s" % schema_path, file=sys.stderr)
         return EXIT_ERROR
     if not prompt_path.is_file():
-        print(
-            "easyagy: prompt template not found: %s" % prompt_path,
-            file=sys.stderr,
-        )
+        print("easyagy: prompt template not found: %s" % prompt_path, file=sys.stderr,)
         return EXIT_ERROR
     try:
         schema = json.loads(
-            schema_path.read_text(encoding="utf-8"),
-            parse_constant=_reject_json_constant,
+            schema_path.read_text(encoding="utf-8"), parse_constant=_reject_json_constant,
             parse_float=_parse_finite_float,
         )
     except (OSError, UnicodeDecodeError, ValueError, RecursionError) as exc:
-        print(
-            "easyagy: cannot load schema %s: %s" % (schema_path, exc),
-            file=sys.stderr,
-        )
+        print("easyagy: cannot load schema %s: %s" % (schema_path, exc), file=sys.stderr,)
         return EXIT_ERROR
     if not isinstance(schema, dict):
-        print(
-            "easyagy: cannot load schema %s: root must be a JSON object"
-            % schema_path,
-            file=sys.stderr,
-        )
+        print("easyagy: cannot load schema %s: root must be a JSON object" % schema_path, file=sys.stderr,)
         return EXIT_ERROR
     try:
         prompt = _compose_prompt(args.mode, brief)
     except (OSError, UnicodeDecodeError) as exc:
-        print(
-            "easyagy: cannot read prompt template %s: %s" % (prompt_path, exc),
-            file=sys.stderr,
-        )
+        print("easyagy: cannot read prompt template %s: %s" % (prompt_path, exc), file=sys.stderr,)
         return EXIT_ERROR
 
     argv_limit = _max_argv_bytes()
-    for label, value in (
-        ("prompt", prompt),
-        ("--agy", args.agy),
-        ("--model", args.model or ""),
-    ):
+    for label, value in (("prompt", prompt), ("--agy", args.agy), ("--model", args.model or ""),):
         size = _utf8_length(value)
         if size > argv_limit:
             print(
                 "easyagy: %s is too long for one argv argument "
                 "(%d bytes > %d limit on %s); shorten the brief or "
                 "reference files by path"
-                % (label, size, argv_limit, sys.platform),
-                file=sys.stderr,
+                % (label, size, argv_limit, sys.platform), file=sys.stderr,
             )
             return EXIT_USAGE
 
@@ -2604,16 +2093,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     try:
         started_at = utc_now()
-        state = _new_state(
-            args,
-            run_dir,
-            dirfd,
-            timeout_s,
-            grace_s,
-            heartbeat_s,
-            stall_after_s,
-            started_at,
-        )
+        state = _new_state(args, run_dir, dirfd, timeout_s, grace_s, heartbeat_s, stall_after_s, started_at,)
         state["schema"] = schema
         installed: Optional[Dict[int, Any]] = None
         restore_errors = []
@@ -2624,11 +2104,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 settings_file = os.path.join(run_dir, "settings.json")
                 _create_text_file(dirfd, "prompt.md", prompt)
                 _create_text_file(dirfd, "brief.md", brief)
-                _create_text_file(
-                    dirfd,
-                    "settings.json",
-                    _json_text(readonly_settings(args.allow_credits)),
-                )
+                _create_text_file(dirfd, "settings.json", _json_text(readonly_settings(args.allow_credits)),)
                 state["events_fh"] = _open_text_file_new(dirfd, "events.ndjson")
                 state["stderr_fh"] = _open_text_file_new(dirfd, "stderr.log")
                 _create_text_file(dirfd, "meta.json", _json_text(state["meta"]))
@@ -2641,12 +2117,10 @@ def main(argv: Optional[List[str]] = None) -> int:
                     "[easyagy] START mode=%s model=%s effort=%s timeout=%s grace=%s "
                     "allow_credits=%s%s"
                     % (
-                        args.mode,
-                        _bounded_text(args.model or "agy-default"),
+                        args.mode, _bounded_text(args.model or "agy-default"),
                         _bounded_text(args.effort or "agy-default"),
                         _bounded_text(_normalise_duration(args.timeout)),
-                        _bounded_text(_normalise_duration(args.grace)),
-                        str(bool(args.allow_credits)).lower(),
+                        _bounded_text(_normalise_duration(args.grace)), str(bool(args.allow_credits)).lower(),
                         resume_suffix,
                     )
                 )
@@ -2659,18 +2133,9 @@ def main(argv: Optional[List[str]] = None) -> int:
                 try:
                     try:
                         proc = subprocess.Popen(
-                            cmd,
-                            cwd=args.cwd,
-                            stdin=subprocess.DEVNULL,
-                            stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE,
-                            text=True,
-                            encoding="utf-8",
-                            errors="replace",
-                            bufsize=1,
-                            start_new_session=True,
-                            close_fds=True,
-                            env=_child_environment(),
+                            cmd, cwd=args.cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", bufsize=1,
+                            start_new_session=True, close_fds=True, env=_child_environment(),
                         )
                     except OSError as exc:
                         state["start_failed"] = _start_failure_message(args.agy, exc)
@@ -2704,11 +2169,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             # up idempotently and finalize here instead of leaking the child or
             # escaping without a terminal result.
             state["defer_signals"] = True
-            signum = (
-                int(exc.signum)
-                if isinstance(exc, _Canceled)
-                else int(signal.SIGINT)
-            )
+            signum = (int(exc.signum) if isinstance(exc, _Canceled) else int(signal.SIGINT))
             if state["cancel_signal"] is None:
                 state["cancel_signal"] = signum
             _cleanup_run(state)
@@ -2723,11 +2184,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     if restore_errors:
         for sig, exc in restore_errors:
             try:
-                print(
-                    "easyagy: cannot restore signal handler %s: %s" % (sig, exc),
-                    file=sys.stderr,
-                    flush=True,
-                )
+                print("easyagy: cannot restore signal handler %s: %s" % (sig, exc), file=sys.stderr, flush=True,)
             except Exception:
                 pass
     return code

@@ -50,13 +50,8 @@ FROM_IMPORT_REPLACE_IMPL = PATHLIB_REPLACE_IMPL.replace(
 
 def run_cli(*args, env=None):
     return subprocess.run(
-        [sys.executable, str(BENCH), *args],
-        cwd=ROOT,
-        env=env,
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        timeout=120,
+        [sys.executable, str(BENCH), *args], cwd=ROOT, env=env, stdin=subprocess.DEVNULL, capture_output=True,
+        text=True, timeout=120,
     )
 
 
@@ -113,10 +108,7 @@ def test_reference_solutions_all_pass(tmp_path):
     out = tmp_path / "solutions.jsonl"
     for task in tasks:
         proc = run_cli(
-            "--skip-sync-check",
-            "--tasks", task,
-            "--label", "ref",
-            "--agent", _solution_agent(task),
+            "--skip-sync-check", "--tasks", task, "--label", "ref", "--agent", _solution_agent(task),
             "--out", str(out),
         )
         assert proc.returncode == 0, f"{task}: {proc.stderr}"
@@ -160,8 +152,7 @@ def test_ignoring_grandchild_is_killed(tmp_path):
         "import os, signal, time\n"
         "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
         "open(os.path.join(os.path.dirname(__file__), 'pid'), 'w').write(str(os.getpid()))\n"
-        "time.sleep(120)\n",
-        encoding="utf-8",
+        "time.sleep(120)\n", encoding="utf-8",
     )
     inner = f"{shlex.quote(sys.executable)} {shlex.quote(str(script))} & wait"
     agent = f"sh -c {shlex.quote(inner)} {{prompt}}"
@@ -199,11 +190,8 @@ def test_agent_timeout_and_corrupted_jsonl_recovery(tmp_path):
     # 模拟非基准 JSON 行 + 中断留下的无换行残行
     out.write_text('[]\n{"truncated": true', encoding="utf-8")
     proc = run_cli(
-        "--skip-sync-check",
-        "--tasks", "reuse-slug",
-        "--timeout", "1",
-        "--agent", _python_agent("import time; time.sleep(30)"),
-        "--out", str(out),
+        "--skip-sync-check", "--tasks", "reuse-slug", "--timeout", "1",
+        "--agent", _python_agent("import time; time.sleep(30)"), "--out", str(out),
     )
     assert proc.returncode == 0, proc.stderr
     assert "非基准记录" in proc.stderr and "损坏的 JSONL" in proc.stderr
@@ -279,14 +267,10 @@ def test_comparison_row_prints_when_all_baselines_are_zero(tmp_path):
         }) + "\n",
         encoding="utf-8",
     )
-    write = (
-        "from pathlib import Path\n"
-        "Path('app/extra.py').write_text('A = 1\\n', encoding='utf-8')\n"
-    )
+    write = ("from pathlib import Path\n" "Path('app/extra.py').write_text('A = 1\\n', encoding='utf-8')\n")
     grew = run_cli(
         "--skip-sync-check", "--tasks", "reuse-slug", "--label", "grew",
-        "--agent", _solution_agent("reuse-slug", _python_agent(write)),
-        "--out", str(out),
+        "--agent", _solution_agent("reuse-slug", _python_agent(write)), "--out", str(out),
     )
     assert grew.returncode == 0, grew.stderr
     # 通过但新增源码 > 0 的样本才算零基线退化；同时对比行仍要并列通过率。
@@ -335,8 +319,7 @@ def test_comparison_row_uses_pass_rate_across_unequal_runs(tmp_path):
     write = "from pathlib import Path; import sys; Path('app/models.py').write_text(sys.argv[1], encoding='utf-8')"
     bad = run_cli(
         "--skip-sync-check", "--tasks", "reuse-slug", "--label", "bad", "--runs", "1",
-        "--agent", _python_agent(write, short_impl),
-        "--out", str(out),
+        "--agent", _python_agent(write, short_impl), "--out", str(out),
     )
     assert bad.returncode == 0, bad.stderr
     assert "通过 2/2→1/1" in bad.stdout
@@ -348,8 +331,7 @@ def test_check_isolation_ignores_decoy_modules_and_invalid_legacy_records(tmp_pa
     # 非字符串 label/task 被跳过；缺 agent_exit 的旧记录计入 errors 且不拉低 median_added
     out.write_text(
         '{"label": 1, "task": "reuse-slug"}\n'
-        '{"label": "legacy", "task": "reuse-slug", "passed": true, "added": 99}\n',
-        encoding="utf-8",
+        '{"label": "legacy", "task": "reuse-slug", "passed": true, "added": 99}\n', encoding="utf-8",
     )
     # 诱饵模块不得让未改动的仓库假通过
     proc = run_cli("--skip-sync-check", "--tasks", "reuse-slug", "--label", "spoof", "--agent", DECOY_AGENT, "--out", str(out))
@@ -388,21 +370,14 @@ def test_synced_pass_branch_without_skip_sync_check(tmp_path):
     # 隔离 HOME：先真实安装一遍，再走不带 --skip-sync-check 的通过分支。
     env = {**os.environ, "HOME": str(tmp_path)}
     install = subprocess.run(
-        [sys.executable, str(ROOT / "scripts" / "install.py"), "--all", "--apply"],
-        cwd=ROOT,
-        env=env,
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        timeout=120,
+        [sys.executable, str(ROOT / "scripts" / "install.py"), "--all", "--apply"], cwd=ROOT, env=env,
+        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120,
     )
     assert install.returncode == 0, install.stderr
     proc = run_cli("--tasks", "reuse-slug", "--label", "synced", "--agent", ": {prompt}", env=env)
     assert proc.returncode == 0, proc.stderr
     assert "规则同步校验" not in proc.stderr
-    records = [
-        json.loads(line) for line in proc.stdout.splitlines() if line.startswith("{")
-    ]
+    records = [json.loads(line) for line in proc.stdout.splitlines() if line.startswith("{")]
     assert len(records) == 1
     assert records[0]["sync_checked"] is True
     assert records[0]["passed"] is False
@@ -417,8 +392,7 @@ def test_gitignore_written_by_agent_does_not_hide_new_source(tmp_path):
     )
     agent = _python_agent(write)
     proc = run_cli(
-        "--skip-sync-check", "--tasks", "reuse-slug", "--label", "ignored", "--agent", agent,
-        "--out", str(out),
+        "--skip-sync-check", "--tasks", "reuse-slug", "--label", "ignored", "--agent", agent, "--out", str(out),
     )
     assert proc.returncode == 0, proc.stderr
     record = _read_jsonl(out)[-1]
@@ -440,8 +414,7 @@ def test_binary_index_bytes_join_text_chunks_in_metering(tmp_path):
     )
     agent = _python_agent(write)
     proc = run_cli(
-        "--skip-sync-check", "--tasks", "reuse-slug", "--label", "binary", "--agent", agent,
-        "--out", str(out),
+        "--skip-sync-check", "--tasks", "reuse-slug", "--label", "binary", "--agent", agent, "--out", str(out),
     )
     assert proc.returncode == 0, proc.stderr
     record = _read_jsonl(out)[-1]
@@ -459,15 +432,11 @@ def test_symlinked_source_is_measured_by_target_bytes(tmp_path):
     external = tmp_path / "external_impl.py"
     payload = "A = 1\n" * 100
     external.write_text(payload, encoding="utf-8")
-    write = (
-        "import os\n"
-        f"os.symlink({str(external)!r}, 'app/extra.py')\n"
-    )
+    write = ("import os\n" f"os.symlink({str(external)!r}, 'app/extra.py')\n")
     agent = _python_agent(write)
     out = tmp_path / "symlink.jsonl"
     proc = run_cli(
-        "--skip-sync-check", "--tasks", "reuse-slug", "--label", "symlink", "--agent", agent,
-        "--out", str(out),
+        "--skip-sync-check", "--tasks", "reuse-slug", "--label", "symlink", "--agent", agent, "--out", str(out),
     )
     assert proc.returncode == 0, proc.stderr
     record = _read_jsonl(out)[-1]
@@ -495,10 +464,7 @@ def test_failed_stub_does_not_lower_comparison_ratio(tmp_path):
     assert len(stub) == 1 and stub[0]["added_src"] == 1 and stub[0]["passed"] is False
     # 失败 stub 虽先跑，也不能被选为默认基线；其短小体量无可比比值，但通过率下降仍要暴露。
     assert "对比 good/stub" not in good.stdout
-    assert (
-        "对比 stub/good\t中位比值 -\t更低 0/0 题\t通过 1/1→0/1（通过下降 1 题）"
-        in good.stdout
-    )
+    assert ("对比 stub/good\t中位比值 -\t更低 0/0 题\t通过 1/1→0/1（通过下降 1 题）" in good.stdout)
     assert "更低 1/1 题" not in good.stdout
 
 
@@ -507,8 +473,7 @@ def test_baseline_flag_selects_existing_label_and_rejects_unknown(tmp_path):
     extra = "from pathlib import Path\nPath('app/extra.py').write_text('A = 1\\n' * 30, encoding='utf-8')\n"
     big = run_cli(
         "--skip-sync-check", "--tasks", "reuse-slug", "--label", "big",
-        "--agent", _solution_agent("reuse-slug", _python_agent(extra)),
-        "--out", str(out),
+        "--agent", _solution_agent("reuse-slug", _python_agent(extra)), "--out", str(out),
     )
     assert big.returncode == 0, big.stderr
     small = run_cli(
@@ -548,10 +513,7 @@ def test_comparison_uses_common_task_intersection_and_skips_disjoint_labels(tmp_
         "--agent", ": {prompt}", "--out", str(out),
     )
     assert narrow.returncode == 0, narrow.stderr
-    assert (
-        "对比 narrow/wide\t中位比值 -\t更低 0/0 题\t通过 0/1→0/1\t（共同 1 题）"
-        in narrow.stdout
-    )
+    assert ("对比 narrow/wide\t中位比值 -\t更低 0/0 题\t通过 0/1→0/1\t（共同 1 题）" in narrow.stdout)
     assert "0/2→0/1" not in narrow.stdout
 
     disjoint = tmp_path / "disjoint.jsonl"
@@ -593,8 +555,7 @@ def test_fail_on_infra_ignores_assertion_failures(tmp_path):
 def test_fail_on_infra_agent_timeout_and_nonzero_exit(tmp_path):
     timeout_proc = run_cli(
         "--skip-sync-check", "--tasks", "reuse-slug", "--timeout", "1", "--label", "slow",
-        "--agent", _python_agent("import time; time.sleep(30)"),
-        "--fail-on-infra",
+        "--agent", _python_agent("import time; time.sleep(30)"), "--fail-on-infra",
     )
     assert timeout_proc.returncode == 1, timeout_proc.stderr
     assert "--fail-on-infra" in timeout_proc.stderr

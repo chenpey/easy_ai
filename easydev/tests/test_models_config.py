@@ -46,21 +46,14 @@ def assert_config_rejected(payload: object, needle: str) -> None:
 @pytest.mark.parametrize(
     "payload",
     [
-        BASE,
-        all_inherit(),
-        with_role(DEVELOPER, reasoning_effort="off"),
+        BASE, all_inherit(), with_role(DEVELOPER, reasoning_effort="off"),
         with_role(REVIEWER, model="easyagy/gemini-4-neon", reasoning_effort="high"),
         {**BASE, DESIGNER: {"model": "easyagy/gemini-4-neon", "reasoning_effort": "high"}},
         with_role(DEVELOPER, model="openai/gpt-6-high"),
         with_role(REVIEWER, model="google/gemini-4", reasoning_effort="low"),
     ],
     ids=[
-        "base",
-        "all-inherit",
-        "off-effort",
-        "reviewer-easyagy",
-        "designer-easyagy",
-        "name-ending-high",
+        "base", "all-inherit", "off-effort", "reviewer-easyagy", "designer-easyagy", "name-ending-high",
         "other-provider",
     ],
 )
@@ -68,17 +61,13 @@ def test_valid_configs_are_accepted(payload: dict) -> None:
     models.validate_config(payload)
 
 
-@pytest.mark.parametrize(
-    "effort",
-    ["inherit", "off", "minimal", "low", "medium", "high", "xhigh", "max"],
-)
+@pytest.mark.parametrize("effort", ["inherit", "off", "minimal", "low", "medium", "high", "xhigh", "max"],)
 def test_validate_effort_accepts_allowed_values(effort: str) -> None:
     models.validate_effort(effort, "$.reasoning_effort")
 
 
 @pytest.mark.parametrize(
-    "effort",
-    ["turbo", "ultra", "", "HIGH", " high", None, 1],
+    "effort", ["turbo", "ultra", "", "HIGH", " high", None, 1],
     ids=["turbo", "ultra", "empty", "uppercase", "leading-space", "null", "non-string"],
 )
 def test_validate_effort_rejects_disallowed_values(effort: object) -> None:
@@ -91,23 +80,15 @@ def test_validate_effort_rejects_disallowed_values(effort: object) -> None:
 @pytest.mark.parametrize(
     "payload, needle",
     [
-        ({**BASE, "extra": 1}, "未知键"),
-        ({**BASE, "upgrades": []}, "未知键"),
-        ({REVIEWER: BASE[REVIEWER]}, "缺少必需角色"),
-        ({DEVELOPER: BASE[DEVELOPER]}, "缺少必需角色"),
-        ([], "必须是对象"),
-        (with_role(DEVELOPER, model="gpt-6"), "完整 ID"),
-        (with_role(DEVELOPER, model="openai/"), "完整 ID"),
-        (with_role(DEVELOPER, model=""), "非空字符串"),
+        ({**BASE, "extra": 1}, "未知键"), ({**BASE, "upgrades": []}, "未知键"), ({REVIEWER: BASE[REVIEWER]}, "缺少必需角色"),
+        ({DEVELOPER: BASE[DEVELOPER]}, "缺少必需角色"), ([], "必须是对象"), (with_role(DEVELOPER, model="gpt-6"), "完整 ID"),
+        (with_role(DEVELOPER, model="openai/"), "完整 ID"), (with_role(DEVELOPER, model=""), "非空字符串"),
         (with_role(DEVELOPER, model=" openai/gpt-6 "), "首尾空白"),
         (with_role(REVIEWER, reasoning_effort="turbo"), "不在允许集合内"),
         (with_role(REVIEWER, reasoning_effort="ultra"), "不在允许集合内"),
         (with_role(REVIEWER, reasoning_effort="none"), "不在允许集合内"),
         ({**BASE, DESIGNER: {"model": "inherit"}}, "缺少必需字段"),
-        (
-            {**BASE, DESIGNER: {"model": "inherit", "reasoning_effort": "high", "extra": 1}},
-            "未知键",
-        ),
+        ({**BASE, DESIGNER: {"model": "inherit", "reasoning_effort": "high", "extra": 1}}, "未知键",),
         (with_role(REVIEWER, model="easyagy/gemini-4-neon-high"), "模型族"),
         (with_role(REVIEWER, model="easyagy/gemini-4-neon-none"), "模型族"),
         (with_role(REVIEWER, model="easyagy/gemini-4-neon-HIGH"), "模型族"),
@@ -116,33 +97,14 @@ def test_validate_effort_rejects_disallowed_values(effort: object) -> None:
         (with_role(REVIEWER, model="easyagy/gemini\x00x"), "空白或控制字符"),
         (with_role(DEVELOPER, model="easyagy/gemini-4-neon"), "easyagy"),
         (with_role(DEVELOPER, model="a/b\nmode: primary"), "空白或控制字符"),
-        (with_role(DEVELOPER, model="a/b\x00"), "空白或控制字符"),
-        (with_role(REVIEWER, model="a/b\u202e"), "空白或控制字符"),
+        (with_role(DEVELOPER, model="a/b\x00"), "空白或控制字符"), (with_role(REVIEWER, model="a/b\u202e"), "空白或控制字符"),
     ],
     ids=[
-        "unknown-top-level",
-        "upgrades-key",
-        "missing-reviewer",
-        "missing-developer",
-        "root-not-object",
-        "model-without-provider",
-        "model-empty-name",
-        "model-empty",
-        "model-whitespace",
-        "effort-out-of-range",
-        "effort-ultra",
-        "effort-none",
-        "designer-missing-field",
-        "designer-unknown-key",
-        "easyagy-effort-suffix",
-        "easyagy-effort-suffix-none",
-        "easyagy-effort-suffix-uppercase",
-        "easyagy-slug-dash",
-        "easyagy-slug-whitespace",
-        "easyagy-slug-nul",
-        "developer-easyagy",
-        "model-newline",
-        "model-nul",
+        "unknown-top-level", "upgrades-key", "missing-reviewer", "missing-developer", "root-not-object",
+        "model-without-provider", "model-empty-name", "model-empty", "model-whitespace", "effort-out-of-range",
+        "effort-ultra", "effort-none", "designer-missing-field", "designer-unknown-key", "easyagy-effort-suffix",
+        "easyagy-effort-suffix-none", "easyagy-effort-suffix-uppercase", "easyagy-slug-dash",
+        "easyagy-slug-whitespace", "easyagy-slug-nul", "developer-easyagy", "model-newline", "model-nul",
         "model-bidi-control",
     ],
 )
@@ -163,12 +125,7 @@ def test_validate_role_accepts_complete_role() -> None:
 
 
 @pytest.mark.parametrize(
-    "text, needle",
-    [
-        ('{"a": 1, "a": 2}', "重复键"),
-        ('{"a": }', "JSON 无效"),
-        ("", "JSON 无效"),
-    ],
+    "text, needle", [('{"a": 1, "a": 2}', "重复键"), ('{"a": }', "JSON 无效"), ("", "JSON 无效"),],
     ids=["duplicate-key", "invalid-json", "empty"],
 )
 def test_invalid_json_text_is_rejected(text: str, needle: str) -> None:

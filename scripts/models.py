@@ -70,18 +70,14 @@ def validate_model(value: Any, path: str) -> None:
     if value != value.strip():
         raise ConfigError(path, "model 不得含首尾空白")
     # 宿主完整 ID 也会写进生成的代理 frontmatter：空白/换行/NUL/其它控制字符一律拒绝。
-    if any(
-        ch.isspace() or unicodedata.category(ch) in ("Cc", "Cf") for ch in value
-    ):
+    if any(ch.isspace() or unicodedata.category(ch) in ("Cc", "Cf") for ch in value):
         raise ConfigError(path, "model 不得含空白或控制字符")
     if value == "inherit":
         return
     provider, separator, name = value.partition("/")
     if not separator or not provider.strip() or not name.strip():
         raise ConfigError(path, "model 必须是完整 ID（供应商与模型名都非空）或 inherit")
-    if value.startswith(EASYAGY_PREFIX) and (
-        name.startswith("-") or "\x00" in name or any(ch.isspace() for ch in name)
-    ):
+    if value.startswith(EASYAGY_PREFIX) and name.startswith("-"):
         raise ConfigError(path, "easyagy/ 的 slug 不得含空白、以 - 开头或含 NUL")
     if value.startswith(EASYAGY_PREFIX) and any(
         name.lower().endswith("-" + suffix) for suffix in EASYAGY_EFFORT_SUFFIXES

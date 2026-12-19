@@ -22,20 +22,12 @@ from datetime import datetime, timezone
 from typing import Any
 
 from models import (
-    ConfigError,
-    MAX_CONFIG_BYTES,
-    OPTIONAL_ROLES,
-    REQUIRED_ROLES,
-    parse_json_text,
-    validate_config,
+    ConfigError, MAX_CONFIG_BYTES, OPTIONAL_ROLES, REQUIRED_ROLES, parse_json_text, validate_config,
 )
 
 MANIFEST = "sync-manifest.json"
 PROFILE_MARK = "<!-- PROFILE -->"
-GENERATED = (
-    "<!-- 生成文件：改 agent-rules/base.md 与 profiles/<profile>.md 后重新运行 "
-    "scripts/install.py --compose -->\n"
-)
+GENERATED = ("<!-- 生成文件：改 agent-rules/base.md 与 profiles/<profile>.md 后重新运行 " "scripts/install.py --compose -->\n")
 BACKUP_ROOT = "~/.config/agent-rules/.backups"
 LOCK_PATH = "~/.config/agent-rules/.install.lock"
 SKILL_STATE = ".install-state.json"
@@ -47,23 +39,12 @@ HOST_LABELS = {"dsh": "DSH", "antigravity": "Antigravity", "opencode": "OpenCode
 _ROLE_NAMES = tuple(REQUIRED_ROLES) + tuple(OPTIONAL_ROLES)
 _ROLE_DOCS = ("role-dev.md", "role-review.md", "role-design.md")
 _ROLE_TITLES = ("开发", "审查", "设计")
-_ROLE_DESCRIPTIONS = (
-    "EasyDev 开发子代理：按冻结设计与最小完整改动实施",
-    "EasyDev 独立审查子代理：按冻结设计审查代码与风险",
-    "EasyDev 设计子代理：产出冻结设计与实施计划",
-)
+_ROLE_DESCRIPTIONS = ("EasyDev 开发子代理：按冻结设计与最小完整改动实施", "EasyDev 独立审查子代理：按冻结设计审查代码与风险", "EasyDev 设计子代理：产出冻结设计与实施计划",)
 _ROLE_TOOLS = (
     "[read_file, edit_file, write_file, run_command, manage_task, search_web]",
-    "[read_file, run_command, search_web]",
-    "[read_file, run_command, search_web]",
+    "[read_file, run_command, search_web]", "[read_file, run_command, search_web]",
 )
-if not (
-    len(_ROLE_NAMES)
-    == len(_ROLE_DOCS)
-    == len(_ROLE_TITLES)
-    == len(_ROLE_DESCRIPTIONS)
-    == len(_ROLE_TOOLS)
-):
+if not (len(_ROLE_NAMES) == len(_ROLE_DOCS) == len(_ROLE_TITLES) == len(_ROLE_DESCRIPTIONS) == len(_ROLE_TOOLS)):
     raise RuntimeError("ROLE_META 元组长度不一致")
 ROLE_META = {
     role: {"doc": doc, "title": title, "description": description, "tools": tools}
@@ -186,9 +167,7 @@ def validate_manifest(data: Any) -> dict:
         ):
             raise ValueError(f"清单技能 {name}.include 必须是非空字符串数组")
         links = spec["links"]
-        if not isinstance(links, list) or not all(
-            isinstance(item, str) and item for item in links
-        ):
+        if not isinstance(links, list) or not all(isinstance(item, str) and item for item in links):
             raise ValueError(f"清单技能 {name}.links 必须是字符串数组")
     return data
 
@@ -268,10 +247,7 @@ def load_models_config() -> dict[str, dict[str, str]]:
         sys.exit(f"Error: 模型配置无效（{shorten(path)}）：{exc}")
     for role in ROLES:
         if role in data:
-            config[role] = {
-                "model": data[role]["model"],
-                "reasoning_effort": data[role]["reasoning_effort"],
-            }
+            config[role] = {"model": data[role]["model"], "reasoning_effort": data[role]["reasoning_effort"],}
     return config
 
 
@@ -284,12 +260,8 @@ def render_agent(host: str, role: str, settings: dict, reference: str) -> bytes:
         mapped = {"antigravity/flash": "flash", "antigravity/pro": "pro"}.get(model, "inherit")
         lines.extend(
             [
-                f"name: easydev-{role}",
-                f"description: {ROLE_META[role]['description']}",
-                "subagent: true",
-                "mainAgent: false",
-                f"tools: {ROLE_META[role]['tools']}",
-                f"model: {mapped}",
+                f"name: easydev-{role}", f"description: {ROLE_META[role]['description']}",
+                "subagent: true", "mainAgent: false", f"tools: {ROLE_META[role]['tools']}", f"model: {mapped}",
             ]
         )
     else:
@@ -302,12 +274,8 @@ def render_agent(host: str, role: str, settings: dict, reference: str) -> bytes:
             lines.append(f"model: {json.dumps(f'{model}{suffix}', ensure_ascii=False)}")
     lines.extend(
         [
-            "---",
-            "",
-            AGENT_MARKER,
-            f"只履行 EasyDev {ROLE_META[role]['title']}角色，不重做分流、不派子任务、不重置预算、不宣布完成。",
-            f"开始前完整阅读 `{reference}`，严格按其职责与流程履职；材料不足或新风险回报主代理。",
-            "",
+            "---", "", AGENT_MARKER, f"只履行 EasyDev {ROLE_META[role]['title']}角色，不重做分流、不派子任务、不重置预算、不宣布完成。",
+            f"开始前完整阅读 `{reference}`，严格按其职责与流程履职；材料不足或新风险回报主代理。", "",
         ]
     )
     return "\n".join(lines).encode("utf-8")
@@ -322,27 +290,21 @@ def build_actions(manifest: dict, component: str, root: str, profile: str) -> li
         profile_text = read_text_source(root, profile_path)
         actions.append(
             {
-                "kind": "file",
-                "target": expand(spec["target"]),
-                "data": compose(base, profile_text),
+                "kind": "file", "target": expand(spec["target"]), "data": compose(base, profile_text),
                 "label": f"全局规则（{profile} profile）",
             }
         )
         for item in manifest["rules"].get("shared", []):
             actions.append(
                 {
-                    "kind": "file",
-                    "target": expand(item["target"]),
-                    "data": read_source(root, item["source"]),
+                    "kind": "file", "target": expand(item["target"]), "data": read_source(root, item["source"]),
                     "label": item["source"],
                 }
             )
         for host, entry in spec["entries"].items():
             actions.append(
                 {
-                    "kind": "symlink",
-                    "target": expand(entry),
-                    "link": expand(spec["target"]),
+                    "kind": "symlink", "target": expand(entry), "link": expand(spec["target"]),
                     "label": f"{HOST_LABELS.get(host, host)} 规则入口",
                 }
             )
@@ -350,19 +312,14 @@ def build_actions(manifest: dict, component: str, root: str, profile: str) -> li
         for name, spec in manifest["skills"].items():
             actions.append(
                 {
-                    "kind": "tree",
-                    "target": expand(spec["target"]),
-                    "source": os.path.join(root, spec["source"]),
-                    "include": spec["include"],
-                    "label": f"技能 {name}",
+                    "kind": "tree", "target": expand(spec["target"]), "source": os.path.join(root, spec["source"]),
+                    "include": spec["include"], "label": f"技能 {name}",
                 }
             )
             for link in spec.get("links", []):
                 actions.append(
                     {
-                        "kind": "symlink",
-                        "target": expand(link),
-                        "link": expand(spec["target"]),
+                        "kind": "symlink", "target": expand(link), "link": expand(spec["target"]),
                         "label": f"技能 {name} 入口",
                     }
                 )
@@ -370,14 +327,10 @@ def build_actions(manifest: dict, component: str, root: str, profile: str) -> li
         easydev_root = expand(manifest["skills"]["easydev"]["target"])
         for role in ROLES:
             reference = os.path.join(easydev_root, "references", ROLE_META[role]["doc"])
-            for host, template in (
-                ("antigravity", ANTIGRAVITY_AGENT),
-                ("opencode", OPENCODE_AGENT),
-            ):
+            for host, template in (("antigravity", ANTIGRAVITY_AGENT), ("opencode", OPENCODE_AGENT),):
                 actions.append(
                     {
-                        "kind": "managed_file",
-                        "target": expand(template.format(role=role)),
+                        "kind": "managed_file", "target": expand(template.format(role=role)),
                         "data": render_agent(host, role, config[role], reference),
                         "label": f"{HOST_LABELS[host]} 角色代理 easydev-{role}",
                     }
@@ -472,9 +425,7 @@ def _validate_tree_ancestors(target: str) -> None:
                 raise ValueError(f"技能路径存在非目录组件，拒绝写入：{cur}")
         return
     parent = os.path.dirname(target_abs)
-    if os.path.islink(target_abs) or (
-        os.path.exists(target_abs) and not os.path.isdir(target_abs)
-    ):
+    if os.path.islink(target_abs) or (os.path.exists(target_abs) and not os.path.isdir(target_abs)):
         raise ValueError(f"技能路径包含符号链接或非目录组件，拒绝写入：{target_abs}")
     if os.path.islink(parent):
         raise ValueError(f"技能路径包含符号链接，拒绝写入：{parent}")
@@ -542,11 +493,7 @@ def _check_tree(action: dict) -> bool:
         if relative in expected:
             continue
         path = os.path.join(target, relative)
-        if (
-            os.path.isfile(path)
-            and not os.path.islink(path)
-            and _sha256(_read_bytes(path)) == recorded
-        ):
+        if (os.path.isfile(path) and not os.path.islink(path) and _sha256(_read_bytes(path)) == recorded):
             return False  # 上游已移除但本地仍是未改旧文件，apply 会清理
     return True
 
@@ -569,21 +516,12 @@ def _apply_tree(action: dict) -> None:
         state_exists = False
     for relative in set(expected) | set(prior):
         if not _check_tree_path_contained(target, relative):
-            raise ValueError(
-                f"技能目标路径越界或包含符号链接，拒绝写入：{os.path.join(target, relative)}"
-            )
+            raise ValueError(f"技能目标路径越界或包含符号链接，拒绝写入：{os.path.join(target, relative)}")
     if migrating and not state_exists:
-        print(
-            f"MIGRATE {shorten(target)}：首次接管现有目录，已备份；未记录的文件按新版覆盖",
-            file=sys.stderr,
-        )
+        print(f"MIGRATE {shorten(target)}：首次接管现有目录，已备份；未记录的文件按新版覆盖", file=sys.stderr,)
     state: dict[str, str] = {}
     root_real = os.path.realpath(target)
     for relative, data in expected.items():
-        if not _check_tree_path_contained(target, relative):
-            raise ValueError(
-                f"技能目标路径越界或包含符号链接，拒绝写入：{os.path.join(target, relative)}"
-            )
         path = os.path.join(target, relative)
         digest = _sha256(data)
         if os.path.isfile(path) and not os.path.islink(path):
@@ -608,10 +546,6 @@ def _apply_tree(action: dict) -> None:
     for relative, recorded in prior.items():
         if relative in expected:
             continue
-        if not _check_tree_path_contained(target, relative):
-            raise ValueError(
-                f"技能目标路径越界或包含符号链接，拒绝写入：{os.path.join(target, relative)}"
-            )
         path = os.path.join(target, relative)
         if os.path.isfile(path) and not os.path.islink(path) and _sha256(_read_bytes(path)) == recorded:
             os.unlink(path)
@@ -721,10 +655,7 @@ def create_backup(actions: list[dict]) -> tuple[str, list[dict]]:
                     shutil.copy2(target, stored, follow_symlinks=False)
                 record["backup"] = stored_final
             records.append(record)
-        manifest = {
-            "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "actions": records,
-        }
+        manifest = {"created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "actions": records,}
         write_file(
             os.path.join(staging_dir, "manifest.json"),
             (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode(),
@@ -767,24 +698,18 @@ def validate_action(action: dict) -> None:
         if AGENT_MARKER.encode("utf-8") not in _read_bytes(target):
             raise ValueError(f"角色代理已存在且缺少受管标记，拒绝覆盖：{target}")
     if action["kind"] == "tree":
-        if os.path.lexists(target) and (
-            os.path.islink(target) or not os.path.isdir(target)
-        ):
+        if os.path.lexists(target) and (os.path.islink(target) or not os.path.isdir(target)):
             raise ValueError(f"技能目标是文件或软链，请先核对或移走：{target}")
         _validate_tree_ancestors(target)
         if os.path.isdir(target):
             state_status, prior, reason = _read_skill_state(target)
             if state_status == "invalid":
-                raise ValueError(
-                    f"{reason}；拒绝覆盖安装，请先核对、修复或移走该状态文件"
-                )
+                raise ValueError(f"{reason}；拒绝覆盖安装，请先核对、修复或移走该状态文件")
             expected_relatives = set(tree_files(action))
             keys = expected_relatives | (set(prior) if prior else set())
             for relative in sorted(keys):
                 if not _check_tree_path_contained(target, relative):
-                    raise ValueError(
-                        f"技能目标路径越界或包含符号链接，拒绝写入：{os.path.join(target, relative)}"
-                    )
+                    raise ValueError(f"技能目标路径越界或包含符号链接，拒绝写入：{os.path.join(target, relative)}")
 
 
 def run_apply(actions: list[dict]) -> int:
@@ -821,8 +746,7 @@ def run_apply(actions: list[dict]) -> int:
         if isinstance(exc, KeyboardInterrupt):
             print(
                 f"已中断：应用失败（{exc}）；已自动回滚原状态；"
-                f"备份保留于 {shorten(backup_dir)}；如需手动恢复：scripts/install.py --rollback",
-                file=sys.stderr,
+                f"备份保留于 {shorten(backup_dir)}；如需手动恢复：scripts/install.py --rollback", file=sys.stderr,
             )
             raise
         sys.exit(
@@ -945,9 +869,7 @@ def run_rollback(requested: str) -> int:
     try:
         _restore_records(records, rollback_pre=rollback_pre)
     except Exception as exc:
-        sys.exit(
-            f"Error: 回滚失败（{exc}）；回滚前状态保存在 {shorten(rollback_pre)}"
-        )
+        sys.exit(f"Error: 回滚失败（{exc}）；回滚前状态保存在 {shorten(rollback_pre)}")
     print(f"已回滚到 {shorten(backup_dir)}；回滚前状态存于 {os.path.basename(rollback_pre)}/")
     return 0
 
@@ -967,18 +889,10 @@ def main() -> int:
     parser.add_argument("--source-root", default=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     args = parser.parse_args()
 
-    if args.compose and (
-        args.action is not None or args.rollback is not None or args.component is not None
-    ):
-        parser.error(
-            "--compose 不能与动作（--check/--apply/--rollback）或组件（--rules/--skills/--all）同时使用"
-        )
-    if args.rollback is not None and (
-        args.component is not None or args.profile is not None
-    ):
-        parser.error(
-            "--rollback 不能与组件（--rules/--skills/--all）或显式 --profile 同时使用"
-        )
+    if args.compose and (args.action is not None or args.rollback is not None or args.component is not None):
+        parser.error("--compose 不能与动作（--check/--apply/--rollback）或组件（--rules/--skills/--all）同时使用")
+    if args.rollback is not None and (args.component is not None or args.profile is not None):
+        parser.error("--rollback 不能与组件（--rules/--skills/--all）或显式 --profile 同时使用")
     if args.rollback is not None:
         with _install_lock():
             return run_rollback(args.rollback)

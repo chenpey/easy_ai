@@ -139,13 +139,8 @@ def check(task, workdir):
                     str(workdir), "-q", "-p", "no:cacheprovider", "-o", "addopts=",
                     "--noconftest", "-c", os.devnull, "--rootdir", hidden, str(check_path),
                 ],
-                cwd=workdir,
-                env=env,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                start_new_session=True,
+                cwd=workdir, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True, start_new_session=True,
             )
         except OSError as exc:
             reason = f"启动失败: {exc}"
@@ -184,18 +179,14 @@ def _git_env(workdir, gitdir):
 
 def git(workdir, gitdir, *args):
     return subprocess.run(
-        _git_argv(*args),
-        cwd=workdir,
-        env=_git_env(workdir, gitdir),
+        _git_argv(*args), cwd=workdir, env=_git_env(workdir, gitdir),
         stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True, timeout=120,
     ).stdout
 
 
 def _git_bytes(workdir, gitdir, *args, check=False):
     return subprocess.run(
-        _git_argv(*args),
-        cwd=workdir,
-        env=_git_env(workdir, gitdir),
+        _git_argv(*args), cwd=workdir, env=_git_env(workdir, gitdir),
         stdin=subprocess.DEVNULL, capture_output=True, timeout=120, check=check,
     )
 
@@ -207,10 +198,7 @@ def _stage_workspace(workdir, gitdir):
     """初始提交与采集共用：强制暂存全部改动后只剔除两类缓存目录。"""
     git(workdir, gitdir, "add", "-A", "-f")
     cached = git(workdir, gitdir, "ls-files", "--cached", "-z").split("\0")
-    excluded = [
-        path for path in cached
-        if path and any(part in CACHE_DIRS for part in Path(path).parts)
-    ]
+    excluded = [path for path in cached if path and any(part in CACHE_DIRS for part in Path(path).parts)]
     for start in range(0, len(excluded), 200):
         git(workdir, gitdir, "rm", "--cached", "-q", "--", *excluded[start:start + 200])
 
@@ -294,14 +282,10 @@ def run_once(task, agent, label, timeout, rule_hash, model, sync_checked, stdout
             log_handle = stdout_path.open("wb")
         try:
             proc = subprocess.Popen(
-                agent.replace("{prompt}", shlex.quote(prompt)),
-                shell=True,
-                cwd=workdir,
-                stdin=subprocess.DEVNULL,
+                agent.replace("{prompt}", shlex.quote(prompt)), shell=True, cwd=workdir, stdin=subprocess.DEVNULL,
                 # 未开启抓取时保持 DEVNULL：Agent 输出不能混进本进程的 JSON 记录。
                 stdout=log_handle if log_handle is not None else subprocess.DEVNULL,
-                stderr=subprocess.STDOUT if log_handle is not None else subprocess.DEVNULL,
-                start_new_session=True,
+                stderr=subprocess.STDOUT if log_handle is not None else subprocess.DEVNULL, start_new_session=True,
             )
             # start_new_session 让 Agent 脱离本终端：正常结束、超时或 Ctrl+C 都必须在 finally 收尾整组并 wait，
             # 否则会留下孤儿进程，并与随后的临时目录清理竞态。
@@ -421,9 +405,7 @@ def pass_stats(groups, tasks, label):
         rs = groups.get((label, task), [])
         per_task[task] = (sum(r.get("passed") is True for r in rs), len(rs))
     return (
-        sum(passed for passed, _ in per_task.values()),
-        sum(total for _, total in per_task.values()),
-        per_task,
+        sum(passed for passed, _ in per_task.values()), sum(total for _, total in per_task.values()), per_task,
     )
 
 
@@ -436,10 +418,7 @@ def main():
     parser.add_argument("--runs", type=int, default=1)
     parser.add_argument("--timeout", type=int, default=900, help="单次 Agent 运行秒数上限")
     parser.add_argument("--out", type=Path, help="追加写入 JSONL 结果，汇总时包含文件内已有记录")
-    parser.add_argument(
-        "--baseline", metavar="LABEL",
-        help="对比基线标签（默认取首个有通过样本且 added_src 可比的 label）",
-    )
+    parser.add_argument("--baseline", metavar="LABEL", help="对比基线标签（默认取首个有通过样本且 added_src 可比的 label）",)
     parser.add_argument("--capture-stdout", action="store_true",
                         help="把每次运行的 Agent 输出（含 stderr）写入 --out 同目录 stdout/ 下的日志文件")
     parser.add_argument(
@@ -470,10 +449,8 @@ def main():
         task_dir = TASKS / task
         missing = [
             name for name, present in (
-                ("prompt.md", (task_dir / "prompt.md").is_file()),
-                ("check.py", (task_dir / "check.py").is_file()),
-                ("repo", (task_dir / "repo").is_dir()),
-                ("solution", (task_dir / "solution").is_dir()),
+                ("prompt.md", (task_dir / "prompt.md").is_file()), ("check.py", (task_dir / "check.py").is_file()),
+                ("repo", (task_dir / "repo").is_dir()), ("solution", (task_dir / "solution").is_dir()),
             ) if not present
         ]
         if missing:
@@ -552,10 +529,7 @@ def main():
         if label == base_label:
             continue
         # 两组都跑过的题才可比：避免部分试跑与全量基线混用不同分母/任务集。
-        common_tasks = [
-            task for task in tasks_seen
-            if (base_label, task) in groups and (label, task) in groups
-        ]
+        common_tasks = [task for task in tasks_seen if (base_label, task) in groups and (label, task) in groups]
         if not common_tasks:
             print(f"提示：跳过对比 {label}/{base_label}：无共同任务", file=sys.stderr)
             continue

@@ -4,7 +4,7 @@ description: >-
   跨模块或公共契约变更、高风险边界（鉴权/支付与敏感数据/并发与迁移/密码学/CI与IaC/供应链/生产日志）、独立代码审查与审计、系统设计与计划、复杂根因排障或并发分片时启用（cross-module, high-risk, review, design, debug）。日常局部低风险编码直接遵全局 AGENTS.md，无需启动本技能；无全局规则时先读 references/standalone.md（显式点名亦启用）。
 license: Apache-2.0
 metadata:
-  version: "2.40.0"
+  version: "2.40.1"
 ---
 
 # easydev
