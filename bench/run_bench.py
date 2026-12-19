@@ -132,12 +132,14 @@ def check(task, workdir):
         check_path = Path(hidden) / "check.py"
         try:
             shutil.copyfile(TASKS / task / "check.py", check_path)
+            ini_path = Path(hidden) / "pytest.ini"
+            ini_path.write_text("", encoding="utf-8")
             proc = subprocess.Popen(
                 [
                     sys.executable, "-I", "-B", "-c",
                     "import pytest, sys; sys.path.append(sys.argv[1]); raise SystemExit(pytest.main(sys.argv[2:]))",
                     str(workdir), "-q", "-p", "no:cacheprovider", "-o", "addopts=",
-                    "--noconftest", "-c", os.devnull, "--rootdir", hidden, str(check_path),
+                    "--noconftest", "-c", str(ini_path), "--rootdir", hidden, str(check_path),
                 ],
                 cwd=workdir, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 text=True, start_new_session=True,

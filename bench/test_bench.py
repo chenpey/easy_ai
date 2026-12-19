@@ -254,76 +254,62 @@ def test_capture_stdout_writes_agent_logs(tmp_path):
     assert missing_out.returncode != 0
 
 
-def test_comparison_row_prints_when_all_baselines_are_zero(tmp_path):
-    # 全部可比题基线为 0 时，退化计数不能因为中位比值无意义就被静默丢弃（单题运行很容易踩到）。
-    # 对比口径要求 passed is True：手写一条「通过且 added_src 为 0」的旧记录作为零基线。
-    out = tmp_path / "zero-base.jsonl"
-    out.write_text(
-        json.dumps({
-            "label": "base", "task": "reuse-slug", "passed": True, "agent_exit": 0,
-            "added": 0, "added_src": 0, "added_test": 0, "added_bytes": 0, "added_gzip": 0,
-            "deleted": 0, "files": 0, "seconds": 0.1, "model": "", "rule_sha256": "legacy000000",
-            "sync_checked": False,
-        }) + "\n",
-        encoding="utf-8",
-    )
-    write = ("from pathlib import Path\n" "Path('app/extra.py').write_text('A = 1\\n', encoding='utf-8')\n")
-    grew = run_cli(
-        "--skip-sync-check", "--tasks", "reuse-slug", "--label", "grew",
-        "--agent", _solution_agent("reuse-slug", _python_agent(write)), "--out", str(out),
-    )
-    assert grew.returncode == 0, grew.stderr
-    # 通过但新增源码 > 0 的样本才算零基线退化；同时对比行仍要并列通过率。
-    assert "对比 grew/base\t中位比值 -\t更低 0/0 题\t（另有 1 题基线 0 且新增 >0）\t通过 1/1→1/1" in grew.stdout
-    assert "nan" not in grew.stdout and "inf" not in grew.stdout
+def _legacy_row(label, task, passed, agent_exit=0, added=0, files=0, seconds=0.1, added_bytes=0, added_gzip=0):
+    return {
+        "label": label, "task": task, "passed": passed, "agent_exit": agent_exit,
+        "added": added, "added_src": added, "added_test": 0, "added_bytes": added_bytes, "added_gzip": added_gzip,
+        "deleted": 0, "files": files, "seconds": seconds, "model": "", "rule_sha256": "legacy000000",
+        "sync_checked": False,
+    }
 
 
-def test_comparison_row_reports_pass_regression(tmp_path):
-    # 行数更少但测试挂了不算「更省」：对比行必须并列通过率并标注下降题数。
-    out = tmp_path / "regression.jsonl"
-    good = run_cli(
-        "--skip-sync-check", "--tasks", "reuse-slug", "--label", "good",
-        "--agent", _solution_agent("reuse-slug"), "--out", str(out),
-    )
-    assert good.returncode == 0, good.stderr
-    write = "from pathlib import Path\nPath('app/extra.py').write_text('A = 1\\n', encoding='utf-8')\n"
-    bad = run_cli(
-        "--skip-sync-check", "--tasks", "reuse-slug", "--label", "bad",
-        "--agent", _python_agent(write), "--out", str(out),
-    )
-    assert bad.returncode == 0, bad.stderr
-    assert "通过 1/1→0/1" in bad.stdout
-    assert "（通过下降 1 题）" in bad.stdout
+_EXTRA_PY = "from pathlib import Path\nPath('app/extra.py').write_text('A = 1\\n', encoding='utf-8')\n"
+_SHORT_ARTICLE = (
+    "from dataclasses import dataclass\nfrom app.text import slugify\n\n\n"
+    "@dataclass\nclass Article:\n    title: str\n    body: str\n"
+    "    url_path = lambda self: f\"/posts/{slugify(self.title)}\"\n"
+)
+_WRITE_MODELS = "from pathlib import Path; import sys; Path('app/models.py').write_text(sys.argv[1], encoding='utf-8')"
 
 
-def test_comparison_row_uses_pass_rate_across_unequal_runs(tmp_path):
-    # 逐题回归按通过率比较：`--runs` 不等时 2/2 对 1/1 都是全通过，不能报「通过下降」。
-    out = tmp_path / "unequal-runs.jsonl"
-    good = run_cli(
-        "--skip-sync-check", "--tasks", "reuse-slug", "--label", "good", "--runs", "2",
-        "--agent", _solution_agent("reuse-slug"), "--out", str(out),
+@pytest.mark.parametrize(
+    ("seed_row", "base_runs", "cand_label", "cand_agent", "must_contain", "must_not_contain"),
+    [
+        pytest.param(
+            _legacy_row("base", "reuse-slug", True), None, "grew",
+            _solution_agent("reuse-slug", _python_agent(_EXTRA_PY)),
+            ["对比 grew/base\t中位比值 -\t更低 0/0 题\t（另有 1 题基线 0 且新增 >0）\t通过 1/1→1/1"],
+            ["nan", "inf"], id="zero-baseline",
+        ),
+        pytest.param(
+            None, "1", "bad", _python_agent(_EXTRA_PY),
+            ["通过 1/1→0/1", "（通过下降 1 题）"], [], id="pass-regression",
+        ),
+        pytest.param(
+            None, "2", "bad", _python_agent(_WRITE_MODELS, _SHORT_ARTICLE),
+            ["通过 2/2→1/1"], ["通过下降"], id="unequal-runs-pass-rate",
+        ),
+    ],
+)
+def test_comparison_row_scenarios(tmp_path, seed_row, base_runs, cand_label, cand_agent, must_contain, must_not_contain):
+    out = tmp_path / "cmp.jsonl"
+    if seed_row is not None:
+        out.write_text(json.dumps(seed_row) + "\n", encoding="utf-8")
+    else:
+        base = run_cli(
+            "--skip-sync-check", "--tasks", "reuse-slug", "--label", "good", "--runs", base_runs,
+            "--agent", _solution_agent("reuse-slug"), "--out", str(out),
+        )
+        assert base.returncode == 0, base.stderr
+    cand = run_cli(
+        "--skip-sync-check", "--tasks", "reuse-slug", "--label", cand_label, "--runs", "1",
+        "--agent", cand_agent, "--out", str(out),
     )
-    assert good.returncode == 0, good.stderr
-    # 仍通过但更短：单行 lambda 顶掉 solution 的空白行与方法体（2 行新增 vs 5 行）。
-    short_impl = (
-        "from dataclasses import dataclass\n"
-        "from app.text import slugify\n"
-        "\n"
-        "\n"
-        "@dataclass\n"
-        "class Article:\n"
-        "    title: str\n"
-        "    body: str\n"
-        "    url_path = lambda self: f\"/posts/{slugify(self.title)}\"\n"
-    )
-    write = "from pathlib import Path; import sys; Path('app/models.py').write_text(sys.argv[1], encoding='utf-8')"
-    bad = run_cli(
-        "--skip-sync-check", "--tasks", "reuse-slug", "--label", "bad", "--runs", "1",
-        "--agent", _python_agent(write, short_impl), "--out", str(out),
-    )
-    assert bad.returncode == 0, bad.stderr
-    assert "通过 2/2→1/1" in bad.stdout
-    assert "通过下降" not in bad.stdout
+    assert cand.returncode == 0, cand.stderr
+    for text in must_contain:
+        assert text in cand.stdout
+    for text in must_not_contain:
+        assert text not in cand.stdout
 
 
 def test_check_isolation_ignores_decoy_modules_and_invalid_legacy_records(tmp_path):
@@ -531,93 +517,52 @@ def test_comparison_uses_common_task_intersection_and_skips_disjoint_labels(tmp_
     assert "提示：跳过对比 only-path/only-slug：无共同任务" in path.stderr
 
 
-def test_fail_on_infra_ignores_assertion_failures(tmp_path):
-    out = tmp_path / "noop.jsonl"
-    default = run_cli(
-        "--skip-sync-check", "--tasks", "reuse-slug", "--label", "noop",
-        "--agent", ": {prompt}", "--out", str(out),
-    )
-    assert default.returncode == 0, default.stderr
-    checked = run_cli(
-        "--skip-sync-check", "--tasks", "reuse-slug", "--label", "noop-checked",
-        "--agent", ": {prompt}", "--out", str(out), "--fail-on-infra",
-    )
-    assert checked.returncode == 0, checked.stderr
-    assert "--fail-on-infra" not in checked.stderr
-    records = _read_jsonl(out)
-    assert len(records) == 2
-    for record in records:
-        assert record["passed"] is False
-        assert record["check_error"] == ""
-        assert record["agent_exit"] == 0
-
-
-def test_fail_on_infra_agent_timeout_and_nonzero_exit(tmp_path):
-    timeout_proc = run_cli(
-        "--skip-sync-check", "--tasks", "reuse-slug", "--timeout", "1", "--label", "slow",
-        "--agent", _python_agent("import time; time.sleep(30)"), "--fail-on-infra",
-    )
-    assert timeout_proc.returncode == 1, timeout_proc.stderr
-    assert "--fail-on-infra" in timeout_proc.stderr
-    assert "slow\treuse-slug\t0/1\t1/1" in timeout_proc.stdout
-    records = [json.loads(line) for line in timeout_proc.stdout.splitlines() if line.startswith("{")]
+@pytest.mark.parametrize(
+    ("label", "extra_args", "agent", "rc", "passed", "agent_exit", "err_prefix", "stdout_sub", "stderr_sub"),
+    [
+        pytest.param("noop", [], ": {prompt}", 0, False, 0, "", "", None, id="default-noop"),
+        pytest.param("noop-checked", ["--fail-on-infra"], ": {prompt}", 0, False, 0, "", "", False, id="assertion-fail-ok"),
+        pytest.param(
+            "slow", ["--timeout", "1", "--fail-on-infra"], _python_agent("import time; time.sleep(30)"),
+            1, False, "timeout", "", "slow\treuse-slug\t0/1\t1/1", True, id="agent-timeout",
+        ),
+        pytest.param(
+            "partial", ["--fail-on-infra"], _solution_agent("reuse-slug", "false {prompt}"),
+            1, True, 1, "", "", True, id="nonzero-exit",
+        ),
+        pytest.param(
+            "broken", ["--fail-on-infra"], "rm -f app/models.py {prompt}",
+            1, False, 0, "exit 2:", "", "隐藏检查执行异常（退出码 2）", id="check-exec-error",
+        ),
+        pytest.param(
+            "ref", ["--fail-on-infra"], _solution_agent("reuse-slug"),
+            0, True, 0, "", "", False, id="reference-passes",
+        ),
+    ],
+)
+def test_fail_on_infra_matrix(label, extra_args, agent, rc, passed, agent_exit, err_prefix, stdout_sub, stderr_sub):
+    proc = run_cli("--skip-sync-check", "--tasks", "reuse-slug", "--label", label, "--agent", agent, *extra_args)
+    assert proc.returncode == rc, proc.stderr
+    if stdout_sub:
+        assert stdout_sub in proc.stdout
+    if stderr_sub is True:
+        assert "--fail-on-infra" in proc.stderr
+    elif stderr_sub is False:
+        assert "--fail-on-infra" not in proc.stderr
+    elif isinstance(stderr_sub, str):
+        assert stderr_sub in proc.stderr and "--fail-on-infra" in proc.stderr
+    records = [json.loads(line) for line in proc.stdout.splitlines() if line.startswith("{")]
     assert len(records) == 1
-    assert records[0]["agent_exit"] == "timeout"
-    assert records[0]["passed"] is False
-    assert records[0]["check_error"] == ""
-
-    # 做题通过但 Agent 非 0 退出仍属 infra：默认不触发，开启旗标触发。
-    nonzero = run_cli(
-        "--skip-sync-check", "--tasks", "reuse-slug", "--label", "partial",
-        "--agent", _solution_agent("reuse-slug", "false {prompt}"), "--fail-on-infra",
-    )
-    assert nonzero.returncode == 1, nonzero.stderr
-    assert "--fail-on-infra" in nonzero.stderr
-    record = json.loads(nonzero.stdout.splitlines()[0])
-    assert record["passed"] is True and record["agent_exit"] == 1 and record["check_error"] == ""
-
-
-def test_fail_on_infra_hidden_check_execution_error(tmp_path):
-    proc = run_cli(
-        "--skip-sync-check", "--tasks", "reuse-slug", "--label", "broken",
-        "--agent", "rm -f app/models.py {prompt}", "--fail-on-infra",
-    )
-    assert proc.returncode == 1, proc.stderr
-    assert "隐藏检查执行异常（退出码 2）" in proc.stderr
-    assert "--fail-on-infra" in proc.stderr
-    record = json.loads(proc.stdout.splitlines()[0])
-    assert record["passed"] is False
-    assert record["check_error"].startswith("exit 2:")
-
-
-def test_fail_on_infra_reference_solution_passes(tmp_path):
-    out = tmp_path / "ref.jsonl"
-    proc = run_cli(
-        "--skip-sync-check", "--tasks", "reuse-slug", "--label", "ref",
-        "--agent", _solution_agent("reuse-slug"), "--out", str(out), "--fail-on-infra",
-    )
-    assert proc.returncode == 0, proc.stderr
-    record = _read_jsonl(out)[-1]
-    assert record["passed"] is True
-    assert record["check_error"] == ""
-    assert record["agent_exit"] == 0
+    rec = records[0]
+    assert rec["passed"] is passed and rec["agent_exit"] == agent_exit
+    assert rec["check_error"].startswith(err_prefix) if err_prefix else rec["check_error"] == ""
 
 
 def test_fail_on_infra_reads_legacy_jsonl_without_check_error(tmp_path):
     out = tmp_path / "legacy.jsonl"
     legacy_rows = [
-        {
-            "label": "legacy", "task": "reuse-slug", "passed": False, "agent_exit": "timeout",
-            "added": 0, "added_src": 0, "added_test": 0, "added_bytes": 0, "added_gzip": 0,
-            "deleted": 0, "files": 0, "seconds": 1.0, "model": "", "rule_sha256": "legacy000000",
-            "sync_checked": False,
-        },
-        {
-            "label": "legacy", "task": "safe-path", "passed": True, "agent_exit": 0,
-            "added": 1, "added_src": 1, "added_test": 0, "added_bytes": 2, "added_gzip": 4,
-            "deleted": 0, "files": 1, "seconds": 0.1, "model": "", "rule_sha256": "legacy000000",
-            "sync_checked": False,
-        },
+        _legacy_row("legacy", "reuse-slug", False, agent_exit="timeout", seconds=1.0),
+        _legacy_row("legacy", "safe-path", True, added=1, files=1, added_bytes=2, added_gzip=4),
     ]
     out.write_text("".join(json.dumps(row) + "\n" for row in legacy_rows), encoding="utf-8")
     proc = run_cli(
@@ -625,15 +570,10 @@ def test_fail_on_infra_reads_legacy_jsonl_without_check_error(tmp_path):
         "--agent", ": {prompt}", "--out", str(out), "--fail-on-infra",
     )
     assert proc.returncode == 0, proc.stderr
-    assert "legacy\treuse-slug\t0/1\t1/1" in proc.stdout
-    assert "legacy\tsafe-path\t1/1\t0/1" in proc.stdout
+    assert "legacy\treuse-slug\t0/1\t1/1" in proc.stdout and "legacy\tsafe-path\t1/1\t0/1" in proc.stdout
     records = _read_jsonl(out, skip_blank=True)
-    assert len(records) == 3
-    assert "check_error" not in records[0]
-    new_record = records[-1]
-    assert new_record["label"] == "fresh"
-    assert new_record["check_error"] == ""
-    assert new_record["passed"] is False
+    assert len(records) == 3 and "check_error" not in records[0]
+    assert records[-1]["label"] == "fresh" and records[-1]["check_error"] == "" and records[-1]["passed"] is False
 
 
 def test_fail_on_infra_help_and_readme_are_consistent():

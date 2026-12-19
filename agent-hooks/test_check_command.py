@@ -303,242 +303,88 @@ def test_invalid_mode_is_rejected() -> None:
     assert "invalid choice" in proc.stderr
 
 
-def test_stdin_redirect_on_tail_segment_does_not_close_pipeline_head() -> None:
-    # The redirect belongs to `tee`, so `npm test` still inherits the terminal stdin.
-    assert _hook_decision("npm test 2>&1 | tee out.log </dev/null")["decision"] == "deny"
-
-
-def test_file_argument_exempts_stdin_redirect(tmp_path: Path) -> None:
-    (tmp_path / "data.txt").write_text("x\n", encoding="utf-8")
-
-    assert _hook_decision("wc -l data.txt", cwd=str(tmp_path)) is None
-
-    # No file argument means the command would read the inherited stdin.
-    assert _hook_decision("wc -l", cwd=str(tmp_path))["decision"] == "deny"
-
-
-def test_search_tools_with_path_argument_do_not_require_stdin_closure(tmp_path: Path) -> None:
-    (tmp_path / "data.txt").write_text("a\n", encoding="utf-8")
-    (tmp_path / "data.json").write_text("{}\n", encoding="utf-8")
-
-    for cmd in (
-        "grep a data.txt", "rg a data.txt", "egrep a data.txt", "sed -n 1p data.txt", "awk '{print}' data.txt",
-        "jq .a data.json", "grep -rn a .",
-    ):
-        assert _hook_decision(cmd, cwd=str(tmp_path)) is None, cmd
-
-
-@pytest.mark.parametrize(
-    "cmd",
-    [
-        "rg pat", "grep pat", "jq .a", "cat", "git log --stdin", "git rev-parse --stdin", "git cat-file --batch",
-        "git commit -m x", "python3",
-    ],
-)
-def test_stdin_readers_still_require_closure(cmd: str) -> None:
-    # 豁免只覆盖能证明「输入来自文件/不需要输入」的形态；其余仍要求显式封闭。
-    data = _hook_decision(cmd)
-    assert data["rule_id"] == "stdin.missing", cmd
-    assert data["fixed_command"] == f"{cmd} </dev/null", cmd
-
-
-@pytest.mark.parametrize(
-    "cmd, expected",
-    [
-        ("npm test", "npm test </dev/null"), ("npm test | grep x", "npm test </dev/null | grep x"),
-        ("cd pkg && npm test", "cd pkg && npm test </dev/null"),
-        ("python3 x.py && node y.js", "python3 x.py </dev/null && node y.js"),
-        ("cd pkg && npm test; ls", "cd pkg && npm test </dev/null; ls"),
-    ],
-)
-def test_repaired_command_is_reported(cmd: str, expected: str) -> None:
-    # 报错直接给可执行的改写版：模型第二次重试几乎一次过，不再多轮拉锯。
-    data = _hook_decision(cmd)
-    assert data["decision"] == "deny"
-    assert data["rule_id"] == "stdin.missing"
-    assert data["fixed_command"] == expected
-    assert f"`{expected}`" in data["reason"]
-
-
-def test_heredoc_elsewhere_keeps_repaired_command() -> None:
-    # 回归：命令里任意位置出现 heredoc 时曾统一放弃拼修复命令，被拦时只给通用提示。
-    # 剥体会改变语句与原文的对应，改用原文顺序定位后，非 heredoc 语句仍能拿到精确改写。
-    cmd = "git add README.md && git commit -q -F - <<'MSG'\nmsg\nMSG"
-    data = _hook_decision(cmd)
-    assert data["decision"] == "deny"
-    assert data["rule_id"] == "stdin.missing"
-    assert data["fixed_command"] == ("git add README.md </dev/null && git commit -q -F - <<'MSG'\nmsg\nMSG")
-
-
-@pytest.mark.parametrize(
-    "cmd",
-    [
-        # 行内注释：插入点会落进注释里，只能退回通用提示。
-        "npm test #run tests",
-        # 反引号里的 `|` 会被当成管道分隔，插入点可能落进替换内部。
-        "npm test `printf %s a|b`",
-    ],
-)
-def test_unrepairable_commands_fall_back_to_deny(cmd: str) -> None:
-    data = _hook_decision(cmd)
-    assert data["decision"] == "deny"
-    assert "fixed_command" not in data
-
-
-def test_tail_redirect_is_reported_alongside_missing_head_redirect() -> None:
-    # 同一语句里两处问题：早退不能把尾段错位的提示吞掉，否则修完一处仍是空结果。
-    data = _hook_decision("npm test 2>&1 | tee out.log </dev/null")
-    assert data["rule_id"] == "stdin.missing"
-    assert "管道非首段" in data["reason"]
-
-
-@pytest.mark.parametrize(
-    "cmd, expected",
-    [
-        ('python3 -c "print(1)" | head -5 </dev/null', 'python3 -c "print(1)" </dev/null | head -5',),
-        ("npm test 2>&1 | tee out.log </dev/null", "npm test 2>&1 </dev/null | tee out.log",),
-    ],
-)
-def test_missing_head_and_tail_redirect_are_repaired_together(cmd: str, expected: str) -> None:
-    generic = _hook_decision(cmd)
-    assert generic["rule_id"] == "stdin.missing"
-    assert generic["fixed_command"] == expected
-    assert f"请改用：`{expected}`" in generic["reason"]
-    # 旧提示只删尾段、没有给首段补封闭，照抄仍会被拒；现在不能同时出现两条相悖的建议。
-    wrong = expected.replace(" </dev/null", "", 1)
-    assert f"请改用：`{wrong}`" not in generic["reason"]
-
-def test_search_tools_with_value_options_are_not_falsely_exempt(tmp_path: Path) -> None:
-    # `awk -f 脚本` 的数据仍来自 stdin；`rg -g '*.py' src` 里 `src` 是模式不是路径。
-    (tmp_path / "lib.awk").write_text("{print}\n", encoding="utf-8")
+def test_file_and_search_stdin_exemptions(tmp_path: Path) -> None:
+    for name, content in (("data.txt", "a\n"), ("data.json", "{}\n"), ("lib.awk", "{print}\n"), ("file.py", "x = 1\n"), ("pats.txt", "x\n")):
+        (tmp_path / name).write_text(content, encoding="utf-8")
     (tmp_path / "src").mkdir()
-    for cmd in ("awk -v n=1 -f lib.awk", "rg -g '*.py' src", "sed -f lib.awk"):
-        data = _hook_decision(cmd, cwd=str(tmp_path))
-        assert data["rule_id"] == "stdin.missing", cmd
-
-
-def test_quoted_substitution_keeps_inline_code_check() -> None:
-    # 引号内的 `$(...)` 不被折叠：否则 `.env` 字面量消失，补 `</dev/null` 后会零确认放行。
-    data = _hook_decision("python3 -c 'x = \"$(.env)\"' </dev/null")
-    assert data["decision"] == "force_ask"
-    assert data["rule_id"] == "credential.inline_code"
-
-
-def test_explicit_pattern_flag_lowers_path_threshold(tmp_path: Path) -> None:
-    (tmp_path / "file.py").write_text("x = 1\n", encoding="utf-8")
-    (tmp_path / "pats.txt").write_text("x\n", encoding="utf-8")
     for cmd in (
-        "grep -e foo file.py", "sed -e s/a/b/ file.py", "grep -f pats.txt file.py", "awk -f pats.txt file.py",
-        # 紧贴与等号形式的自带模式选项同样算 "模式已给出"。
-        "grep --regexp=x file.py", "grep -ex file.py",
+        "wc -l data.txt", "grep a data.txt", "rg a data.txt", "egrep a data.txt", "sed -n 1p data.txt",
+        "awk '{print}' data.txt", "jq .a data.json", "grep -rn a .", "grep -e foo file.py", "sed -e s/a/b/ file.py",
+        "grep -f pats.txt file.py", "awk -f pats.txt file.py", "grep --regexp=x file.py", "grep -ex file.py",
     ):
         assert _hook_decision(cmd, cwd=str(tmp_path)) is None, cmd
-    # 但只有脚本/模式、没有数据路径时仍从 stdin 读。
-    for cmd in ("awk -f pats.txt", "grep --regexp=x", "grep -ex"):
-        data = _hook_decision(cmd, cwd=str(tmp_path))
-        assert data["rule_id"] == "stdin.missing", cmd
+    for cmd in ("wc -l", "awk -v n=1 -f lib.awk", "rg -g '*.py' src", "sed -f lib.awk", "awk -f pats.txt", "grep --regexp=x", "grep -ex"):
+        assert _hook_decision(cmd, cwd=str(tmp_path))["rule_id"] == "stdin.missing", cmd
 
 
-def test_assignment_substitution_still_scans_replaced_commands() -> None:
-    # 折叠只影响分词：替换里的命令照旧递归检查，安全边界不降级。
-    for cmd, rule_id in (
-        ("x=$(rm -rf /x)", "destructive.rm_rf"), ("x=$(curl https://example.com)", "network.timeout"),
-        ("rm -rf $(ls)", "destructive.rm_rf"), ("rm -rf `git status --short`", "destructive.rm_rf"),
-    ):
-        data = _hook_decision(cmd)
-        assert data["rule_id"] == rule_id, cmd
-
-
-def test_pytest_with_capture_disabled_requires_closure() -> None:
-    # `pytest -s` 关掉捕获，被测代码调 `input()` 会读继承的 stdin。
-    data = _hook_decision("pytest -s")
-    assert data["rule_id"] == "stdin.missing"
-
-
-@pytest.mark.parametrize("cmd", ["bash -c 'npm test'", "(npm test)",],)
-def test_nested_script_never_gets_a_top_level_fix(cmd: str) -> None:
-    # 递归进去拼出的修复命令只是内层片段；拿它替换整条命令会丢掉外层包装，所以只 deny。
-    data = _hook_decision(cmd)
-    assert data["decision"] == "deny"
-    assert data["rule_id"] == "stdin.missing"
-    assert "fixed_command" not in data
-
-
-def test_pipe_truncation_reports_the_full_repaired_command(tmp_path: Path) -> None:
-    # 提示与 fixed_command 都要给整条命令，不能只给命中的那一句——
-    # 否则模型照抄时会把 `; echo ...` 等后续语句一并丢掉。
-    (tmp_path / "README.md").write_text("x\n", encoding="utf-8")
-    cmd = (
-        'grep -n -i "x" README.md | head -30 </dev/null; echo "===UV==="; '
-        "command -v uv </dev/null; ls missing 2>/dev/null </dev/null"
-    )
-    expected = (
-        'grep -n -i "x" README.md | head -30; echo "===UV==="; '
-        "command -v uv </dev/null; ls missing 2>/dev/null </dev/null"
-    )
-    data = _hook_decision(cmd, cwd=str(tmp_path))
-    assert data["decision"] == "deny"
-    assert data["rule_id"] == "stdin.pipe_truncated"
-    assert data["fixed_command"] == expected
-    assert f"请改用：`{expected}`" in data["reason"]
-
-
-def test_pipe_truncation_never_removes_quoted_lookalikes() -> None:
-    # 引号里带空格的 `</dev/null ` 仍会被正则命中；原文命中数多于掩码命中数时必须放弃改写。
-    cmd = 'printf x | head -1 "</dev/null " </dev/null'
-    data = _hook_decision(cmd)
-    assert data["decision"] == "deny"
-    assert data["rule_id"] == "stdin.pipe_truncated"
-    assert "fixed_command" not in data
-
-
-def test_quoted_devnull_lookalike_is_kept_when_rewrite_is_safe() -> None:
-    cmd = 'printf x | head -1 "</dev/null" </dev/null'
-    data = _hook_decision(cmd)
-    assert data["decision"] == "deny"
-    assert data["fixed_command"] == 'printf x | head -1 "</dev/null"'
-
-
-@pytest.mark.parametrize(
-    "cmd",
-    [
+@pytest.mark.parametrize("cmd,rule_id,expected,reason_needle", [
+    *[(c, "stdin.missing", f"{c} </dev/null", None) for c in (
+        "rg pat", "grep pat", "jq .a", "cat", "git log --stdin", "git rev-parse --stdin", "git cat-file --batch",
+        "git commit -m x", "python3", "pytest -s",
+    )],
+    ("npm test", "stdin.missing", "npm test </dev/null", "`npm test </dev/null`"),
+    ("npm test | grep x", "stdin.missing", "npm test </dev/null | grep x", "`npm test </dev/null | grep x`"),
+    ("cd pkg && npm test", "stdin.missing", "cd pkg && npm test </dev/null", "`cd pkg && npm test </dev/null`"),
+    ("python3 x.py && node y.js", "stdin.missing", "python3 x.py </dev/null && node y.js", "`python3 x.py </dev/null && node y.js`"),
+    ("cd pkg && npm test; ls", "stdin.missing", "cd pkg && npm test </dev/null; ls", "`cd pkg && npm test </dev/null; ls`"),
+    ("git add README.md && git commit -q -F - <<'MSG'\nmsg\nMSG", "stdin.missing", "git add README.md </dev/null && git commit -q -F - <<'MSG'\nmsg\nMSG", None),
+    ('python3 -c "print(1)" | head -5 </dev/null', "stdin.missing", 'python3 -c "print(1)" </dev/null | head -5', '请改用：`python3 -c "print(1)" </dev/null | head -5`'),
+    ("npm test 2>&1 | tee out.log </dev/null", "stdin.missing", "npm test 2>&1 </dev/null | tee out.log", "管道非首段"),
+    ("npm test #run tests", "stdin.missing", None, None),
+    ("npm test `printf %s a|b`", "stdin.missing", None, None),
+    ("bash -c 'npm test'", "stdin.missing", None, None),
+    ("(npm test)", "stdin.missing", None, None),
+    ('printf x | head -1 "</dev/null " </dev/null', "stdin.pipe_truncated", None, None),
+    ('printf x | head -1 "</dev/null" </dev/null', "stdin.pipe_truncated", 'printf x | head -1 "</dev/null"', None),
+    ("printf x | head -1 </dev/null # note", "stdin.pipe_truncated", None, None),
+    ("echo x | head -1 </dev/null | python3 -c 'print(1)' </dev/null", "stdin.pipe_truncated", "echo x | head -1 | python3 -c 'print(1)' </dev/null", None),
+    *[(c, "stdin.pipe_truncated", None, None) for c in (
         'echo "$(git log | grep fix </dev/null)"', 'x=$(git log | grep fix </dev/null); echo "$x"',
         'diff <(git log | grep fix </dev/null) <(echo ok)', "echo `a | head -1 </dev/null` | grep x",
         "cat <<EOF\n$(git log | grep fix </dev/null)\nEOF",
-    ],
-)
-def test_nested_pipe_truncation_never_carries_a_top_level_fix(cmd: str) -> None:
-    # 内层片段不是整条命令：不回写 fixed_command，保持 deny 交给外层重写。
+    )],
+])
+def test_stdin_and_pipe_repair_matrix(cmd: str, rule_id: str, expected: Optional[str], reason_needle: Optional[str]) -> None:
     data = _hook_decision(cmd)
-    assert data["decision"] == "deny", cmd
-    assert data["rule_id"] == "stdin.pipe_truncated", cmd
-    assert "fixed_command" not in data, cmd
+    assert (data["decision"], data["rule_id"]) == ("deny", rule_id), (cmd, data)
+    if expected is None:
+        assert "fixed_command" not in data, (cmd, data)
+    else:
+        assert data["fixed_command"] == expected, (cmd, data)
+        if rule_id == "stdin.missing" and " | " in cmd and "</dev/null" in cmd:
+            assert f"请改用：`{expected}`" in data["reason"]
+            assert f"请改用：`{expected.replace(' </dev/null', '', 1)}`" not in data["reason"]
+    if reason_needle is not None:
+        assert reason_needle in data["reason"], (cmd, data)
 
 
-def test_pipe_truncation_does_not_rewrite_with_an_inline_comment() -> None:
-    # 有真重定向但整句带注释时不冒险拼改写，退回 deny 的通用提示。
-    data = _hook_decision("printf x | head -1 </dev/null # note")
-    assert data["decision"] == "deny"
-    assert data["rule_id"] == "stdin.pipe_truncated"
-    assert "fixed_command" not in data
+def test_pipe_truncation_reports_the_full_repaired_command(tmp_path: Path) -> None:
+    (tmp_path / "README.md").write_text("x\n", encoding="utf-8")
+    cmd = 'grep -n -i "x" README.md | head -30 </dev/null; echo "===UV==="; command -v uv </dev/null; ls missing 2>/dev/null </dev/null'
+    expected = 'grep -n -i "x" README.md | head -30; echo "===UV==="; command -v uv </dev/null; ls missing 2>/dev/null </dev/null'
+    data = _hook_decision(cmd, cwd=str(tmp_path))
+    assert (data["decision"], data["rule_id"], data["fixed_command"]) == ("deny", "stdin.pipe_truncated", expected)
+    assert f"请改用：`{expected}`" in data["reason"]
 
 
-def test_pipe_repair_keeps_redirects_on_non_filter_stages() -> None:
-    cmd = "echo x | head -1 </dev/null | python3 -c 'print(1)' </dev/null"
-    expected = "echo x | head -1 | python3 -c 'print(1)' </dev/null"
-    data = _hook_decision(cmd)
-    assert data["decision"] == "deny"
-    assert data["fixed_command"] == expected
-
-
-def test_compound_syntax_and_open_heredoc_are_not_bypassed() -> None:
-    for command, expected in (
-        ("(rm -rf /x) </dev/null", "force_ask"), ("(rtk git push) </dev/null", "force_ask"),
-        ("{ rm -rf /x </dev/null; }", "force_ask"), ("! git push </dev/null", "force_ask"),
-        ("echo <(rm -rf /x)", "force_ask"), ("echo >(curl https://example.com)", "deny"),
-        ("cat <<EOF\n$(rm -rf /x)", "force_ask"), ("cat <<EOF\n$(curl https://example.com)", "deny"),
+def test_substitution_and_compound_guards() -> None:
+    for cmd, decision, rule_id in (
+        ("python3 -c 'x = \"$(.env)\"' </dev/null", "force_ask", "credential.inline_code"),
+        ("x=$(rm -rf /x)", "force_ask", "destructive.rm_rf"),
+        ("x=$(curl https://example.com)", "deny", "network.timeout"),
+        ("rm -rf $(ls)", "force_ask", "destructive.rm_rf"),
+        ("rm -rf `git status --short`", "force_ask", "destructive.rm_rf"),
+        ("(rm -rf /x) </dev/null", "force_ask", "destructive.rm_rf"),
+        ("(rtk git push) </dev/null", "force_ask", "git.push"),
+        ("{ rm -rf /x </dev/null; }", "force_ask", "destructive.rm_rf"),
+        ("! git push </dev/null", "force_ask", "git.push"),
+        ("echo <(rm -rf /x)", "force_ask", "destructive.rm_rf"),
+        ("echo >(curl https://example.com)", "deny", "network.timeout"),
+        ("cat <<EOF\n$(rm -rf /x)", "force_ask", "destructive.rm_rf"),
+        ("cat <<EOF\n$(curl https://example.com)", "deny", "network.timeout"),
     ):
-        assert _hook_decision(command)["decision"] == expected, command
+        data = _hook_decision(cmd)
+        assert (data["decision"], data["rule_id"]) == (decision, rule_id), (cmd, data)
 
 
 def test_git_commit_message_is_not_treated_as_pathspec(tmp_path: Path) -> None:
@@ -575,92 +421,31 @@ def test_output_redirect_target_is_not_an_input_file(tmp_path: Path) -> None:
     assert _hook_decision("head -3 existing.txt > existing.txt", cwd=str(tmp_path)) is None
 
 
-def test_replace_file_content_scans_top_level_replacement() -> None:
+@pytest.mark.parametrize("payload,host", [
+    ({"toolCall": {"name": "replace_file_content", "args": {"TargetFile": "app.py", "TargetContent": "TOKEN = ''\n", "ReplacementContent": "TOKEN = '__GHP__'\n"}}}, None),
+    ({"toolCall": {"name": "multi_replace_file_content", "args": {"TargetFile": "app.py", "ReplacementChunks": [{"ReplacementContent": "TOKEN = '__GHP__'\n"}]}}}, None),
+    ({"toolCall": {"name": "edit_file", "args": {"Path": "app.py", "Edits": [{"Target": "TOKEN = ''", "Replacement": "TOKEN = '__GHP__'\n"}]}}}, "antigravity"),
+    ({"toolName": "edit_file", "input": {"Path": "app.py", "Edits": [{"Target": "TOKEN = ''", "Replacement": "TOKEN = '__GHP__'\n"}]}}, "antigravity"),
+])
+def test_write_edit_tools_scan_replacement_secrets(payload: dict, host: Optional[str]) -> None:
     fake_ghp = "ghp_" + "A" * 36
-    proc = run_hook(
-        {
-            "toolCall": {
-                "name": "replace_file_content",
-                "args": {
-                    "TargetFile": "app.py", "TargetContent": "TOKEN = ''\n",
-                    "ReplacementContent": f"TOKEN = '{fake_ghp}'\n",
-                },
-            }
-        }
-    )
+    raw = json.loads(json.dumps(payload).replace("__GHP__", fake_ghp))
+    proc = run_hook(raw, host=host)
+    assert proc.returncode == 0 and proc.stderr.strip() == ""
     data = json.loads(proc.stdout)
-    assert data["decision"] == "deny"
+    assert (data["decision"], data["rule_id"]) == ("deny", "secret.write_content")
     assert fake_ghp not in data["reason"]
 
 
 def test_write_to_sensitive_credential_directory_requires_confirmation() -> None:
     for path in (
         "~/.ssh/authorized_keys", "/Users/someone/.aws/config", "~/.netrc", "~/.git-credentials",
-        "~/.config/gcloud/application_default_credentials.json",
+        "~/.config/gcloud/application_default_credentials.json", ".ENV", "sub/.Env.local",
     ):
         proc = run_hook({"toolCall": {"name": "write", "args": {"path": path, "content": "ok\n"}}})
         assert json.loads(proc.stdout)["decision"] == "force_ask", path
-
-    # 普通路径不触发确认。
     plain = run_hook({"toolCall": {"name": "write", "args": {"path": "src/app.py", "content": "ok\n"}}})
     assert plain.stdout.strip() == ""
-
-
-def test_multi_replace_file_content_scans_replacement_chunks() -> None:
-    fake_ghp = "ghp_" + "A" * 36
-    proc = run_hook(
-        {
-            "toolCall": {
-                "name": "multi_replace_file_content",
-                "args": {
-                    "TargetFile": "app.py",
-                    "ReplacementChunks": [{"ReplacementContent": f"TOKEN = '{fake_ghp}'\n"}],
-                },
-            }
-        }
-    )
-    data = json.loads(proc.stdout)
-    assert data["decision"] == "deny"
-    assert fake_ghp not in data["reason"]
-
-
-def test_antigravity_edit_file_scans_edits_replacement() -> None:
-    fake_ghp = "ghp_" + "A" * 36
-    proc = run_hook(
-        {
-            "toolCall": {
-                "name": "edit_file",
-                "args": {
-                    "Path": "app.py",
-                    "Edits": [{"Target": "TOKEN = ''", "Replacement": f"TOKEN = '{fake_ghp}'\n"}],
-                },
-            }
-        },
-        host="antigravity",
-    )
-    assert proc.returncode == 0
-    assert proc.stderr.strip() == ""
-    data = json.loads(proc.stdout)
-    assert (data["decision"], data["rule_id"]) == ("deny", "secret.write_content")
-    assert fake_ghp not in data["reason"]
-
-
-def test_antigravity_edit_file_input_fallback_scans_edits_replacement() -> None:
-    fake_ghp = "ghp_" + "A" * 36
-    proc = run_hook(
-        {
-            "toolName": "edit_file",
-            "input": {
-                "Path": "app.py", "Edits": [{"Target": "TOKEN = ''", "Replacement": f"TOKEN = '{fake_ghp}'\n"}],
-            },
-        },
-        host="antigravity",
-    )
-    assert proc.returncode == 0
-    assert proc.stderr.strip() == ""
-    data = json.loads(proc.stdout)
-    assert (data["decision"], data["rule_id"]) == ("deny", "secret.write_content")
-    assert fake_ghp not in data["reason"]
 
 
 def test_rm_cwd_empty_dir_symlink_and_git_awareness() -> None:
@@ -801,187 +586,70 @@ def test_new_secret_patterns_deny_commands(text: str, rule_id: str) -> None:
     assert data["category"] == "secret"
 
 
-def test_write_with_database_url_denies_with_rule_id() -> None:
-    proc = run_hook(
-        {
-            "toolCall": {
-                "name": "write_file", "args": {"Path": "config.py", "Content": "DB = '" + demo_db_url() + "'\n",},
-            }
-        }
-    )
-    data = json.loads(proc.stdout)
-    assert data["decision"] == "deny"
-    assert data["rule_id"] == "secret.write_content"
-    assert demo_value not in data["reason"]
+def test_write_file_secret_and_env_checks() -> None:
+    data = json.loads(run_hook({"toolCall": {"name": "write_file", "args": {"Path": "config.py", "Content": f"DB = '{demo_db_url()}'\n"}}}).stdout)
+    assert (data["decision"], data["rule_id"]) == ("deny", "secret.write_content") and demo_value not in data["reason"]
+    for content in ("password = 'your-password-goes-here-123456'\n", "token = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'\n"):
+        assert run_hook({"toolCall": {"name": "write_file", "args": {"Path": "settings.py", "Content": content}}}).stdout.strip() == "", content
+    env_data = json.loads(run_hook({"toolCall": {"name": "write", "args": {"path": ".env.local", "content": "APP_ENV=demo\n"}}}).stdout)
+    assert (env_data["decision"], env_data["rule_id"]) == ("force_ask", "credential.env_write")
+    assert run_hook({"toolCall": {"name": "write", "args": {"path": ".env.example", "content": "APP_ENV=demo\n"}}}).stdout.strip() == ""
 
 
-def test_low_entropy_placeholder_token_is_not_flagged() -> None:
-    for content in (
-        "password = 'your-password-goes-here-123456'\n", "token = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'\n",
-    ):
-        proc = run_hook({"toolCall": {"name": "write_file", "args": {"Path": "settings.py", "Content": content}}})
-        assert proc.stdout.strip() == "", content
-
-
-def test_rule_ids_are_emitted_for_existing_rules() -> None:
-    for cmd, rule_id, category in (
-        ("npm test", "stdin.missing", "stdin"), ("vim </dev/null", "interactive.blocked", "interactive"),
-        ("git push origin main </dev/null", "git.push", "git"),
-        ("rm -rf ./src </dev/null", "destructive.rm_rf", "destructive"),
-        ("curl https://example.com </dev/null", "network.timeout", "network"),
+def test_rule_ids_pipe_and_deletion_classification() -> None:
+    for cmd, decision, rule_id, category, needle in (
+        ("npm test", "deny", "stdin.missing", "stdin", None),
+        ("vim </dev/null", "deny", "interactive.blocked", "interactive", None),
+        ("git push origin main </dev/null", "force_ask", "git.push", "git", None),
+        ("rm -rf ./src </dev/null", "force_ask", "destructive.rm_rf", "destructive", None),
+        ("curl https://example.com </dev/null", "deny", "network.timeout", "network", None),
+        ("grep pat $(cat f.txt </dev/null)", "deny", "stdin.missing", "stdin", None),
+        ("rm -r ./src </dev/null", "force_ask", "destructive.rm_rf", "destructive", None),
+        ("find . -name '*.pyc' -delete </dev/null", "force_ask", None, "destructive", None),
+        ("find . -exec rm {} ; </dev/null", "force_ask", None, "destructive", None),
+        *[(c, "deny", "stdin.pipe_truncated", "stdin", "首段") for c in (
+            "printf x | head -n 5 </dev/null", "ls | grep x </dev/null", "echo hi | tee out.log </dev/null",
+            "find . | xargs echo </dev/null", "find . | /usr/bin/xargs echo </dev/null",
+            "find . | env LANG=C xargs echo </dev/null", "find . | sudo -u root grep x </dev/null",
+        )],
+        ("ls | xargs -n 1 echo file </dev/null", "deny", "stdin.pipe_truncated", "stdin", "`xargs`"),
+        ("ls | env LANG=C xargs echo sort </dev/null", "deny", "stdin.pipe_truncated", "stdin", "`xargs`"),
+        ("ls | head -n 5 sort </dev/null", "deny", "stdin.pipe_truncated", "stdin", "`head`"),
+        ("rm -rf ./src </dev/null | head -n 5 </dev/null", "force_ask", "destructive.rm_rf", "destructive", "首段"),
+        ("git push origin main </dev/null | head -n 5 </dev/null", "force_ask", "git.push", "git", "首段"),
+        ("terraform destroy </dev/null | head -n 5 </dev/null", "force_ask", "infra.destroy", "infra", "首段"),
+        ("cat ~/.ssh/id_rsa </dev/null | head -n 5 </dev/null", "force_ask", "credential.dir", "credential", "首段"),
+        ("env | grep -i '^PI_' </dev/null", "force_ask", "credential.env_dump", "credential", "首段"),
     ):
         data = _hook_decision(cmd)
-        assert (data["rule_id"], data["category"]) == (rule_id, category), cmd
+        assert (data["decision"], data["category"]) == (decision, category), (cmd, data)
+        if rule_id is not None: assert data["rule_id"] == rule_id, (cmd, data)
+        if needle is not None: assert needle in data["reason"], (cmd, data)
+    for allowed in ("bash -c 'npm test' </dev/null", "rm -r .tmp-x </dev/null", "rm -r node_modules </dev/null", "find . -name '*.pyc' </dev/null"):
+        assert _hook_decision(allowed) is None, allowed
 
 
-@pytest.mark.parametrize(
-    "cmd",
-    [
-        "printf x | head -n 5 </dev/null", "ls | grep x </dev/null", "echo hi | tee out.log </dev/null",
-        "find . | xargs echo </dev/null", "find . | /usr/bin/xargs echo </dev/null",
-        "find . | env LANG=C xargs echo </dev/null", "find . | sudo -u root grep x </dev/null",
-    ],
-)
-def test_pipe_stage_stdin_redirect_is_denied(cmd: str) -> None:
-    data = _hook_decision(cmd)
-    # 写法错误只有一个改法，不需要用户拍板：直接 deny，模型自动重写。
-    assert data["decision"] == "deny", cmd
-    assert data["rule_id"] == "stdin.pipe_truncated"
-    assert "首段" in data["reason"]
-
-
-@pytest.mark.parametrize(
-    "cmd,label",
-    [
-        ("ls | xargs -n 1 echo file </dev/null", "`xargs`"),
-        ("ls | env LANG=C xargs echo sort </dev/null", "`xargs`"), ("ls | head -n 5 sort </dev/null", "`head`"),
-    ],
-)
-def test_pipe_truncated_labels_the_reading_command(cmd: str, label: str) -> None:
-    data = _hook_decision(cmd)
-    assert data["rule_id"] == "stdin.pipe_truncated", cmd
-    assert label in data["reason"], cmd
-
-
-@pytest.mark.parametrize(
-    "cmd,rule_id",
-    [
-        ("rm -rf ./src </dev/null | head -n 5 </dev/null", "destructive.rm_rf"),
-        ("git push origin main </dev/null | head -n 5 </dev/null", "git.push"),
-        ("terraform destroy </dev/null | head -n 5 </dev/null", "infra.destroy"),
-        ("cat ~/.ssh/id_rsa </dev/null | head -n 5 </dev/null", "credential.dir"),
-        ("env | grep -i '^PI_' </dev/null", "credential.env_dump"),
-    ],
-)
-def test_pipe_truncated_does_not_mask_security_confirmations(cmd: str, rule_id: str) -> None:
-    data = _hook_decision(cmd)
-    assert data["rule_id"] == rule_id, cmd
-    # 被更高优先规则接管时，仍要带上写法提示。
-    assert "首段" in data["reason"], cmd
-
-
-def test_pipe_truncated_does_not_mask_env_file_read(tmp_path: Path) -> None:
-    (tmp_path / ".env").write_text("KEY=demo\n", encoding="utf-8")
-    data = _hook_decision("cat .env </dev/null | grep KEY </dev/null", cwd=str(tmp_path))
-    assert data["rule_id"] == "credential.env_file"
-
-
-def test_subcommand_stdin_redirect_does_not_close_outer_stdin() -> None:
-    # 子命令的 `</dev/null` 只管子命令；外层 `grep` 仍继承终端 stdin。
-    data = _hook_decision("grep pat $(cat f.txt </dev/null)")
-    assert data["rule_id"] == "stdin.missing"
-
-    # 真重定向仍应放过，并沿用「外层已封闭 → 内层不再要求封闭」。
-    assert _hook_decision("bash -c 'npm test' </dev/null") is None
-
-
-@pytest.mark.parametrize(
-    "cmd",
-    [
-        "grep KEY .env </dev/null", "rg . .env </dev/null", "sed -n 1p .env </dev/null",
-        "awk '{print}' .env </dev/null", "jq . .env </dev/null",
-    ],
-)
-def test_search_tools_reading_env_require_confirmation(tmp_path: Path, cmd: str) -> None:
-    (tmp_path / ".env").write_text("KEY=demo\n", encoding="utf-8")
-    data = _hook_decision(cmd, cwd=str(tmp_path))
-    assert data["decision"] == "force_ask", cmd
-    assert data["rule_id"] == "credential.env_file"
-
-
-def test_grep_pattern_matching_env_name_is_not_a_file_read(tmp_path: Path) -> None:
-    (tmp_path / "app.py").write_text("x\n", encoding="utf-8")
-    assert _hook_decision("grep .env app.py </dev/null", cwd=str(tmp_path)) is None
-
-
-def test_write_to_env_file_requires_confirmation() -> None:
-    proc = run_hook({"toolCall": {"name": "write", "args": {"path": ".env.local", "content": "APP_ENV=demo\n"},}})
-    data = json.loads(proc.stdout)
-    assert data["decision"] == "force_ask"
-    assert data["rule_id"] == "credential.env_write"
-
-    example = run_hook(
-        {"toolCall": {"name": "write", "args": {"path": ".env.example", "content": "APP_ENV=demo\n"}}}
-    )
-    assert example.stdout.strip() == ""
-
-
-@pytest.mark.parametrize(
-    "cmd",
-    [
-        "grep -eKEY .env </dev/null", "grep --regexp=KEY .env </dev/null", "grep -f patterns.txt .env </dev/null",
-        "sed -e'1p' .env </dev/null", "sed --expression=1p .env </dev/null",
-    ],
-)
-def test_pattern_options_do_not_swallow_env_file_argument(tmp_path: Path, cmd: str) -> None:
-    for name in (".env", "patterns.txt"):
-        (tmp_path / name).write_text("KEY=demo\n", encoding="utf-8")
-    data = _hook_decision(cmd, cwd=str(tmp_path))
-    assert data["decision"] == "force_ask", cmd
-    assert data["rule_id"] == "credential.env_file"
-
-
-@pytest.mark.parametrize(
-    "cmd, decision",
-    [
-        ("rm -r ./src </dev/null", "force_ask"), ("rm -r .tmp-x </dev/null", None),
-        ("rm -r node_modules </dev/null", None), ("find . -name '*.pyc' -delete </dev/null", "force_ask"),
-        ("find . -exec rm {} ; </dev/null", "force_ask"), ("find . -name '*.pyc' </dev/null", None),
-    ],
-)
-def test_recursive_and_find_deletions_are_classified(cmd: str, decision: str | None) -> None:
-    data = _hook_decision(cmd)
-    if decision is None:
-        assert data is None, cmd
-    else:
-        assert data is not None, cmd
-        assert data["decision"] == decision, cmd
-        assert data["category"] == "destructive"
-
-
-def test_pattern_option_value_is_not_treated_as_env_path(tmp_path: Path) -> None:
-    (tmp_path / "app.py").write_text("x\n", encoding="utf-8")
-    assert _hook_decision("grep -e .env app.py </dev/null", cwd=str(tmp_path)) is None
-
-    (tmp_path / ".env").write_text("KEY=demo\n", encoding="utf-8")
-    assert (_hook_decision("grep -e KEY .env </dev/null", cwd=str(tmp_path))["rule_id"] == "credential.env_file")
-    assert (_hook_decision("sed -n 1p .env </dev/null", cwd=str(tmp_path))["rule_id"] == "credential.env_file")
-
-
-def test_combined_output_redirection_is_skipped_across_guards(tmp_path: Path) -> None:
-    (tmp_path / ".env").write_text("KEY=demo\n", encoding="utf-8")
+def test_env_search_pattern_and_redirect_guards(tmp_path: Path) -> None:
+    for name, content in ((".env", "KEY=demo\n"), ("patterns.txt", "KEY=demo\n"), ("app.py", "x\n")):
+        (tmp_path / name).write_text(content, encoding="utf-8")
     for cmd, rule_id in (
+        ("cat .env </dev/null | grep KEY </dev/null", "credential.env_file"),
+        ("grep KEY .env </dev/null", "credential.env_file"), ("rg . .env </dev/null", "credential.env_file"),
+        ("sed -n 1p .env </dev/null", "credential.env_file"), ("awk '{print}' .env </dev/null", "credential.env_file"),
+        ("jq . .env </dev/null", "credential.env_file"), ("grep -eKEY .env </dev/null", "credential.env_file"),
+        ("grep --regexp=KEY .env </dev/null", "credential.env_file"), ("grep -f patterns.txt .env </dev/null", "credential.env_file"),
+        ("sed -e'1p' .env </dev/null", "credential.env_file"), ("sed --expression=1p .env </dev/null", "credential.env_file"),
+        ("grep -e KEY .env </dev/null", "credential.env_file"),
         ("&> /dev/null git push origin main </dev/null", "git.push"),
-        ("env &> /dev/null </dev/null", "credential.env_dump"),
-        ("env &>/dev/null </dev/null", "credential.env_dump"), ("printenv &> /dev/null", "credential.env_dump"),
-        ("printenv &>/dev/null", "credential.env_dump"), ("printenv > /dev/null", "credential.env_dump"),
+        ("env &> /dev/null </dev/null", "credential.env_dump"), ("env &>/dev/null </dev/null", "credential.env_dump"),
+        ("printenv &> /dev/null", "credential.env_dump"), ("printenv &>/dev/null", "credential.env_dump"),
+        ("printenv > /dev/null", "credential.env_dump"),
         ("python3 easydev/scripts/ledger.py &> /dev/null extend --dir /tmp/t </dev/null", "budget.ledger_extend"),
         ("grep &> /dev/null KEY .env </dev/null", "credential.env_file"),
     ):
         data = _hook_decision(cmd, cwd=str(tmp_path))
-        assert data["rule_id"] == rule_id, cmd
-
-    for allowed in ("rm -rf .tmp-x &> /dev/null", "printenv HOME &> /dev/null",):
+        assert (data["decision"], data["rule_id"]) == ("force_ask", rule_id), (cmd, data)
+    for allowed in ("grep .env app.py </dev/null", "grep -e .env app.py </dev/null", "rm -rf .tmp-x &> /dev/null", "printenv HOME &> /dev/null"):
         assert _hook_decision(allowed, cwd=str(tmp_path)) is None, allowed
 
 
@@ -1243,40 +911,12 @@ def _decision(cmd: str, cwd: str = _SAFE_CWD) -> dict | None:
     return data
 
 
-def test_double_quoted_substitution_with_single_quote_still_scans_process_substitution() -> None:
-    data = _decision('echo "$(echo \'"\')" <(rm -rf /x) </dev/null')
-    assert data is not None
-    assert (data["decision"], data["rule_id"]) == ("force_ask", "destructive.rm_rf"), data
-
-
-def test_group_pipeline_keeps_pipe_truncated_hint() -> None:
+def test_group_pipeline_and_quoted_substitution_hints() -> None:
     data = _decision("(npm test) | grep a </dev/null")
-    assert data is not None
-    assert (data["decision"], data["rule_id"]) == ("deny", "stdin.missing"), data
-    assert "管道非首段" in data["reason"], data["reason"]
-
-    truncated = _decision("(echo a && echo b) | grep b </dev/null")
-    assert truncated is not None
-    assert (truncated["decision"], truncated["rule_id"]) == ("deny", "stdin.pipe_truncated")
-    assert truncated["fixed_command"], truncated
-
-    grouped = _decision("(npm test && echo ok) | grep ok")
-    assert grouped is not None
-    assert (grouped["decision"], grouped["rule_id"]) == ("deny", "stdin.missing"), grouped
-
-
-def test_parameter_length_expansion_does_not_open_a_comment() -> None:
-    assert _decision("{ npm test; echo ${#var}; } </dev/null") is None
-    data = _decision("echo $(echo ${#var}) && npm test")
-    assert data is not None
-    assert (data["decision"], data["rule_id"]) == ("deny", "stdin.missing"), data
-
-
-def test_double_quoted_substitution_keeps_fixed_command() -> None:
-    data = _decision('npm test "$(echo ok)"')
-    assert data is not None
-    assert (data["decision"], data["rule_id"]) == ("deny", "stdin.missing"), data
-    assert data["fixed_command"], data
+    assert data and (data["decision"], data["rule_id"]) == ("deny", "stdin.missing") and "管道非首段" in data["reason"]
+    for cmd, rule in (("(echo a && echo b) | grep b </dev/null", "stdin.pipe_truncated"), ('npm test "$(echo ok)"', "stdin.missing")):
+        res = _decision(cmd)
+        assert res and (res["decision"], res["rule_id"]) == ("deny", rule) and res["fixed_command"], (cmd, res)
 
 
 # --- code-review-1 fixes (attempt 2): brace-group boundary regressions --------
@@ -1319,31 +959,7 @@ def test_mask_quotes_skips_nested_substitution_quotes() -> None:
     assert mod._mask_quotes("echo $'a\\'b' </dev/null") == "echo Q </dev/null"
 
 
-def test_nested_quoted_substitution_does_not_expose_fake_stdin_redirect() -> None:
-    data = _decision('cat "$(echo "</dev/null ")"')
-    assert data is not None
-    assert (data["decision"], data["rule_id"]) == ("deny", "stdin.missing"), data
-
-    assert _decision('echo a | grep foo "$(echo "</dev/null ")"') is None
-
-    data = _decision('npm test "$(echo "<x")"')
-    assert data is not None
-    assert (data["decision"], data["rule_id"]) == ("deny", "stdin.missing"), data
-
-
-# --- final-review-stage2 fixes (attempt 4): pipeline stages, C-for, array tail ---
-
-
-def test_c_style_for_arithmetic_header_is_not_split() -> None:
-    assert _decision('for ((i=0; i<3; i++)); do echo "$i"; done </dev/null') is None
-    # 算术头内的 `;` 不得把其中的命令词拆成独立语句检查。
-    assert _decision("for ((i=0; vim; i++)); do echo ok; done </dev/null") is None
-
-    # A plain `for (...)` is not a C-style arithmetic header: its group is not
-    # skipped, so the rm inside is still split out and flagged.
-    data = _decision("for (echo ok; rm -rf /x); do true; done")
-    assert data is not None
-    assert (data["decision"], data["rule_id"]) == ("force_ask", "destructive.rm_rf"), data
+# Nested quoted substitution & C-style for arithmetic header cases are covered in the in-proc matrices below.
 
 
 def test_equals_before_paren_only_counts_as_array_assignment() -> None:
@@ -1529,54 +1145,7 @@ def test_python_module_ledger_extend_requires_authorization(module: str) -> None
     assert (data["decision"], data["rule_id"]) == ("force_ask", "budget.ledger_extend"), data
 
 
-def test_python_glued_module_option_ledger_extend_requires_authorization() -> None:
-    for cmd in (
-        "python3 -mledger extend --dir /tmp/task </dev/null",
-        "python3 -Wignore -mledger extend --dir /tmp/task </dev/null",
-        "python3 -Om ledger extend --dir /tmp/task </dev/null",
-        "python3 -Imledger extend --dir /tmp/task </dev/null",
-        "python3 -Bm ledger extend --dir /tmp/task </dev/null",
-        "python3 --check-hash-based-pycs always -m ledger extend --dir /tmp/task </dev/null",
-    ):
-        data = _decision(cmd)
-        assert data is not None, cmd
-        assert (data["decision"], data["rule_id"]) == ("force_ask", "budget.ledger_extend"), (cmd, data)
-
-
-def test_process_substitution_closing_paren_is_not_a_test_command_position() -> None:
-    # `<(...)` 的右括号不是命令组/case 标签闭合：`< .env` 在这里是 tee 的真实输入重定向。
-    data = _decision('tee <(echo a) [[ "$x" < .env ]]')
-    assert data is not None
-    assert (data["decision"], data["rule_id"]) == ("force_ask", "credential.env_file"), data
-
-
-def test_command_name_that_only_starts_like_a_keyword_is_not_a_test_position() -> None:
-    # `ifwhile` 是命令名而不是 `if`+`while` 前缀：`< .env` 是真实重定向，必须确认。
-    data = _decision('ifwhile [[ "$x" < .env ]]')
-    assert data is not None
-    assert (data["decision"], data["rule_id"]) == ("force_ask", "credential.env_file"), data
-
-
-def test_elif_condition_keeps_baseline_stdin_check() -> None:
-    data = _decision("if true; then :; elif cat; then :; fi")
-    assert data is not None
-    assert (data["decision"], data["rule_id"]) == ("deny", "stdin.missing"), data
-
-
-def test_substitution_placeholder_is_not_treated_as_a_case_label() -> None:
-    data = _decision("$(echo npm test)")
-    assert data is not None
-    assert data["decision"] == "deny"
-
-
-def test_compact_control_with_single_token_body_is_not_swallowed_as_case_label() -> None:
-    data = _decision("if(printenv); then :; fi")
-    assert data is not None
-    assert (data["decision"], data["rule_id"]) == ("force_ask", "credential.env_dump"), data
-
-    elif_data = _decision("if true; then :; elif(cat); then :; fi")
-    assert elif_data is not None
-    assert (elif_data["decision"], elif_data["rule_id"]) == ("deny", "stdin.missing"), elif_data
+# Glued python -m, process substitution, keyword prefix, elif, and compact control cases are in the in-proc matrix.
 
 
 def test_git_commit_scan_nonzero_exit_is_denied_even_with_wildcard_exemption(tmp_path: Path,) -> None:
@@ -1622,37 +1191,14 @@ def test_audit_log_redacts_high_entropy_values_but_keeps_paths(tmp_path: Path) -
 # --- final judgment fixes (design v7): case, wrappers, audit, credentials ---
 
 
-def test_unclosed_parameter_expansion_does_not_swallow_later_command() -> None:
-    data = _decision("echo ${x; rm -rf /y")
-    assert data is not None
-    assert (data["decision"], data["rule_id"]) == ("force_ask", "destructive.rm_rf"), data
-
-
-def test_unparsed_env_split_string_is_protected_from_blanket_exemption(tmp_path: Path,) -> None:
+def test_unparsed_env_split_string_protection_and_pipe_hint(tmp_path: Path) -> None:
     home = tmp_path / "home"
     home.mkdir()
     _write_allow_config(home, json.dumps({"confirm_exempt": ["*"]}))
     data = _hook_decision("env -S '${UNSET_VAR_XYZ} echo hi' </dev/null", env=_home_env(home))
-    assert (data["decision"], data["rule_id"]) == ("force_ask", "wrapper.env_split_unparsed",), data
-
-
-def test_env_assignment_then_command_reaches_real_command() -> None:
-    data = _decision("env FOO=bar rm -rf /x </dev/null")
-    assert data is not None
-    assert (data["decision"], data["rule_id"]) == ("force_ask", "destructive.rm_rf",), data
-
-
-def test_bracket_word_does_not_hide_following_command() -> None:
-    data = _decision("echo [a; rm -rf /target; echo ] </dev/null")
-    assert data is not None
-    assert (data["decision"], data["rule_id"]) == ("force_ask", "destructive.rm_rf",), data
-
-
-def test_pipe_truncation_hint_survives_unparsed_env_split() -> None:
-    data = _decision("printf x | env -S '${UNSET_VAR_XYZ} grep y' </dev/null")
-    assert data is not None
-    assert (data["decision"], data["rule_id"]) == ("force_ask", "wrapper.env_split_unparsed",), data
-    assert "管道非首段" in data["reason"], data
+    assert (data["decision"], data["rule_id"]) == ("force_ask", "wrapper.env_split_unparsed"), data
+    piped = _decision("printf x | env -S '${UNSET_VAR_XYZ} grep y' </dev/null")
+    assert piped and (piped["decision"], piped["rule_id"]) == ("force_ask", "wrapper.env_split_unparsed") and "管道非首段" in piped["reason"]
 
 
 def test_audit_log_redacts_whole_high_entropy_paths_and_cwd(tmp_path: Path) -> None:
@@ -1689,48 +1235,18 @@ def test_audit_log_redacts_whole_high_entropy_paths_and_cwd(tmp_path: Path) -> N
     assert all(len(entry["command"]) <= 300 for entry in entries)
 
 
-def test_audit_log_redacts_quoted_high_entropy_path_with_space(tmp_path: Path) -> None:
+@pytest.mark.parametrize("cmd,cwd,field,leaked", [
+    ('env DEMO="/tmp/AbCdEfGhIjKlMnO pQrStUvWxYz1234 space/config" </dev/null', None, "command", "AbCdEfGhIjKlMnO pQrStUvWxYz1234 space"),
+    ("env DEMO=value </dev/null", "AbCdEfGhIjKlMnO1234567890", "cwd", "AbCdEfGhIjKlMnO1234567890"),
+    ("env DEMO=/tmp/exampleAbCdEfGhIjKlMnOpQr/" + "a" * 40 + "/config </dev/null", None, "command", "exampleAbCdEfGhIjKlMnOpQr"),
+])
+def test_audit_log_redacts_edge_cases(tmp_path: Path, cmd: str, cwd: Optional[str], field: str, leaked: str) -> None:
     home = tmp_path / "home"
     home.mkdir()
     _write_allow_config(home, json.dumps({"confirm_exempt": ["credential.*"]}))
-    assert (
-        _hook_decision(
-            'env DEMO="/tmp/AbCdEfGhIjKlMnO pQrStUvWxYz1234 space/config" </dev/null', env=_home_env(home),
-        )
-        is None
-    )
-    audit = home / ".cache" / "agent-hooks" / "audit.jsonl"
-    entry = json.loads(audit.read_text(encoding="utf-8").splitlines()[0])
-    assert "[REDACTED]" in entry["command"], entry
-    assert "AbCdEfGhIjKlMnO pQrStUvWxYz1234 space" not in entry["command"], entry
-
-
-def test_audit_log_redacts_single_segment_high_entropy_cwd(tmp_path: Path) -> None:
-    home = tmp_path / "home"
-    home.mkdir()
-    _write_allow_config(home, json.dumps({"confirm_exempt": ["credential.*"]}))
-    relative_cwd = "AbCdEfGhIjKlMnO1234567890"
-    assert (_hook_decision("env DEMO=value </dev/null", cwd=relative_cwd, env=_home_env(home)) is None)
-    audit = home / ".cache" / "agent-hooks" / "audit.jsonl"
-    entry = json.loads(audit.read_text(encoding="utf-8").splitlines()[0])
-    assert entry["cwd"] == "[REDACTED]", entry
-
-
-def test_audit_log_redacts_placeholder_prefixed_high_entropy_segment(tmp_path: Path,) -> None:
-    home = tmp_path / "home"
-    home.mkdir()
-    _write_allow_config(home, json.dumps({"confirm_exempt": ["credential.*"]}))
-    assert (
-        _hook_decision(
-            "env DEMO=/tmp/exampleAbCdEfGhIjKlMnOpQr/"
-            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/config </dev/null", env=_home_env(home),
-        )
-        is None
-    )
-    audit = home / ".cache" / "agent-hooks" / "audit.jsonl"
-    entry = json.loads(audit.read_text(encoding="utf-8").splitlines()[0])
-    assert "[REDACTED]" in entry["command"], entry
-    assert "exampleAbCdEfGhIjKlMnOpQr" not in entry["command"], entry
+    assert _hook_decision(cmd, cwd=cwd, env=_home_env(home)) is None
+    entry = json.loads((home / ".cache" / "agent-hooks" / "audit.jsonl").read_text(encoding="utf-8").splitlines()[0])
+    assert "[REDACTED]" in entry[field] and leaked not in entry[field], entry
 
 
 @pytest.mark.parametrize("path", [".ssh", "./.ssh", ".SSH/authorized_keys", "./.aws/credentials"],)
@@ -1766,52 +1282,21 @@ def _cmd_decision(cmd: str, cwd: str = _SAFE_CWD) -> tuple[str, str] | None:
     return (data["decision"], data["rule_id"])
 
 
-@pytest.mark.parametrize("raw", ["", "   \n", "\n\t"])
-def test_cli_empty_stdin_fails_closed(raw: str) -> None:
-    proc = run_hook(None, raw_input=raw)
-    assert proc.returncode == 0, proc.stderr
-    data = json.loads(proc.stdout)
-    assert (data["decision"], data["rule_id"]) == ("deny", "hook.invalid_payload")
-
-
-def test_cli_empty_stdin_exit2_mode_reports_stderr() -> None:
-    proc = run_hook(None, mode="exit2", raw_input="")
-    assert proc.returncode == 2
-    assert proc.stdout.strip() == ""
-    assert "Hook" in proc.stderr
-
-
-def test_cli_oversized_stdin_and_non_object_json_fail_closed() -> None:
-    oversized = "x" * (10 * 1024 * 1024 + 1)
-    proc = run_hook(None, raw_input=oversized)
-    assert proc.returncode == 0, proc.stderr
-    data = json.loads(proc.stdout)
-    assert (data["decision"], data["rule_id"]) == ("deny", "hook.invalid_payload")
-
-    for raw in ("[]", "null", '"text"', "123"):
+def test_cli_invalid_and_missing_payloads_fail_closed() -> None:
+    for raw in ("", "   \n", "\n\t", "x" * (10 * 1024 * 1024 + 1), "[]", "null", '"text"', "123"):
         proc = run_hook(None, raw_input=raw)
-        assert proc.returncode == 0, raw
+        assert proc.returncode == 0, proc.stderr
         data = json.loads(proc.stdout)
-        assert (data["decision"], data["rule_id"]) == ("deny", "hook.invalid_payload"), raw
-
-
-def test_cli_missing_command_and_write_payload_fail_closed() -> None:
-    missing = run_hook({"toolCall": {"name": "run_command", "args": {}}})
-    assert missing.returncode == 0, missing.stderr
-    data = json.loads(missing.stdout)
-    assert (data["decision"], data["rule_id"]) == ("deny", "hook.invalid_payload")
-    assert "run_command" in data["reason"]
-
-    empty_write = run_hook({"toolCall": {"name": "write", "args": {}}})
-    data = json.loads(empty_write.stdout)
-    assert (data["decision"], data["rule_id"]) == ("deny", "hook.invalid_payload")
-    assert "write" in data["reason"]
-
-    # 合法空 Content 与仅含合法 Path 的写工具载荷放行。
+        assert (data["decision"], data["rule_id"]) == ("deny", "hook.invalid_payload"), raw[:20]
+    exit2 = run_hook(None, mode="exit2", raw_input="")
+    assert exit2.returncode == 2 and exit2.stdout.strip() == "" and "Hook" in exit2.stderr
+    for name in ("run_command", "write"):
+        proc = run_hook({"toolCall": {"name": name, "args": {}}})
+        data = json.loads(proc.stdout)
+        assert proc.returncode == 0 and (data["decision"], data["rule_id"]) == ("deny", "hook.invalid_payload") and name in data["reason"]
     for args in ({"Path": "notes.md", "Content": ""}, {"Path": "notes.md"}):
         ok = run_hook({"toolCall": {"name": "write_file", "args": args}})
-        assert ok.returncode == 0, ok.stderr
-        assert ok.stdout.strip() == "", args
+        assert ok.returncode == 0 and ok.stdout.strip() == "", args
 
 
 def test_tool_name_four_way_classification_matrix() -> None:
@@ -2479,7 +1964,11 @@ def test_cli_decision_matrix(cmd: str, decision: str, rule_id: str | None, categ
     'git stash list </dev/null', 'wget -T10 https://example.com </dev/null',
     'wget -T 10 https://example.com </dev/null', 'nc -w5 example.com 80 </dev/null',
     'nc -w 5 example.com 80 </dev/null', 'nc -G5 example.com 80 </dev/null', 'nc -G 5 example.com 80 </dev/null',
-    'echo `echo a\\` ', '(cat) <.env.example', '(cat) <<< .env',
+    'echo `echo a\\` ', '(cat) <.env.example', '(cat) <<< .env', 'cat .ENV.example </dev/null',
+    'curl -m 0.5 https://example.com </dev/null', 'curl -m0.5 https://example.com </dev/null',
+    'ping -c 1 127.0.0.1 </dev/null', 'docker rmi myimg </dev/null', 'aws s3 rm s3://bucket/key </dev/null',
+    '{ npm test; echo ${#var}; } </dev/null', 'echo a | grep foo "$(echo "</dev/null ")"',
+    'for ((i=0; i<3; i++)); do echo "$i"; done </dev/null', 'for ((i=0; vim; i++)); do echo ok; done </dev/null',
 ])
 def test_inproc_allowed_command_matrix(cmd: str) -> None:
     assert _decision(cmd) is None, cmd
@@ -2716,6 +2205,49 @@ def test_inproc_allowed_command_matrix(cmd: str) -> None:
     ('wget -Tfoo https://example.com </dev/null', 'deny', 'network.timeout'),
     ('nc example.com 80 </dev/null', 'deny', 'network.timeout'),
     ('nc -wfoo example.com 80 </dev/null', 'deny', 'network.timeout'),
+    # Consolidated single-command cases & Batch 1 security-fix regressions
+    ('echo "$(echo \'"\')" <(rm -rf /x) </dev/null', 'force_ask', 'destructive.rm_rf'),
+    ('(npm test && echo ok) | grep ok', 'deny', 'stdin.missing'),
+    ('echo $(echo ${#var}) && npm test', 'deny', 'stdin.missing'),
+    ('cat "$(echo "</dev/null ")"', 'deny', 'stdin.missing'),
+    ('npm test "$(echo "<x")"', 'deny', 'stdin.missing'),
+    ('for (echo ok; rm -rf /x); do true; done', 'force_ask', 'destructive.rm_rf'),
+    ('python3 -mledger extend --dir /tmp/task </dev/null', 'force_ask', 'budget.ledger_extend'),
+    ('python3 -Wignore -mledger extend --dir /tmp/task </dev/null', 'force_ask', 'budget.ledger_extend'),
+    ('python3 -Om ledger extend --dir /tmp/task </dev/null', 'force_ask', 'budget.ledger_extend'),
+    ('python3 -Imledger extend --dir /tmp/task </dev/null', 'force_ask', 'budget.ledger_extend'),
+    ('python3 -Bm ledger extend --dir /tmp/task </dev/null', 'force_ask', 'budget.ledger_extend'),
+    ('python3 --check-hash-based-pycs always -m ledger extend --dir /tmp/task </dev/null', 'force_ask', 'budget.ledger_extend'),
+    ('tee <(echo a) [[ "$x" < .env ]]', 'force_ask', 'credential.env_file'),
+    ('ifwhile [[ "$x" < .env ]]', 'force_ask', 'credential.env_file'),
+    ('if true; then :; elif cat; then :; fi', 'deny', 'stdin.missing'),
+    ('$(echo npm test)', 'deny', 'stdin.missing'),
+    ('if(printenv); then :; fi', 'force_ask', 'credential.env_dump'),
+    ('if true; then :; elif(cat); then :; fi', 'deny', 'stdin.missing'),
+    ('echo ${x; rm -rf /y', 'force_ask', 'destructive.rm_rf'),
+    ('env FOO=bar rm -rf /x </dev/null', 'force_ask', 'destructive.rm_rf'),
+    ('echo [a; rm -rf /target; echo ] </dev/null', 'force_ask', 'destructive.rm_rf'),
+    # P1/P2 audit fixes: .ENV case-insensitivity, zero/non-positive timeout, worktree flags, release/destroy
+    ('cat .ENV </dev/null', 'force_ask', 'credential.env_file'),
+    ('cat .Env.production </dev/null', 'force_ask', 'credential.env_file'),
+    ("python3 -c 'open(\".ENV\")' </dev/null", 'force_ask', 'credential.inline_code'),
+    ('curl -m 0 https://example.com </dev/null', 'deny', 'network.timeout'),
+    ('curl --max-time=0 https://example.com </dev/null', 'deny', 'network.timeout'),
+    ('curl -m -1 https://example.com </dev/null', 'deny', 'network.timeout'),
+    ('curl -m 5 -m 0 https://example.com </dev/null', 'deny', 'network.timeout'),
+    ('curl -m nan https://example.com </dev/null', 'deny', 'network.timeout'),
+    ('wget -T 0 https://example.com </dev/null', 'deny', 'network.timeout'),
+    ('wget --timeout=0 https://example.com </dev/null', 'deny', 'network.timeout'),
+    ('nc -w 0 example.com 80 </dev/null', 'deny', 'network.timeout'),
+    ('ping -c 0 127.0.0.1 </dev/null', 'deny', 'network.timeout'),
+    ('ping -c 1.5 127.0.0.1 </dev/null', 'deny', 'network.timeout'),
+    ('git worktree -v remove -f ../wt </dev/null', 'force_ask', 'git.worktree_remove_force'),
+    ('git worktree -v remove --force ../wt </dev/null', 'force_ask', 'git.worktree_remove_force'),
+    ('pulumi destroy </dev/null', 'force_ask', 'infra.destroy'),
+    ('pulumi -s prod destroy </dev/null', 'force_ask', 'infra.destroy'),
+    ('docker rmi -f myimg </dev/null', 'force_ask', 'infra.prune'),
+    ('docker rmi --force myimg </dev/null', 'force_ask', 'infra.prune'),
+    ('aws s3 rm --recursive s3://my-bucket/prefix </dev/null', 'force_ask', 'infra.destroy'),
 ])
 def test_inproc_decision_matrix(cmd: str, decision: str, rule_id: str) -> None:
     assert _cmd_decision(cmd) == (decision, rule_id), cmd

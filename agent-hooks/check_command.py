@@ -130,7 +130,7 @@ SECRET_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
 # 高熵模式先按占位词与香农熵过滤，避免把示例值当凭据。
 ENTROPY_LABELS = {"高熵令牌"}
 PLACEHOLDER_VALUE_RE = re.compile(r"(?i)^(?:your[-_]?|example|changeme|placeholder|dummy|sample|xxx|\*+)")
-ENV_FILE_RE = re.compile(r"(?:^|/)\.env(?:\.(?!example$|sample$|template$|dist$)[A-Za-z0-9_.-]+)?$")
+ENV_FILE_RE = re.compile(r"(?:^|/)\.env(?:\.(?!example$|sample$|template$|dist$)[A-Za-z0-9_.-]+)?$", re.IGNORECASE)
 
 SECRET_PLACEHOLDERS = {"AKIAIOSFODNN7EXAMPLE",}
 
@@ -193,6 +193,8 @@ SUDO_VALUE_FLAGS = ("-u", "-g", "-h", "-p", "-r", "-t", "-C", "-D", "-R", "-T", 
 DOAS_VALUE_FLAGS = ("-u", "-C", "-a")
 STDBUF_VALUE_FLAGS = ("-i", "-o", "-e", "--input", "--output", "--error")
 ENV_VALUE_FLAGS = ("-u", "-C", "-S", "--unset", "--chdir")
+_WRAPPER_SHORT_VALUE_FLAGS = {"sudo": SUDO_VALUE_FLAGS, "doas": DOAS_VALUE_FLAGS, "xargs": XARGS_VALUE_FLAGS}
+_WRAPPER_EXACT_VALUE_FLAGS = {"stdbuf": STDBUF_VALUE_FLAGS, "nice": ("-n",)}
 
 
 def _short_option_consumes_next(token: str, value_flags: Tuple[str, ...]) -> bool:
@@ -319,8 +321,16 @@ def _split_env_string(value: str, env_values: dict) -> Optional[List[str]]:
     return out
 GIT_VALUE_OPTS = ("--git-dir", "--work-tree", "--namespace", "--super-prefix")
 # `git commit` options whose value is not a pathspec; the value must not trigger the worktree scan.
-COMMIT_VALUE_OPTS = (
-    "-m", "-F", "-c", "-C", "-u", "--message", "--file", "--author", "--date", "--cleanup", "--pathspec-from-file",
+GIT_COMMIT_LONG_OPTIONS = (
+    "all", "amend", "allow-empty", "allow-empty-message", "author", "branch", "cleanup", "date", "dry-run", "edit",
+    "file", "fixup", "gpg-sign", "include", "interactive", "long", "message", "no-edit", "no-gpg-sign",
+    "no-post-rewrite", "no-status", "no-verify", "null", "only", "patch", "pathspec-file-nul", "pathspec-from-file",
+    "porcelain", "quiet", "reedit-message", "reset-author", "reuse-message", "short", "signoff", "squash", "status",
+    "template", "trailer", "untracked-files", "verbose", "verify",
+)
+GIT_COMMIT_VALUE_LONG_OPTIONS = (
+    "author", "cleanup", "date", "file", "fixup", "message", "pathspec-from-file", "reedit-message",
+    "reuse-message", "squash", "template", "trailer", "untracked-files",
 )
 
 SENSITIVE_DIR_RE = re.compile(
@@ -357,7 +367,7 @@ _NONFINITE_TIMEOUT_RE = re.compile(r"^[+-]?(?:inf(?:inity)?|nan)[smhd]?$", re.IG
 # python 解释器里“取值型”选项：跳过其值，否则 `-X dev ledger.py` 会认错脚本位置。
 # `(?<![\w.])` 排除 `process.env` / `os.environ`；`(?![A-Za-z0-9_])` 排除 `.envrc` 这类同前缀文件；
 # 模板后缀与 ENV_FILE_RE 同样豁免，避免把示例文件当凭据。
-INLINE_ENV_LITERAL_RE = re.compile(r"(?<![\w.])\.env(?!\.(?:example|sample|template|dist)\b)(?![A-Za-z0-9_])")
+INLINE_ENV_LITERAL_RE = re.compile(r"(?<![\w.])\.env(?!\.(?:example|sample|template|dist)\b)(?![A-Za-z0-9_])", re.IGNORECASE)
 # `ledger.py extend` 是预算上限的唯一扩口，须由用户授权。
 LEDGER_SCRIPT_NAME = "ledger.py"
 
@@ -1940,31 +1950,14 @@ def _unwrap_prefixes(tokens: List[str],) -> Tuple[str, List[str], bool, bool, bo
                         # `command -v/-V name` 只查询命令是否存在/类型，不执行 name。
                         return "", [], has_timeout, False, env_unparsed
                     probe += 1
+            short_vflags = _WRAPPER_SHORT_VALUE_FLAGS.get(base)
+            exact_vflags = _WRAPPER_EXACT_VALUE_FLAGS.get(base)
             while i < len(tokens) and tokens[i].startswith("-"):
-                if (
-                    base == "sudo"
-                    and _short_option_consumes_next(tokens[i], SUDO_VALUE_FLAGS)
-                    and i + 1 < len(tokens)
-                ):
-                    i += 2
-                elif (
-                    base == "doas"
-                    and _short_option_consumes_next(tokens[i], DOAS_VALUE_FLAGS)
-                    and i + 1 < len(tokens)
-                ):
-                    i += 2
-                elif base == "stdbuf" and tokens[i] in STDBUF_VALUE_FLAGS and i + 1 < len(tokens):
-                    i += 2
-                elif base == "nice" and tokens[i] == "-n" and i + 1 < len(tokens):
-                    i += 2
-                elif (
-                    base == "xargs"
-                    and _short_option_consumes_next(tokens[i], XARGS_VALUE_FLAGS)
-                    and i + 1 < len(tokens)
-                ):
-                    i += 2
-                else:
-                    i += 1
+                consumes_next = (
+                    (short_vflags is not None and _short_option_consumes_next(tokens[i], short_vflags))
+                    or (exact_vflags is not None and tokens[i] in exact_vflags)
+                )
+                i += 2 if consumes_next and i + 1 < len(tokens) else 1
             continue
         if base in ("do", "then", "else", "elif", "if", "while", "until"):
             # 控制流关键字不是命令；条件位 / then 后的真实命令在它后面。
@@ -2162,33 +2155,11 @@ def _scan_git_commit_diff(cwd: str, args: List[str], ctx: Optional[_EvalContext]
 
     # `commit` subcommand args follow `commit`.
     commit_args = args[i + 1 :] if i < len(args) and args[i] == "commit" else []
-    has_all = False
-    has_path = False
-    j = 0
-    while j < len(commit_args):
-        arg = commit_args[j]
-        if arg in COMMIT_VALUE_OPTS:
-            j += 2
-            continue
-        if REDIRECT_TOKEN_RE.fullmatch(arg):
-            j += 2
-            continue
-        if REDIRECT_PREFIX_RE.match(arg):
-            j += 1
-            continue
-        if arg.startswith("-") and not arg.startswith("--"):
-            # 短选项簇按字符解析：带值选项的值可紧贴（`-mmsg`）或占用下一个参数（`-m msg`）。
-            flags = arg[1:]
-            value_at = next((k for k, c in enumerate(flags) if c in "mFcCu"), len(flags))
-            if "a" in flags[:value_at]:
-                has_all = True
-            j += 2 if value_at == len(flags) - 1 else 1
-            continue
-        elif arg == "--all":
-            has_all = True
-        elif not arg.startswith("-"):
-            has_path = True
-        j += 1
+    longs, shorts, positionals, dash_idx = _git_scan_options(
+        commit_args, GIT_COMMIT_LONG_OPTIONS, GIT_COMMIT_VALUE_LONG_OPTIONS, "mFcCu"
+    )
+    has_all = "all" in longs or "a" in shorts
+    has_path = bool(positionals) or (dash_idx >= 0 and bool(_strip_redirect_tokens(commit_args[dash_idx + 1 :])))
 
     diff_cmds = [["git", "-C", target_cwd, "diff", "--cached"]]
     if has_all or has_path:
@@ -2268,6 +2239,36 @@ def _git_discard_worktree(sub: str, sub_args: List[str], cwd: str, ctx: Optional
     return False
 
 
+_GIT_UNCONDITIONAL_ASK = {
+    "push": ("执行 `git push` 须经用户明确要求或确认（§7）。", "git.push"),
+    "rebase": ("执行 `git rebase` 会改写提交历史，请确认（§1）。", "git.rebase"),
+    "filter-branch": ("执行 `git filter-branch` 会批量改写提交历史，请确认（§1）。", "git.filter_branch"),
+}
+
+_GIT_OPTION_RULES = {
+    "reset": (
+        GIT_RESET_LONG_OPTIONS, GIT_RESET_VALUE_LONG_OPTIONS, "U",
+        lambda longs, _shorts: "hard" in longs,
+        "执行 `git reset --hard` 会丢弃未提交改动，请确认（§1）。", "git.reset_hard",
+    ),
+    "update-ref": (
+        GIT_UPDATE_REF_LONG_OPTIONS, (), "m",
+        lambda longs, shorts: "delete" in longs or "d" in shorts,
+        "执行 `git update-ref -d/--delete` 会删除引用，请确认（§1）。", "git.update_ref_delete",
+    ),
+    "clean": (
+        GIT_CLEAN_LONG_OPTIONS, GIT_CLEAN_VALUE_LONG_OPTIONS, "e",
+        lambda longs, shorts: ("force" in longs or "f" in shorts) and not ("dry-run" in longs or "n" in shorts),
+        "执行 `git clean -f` 会永久删除未跟踪文件，请确认（§1）。", "git.clean_force",
+    ),
+    "branch": (
+        GIT_BRANCH_LONG_OPTIONS, GIT_BRANCH_VALUE_LONG_OPTIONS, "u",
+        lambda longs, shorts: "D" in shorts or (("delete" in longs or "d" in shorts) and ("force" in longs or "f" in shorts)),
+        "执行 `git branch -D/--delete --force` 会强制删除分支，请确认（§1）。", "git.branch_delete",
+    ),
+}
+
+
 def _check_git_action(args: List[str], cwd: str, ctx: Optional[_EvalContext] = None) -> Optional[Decision]:
     """Return a Decision for git subcommands, or None when no rule applies."""
     target_cwd, i = _split_git_global_args(cwd, args)
@@ -2280,59 +2281,37 @@ def _check_git_action(args: List[str], cwd: str, ctx: Optional[_EvalContext] = N
     # commit 的密钥扫描命中仍优先 deny；未命中则确认（须用户明确要求，§7）。
     if sub == "commit":
         hit = _scan_git_commit_diff(cwd, args, ctx=ctx)
-        if hit is not None:
-            return hit
-        return _ask("执行 `git commit` 须在用户明确要求时提交，请确认（§7）。", "git.commit", "git")
+        return hit if hit is not None else _ask("执行 `git commit` 须在用户明确要求时提交，请确认（§7）。", "git.commit", "git")
 
-    if sub == "push":
-        return _ask("执行 `git push` 须经用户明确要求或确认（§7）。", "git.push", "git")
+    if sub in _GIT_UNCONDITIONAL_ASK:
+        msg, rule = _GIT_UNCONDITIONAL_ASK[sub]
+        return _ask(msg, rule, "git")
 
-    if sub == "reset":
-        longs, _, _, _ = _git_scan_options(sub_args, GIT_RESET_LONG_OPTIONS, GIT_RESET_VALUE_LONG_OPTIONS, "U")
-        if "hard" in longs:
-            return _ask("执行 `git reset --hard` 会丢弃未提交改动，请确认（§1）。", "git.reset_hard", "git")
+    if sub in _GIT_OPTION_RULES:
+        long_opts, val_long, val_short, pred, msg, rule = _GIT_OPTION_RULES[sub]
+        longs, shorts, _, _ = _git_scan_options(sub_args, long_opts, val_long, val_short)
+        if pred(longs, shorts):
+            return _ask(msg, rule, "git")
+        return None
 
-    if sub == "rebase":
-        return _ask("执行 `git rebase` 会改写提交历史，请确认（§1）。", "git.rebase", "git")
-
-    if sub == "filter-branch":
-        return _ask("执行 `git filter-branch` 会批量改写提交历史，请确认（§1）。", "git.filter_branch", "git",)
-
-    if sub == "update-ref":
-        longs, shorts, _, _ = _git_scan_options(sub_args, GIT_UPDATE_REF_LONG_OPTIONS, (), "m")
-        if "delete" in longs or "d" in shorts:
-            return _ask("执行 `git update-ref -d/--delete` 会删除引用，请确认（§1）。", "git.update_ref_delete", "git",)
-
-    if sub == "worktree" and sub_args and sub_args[0] == "remove":
-        longs, shorts, _, _ = _git_scan_options(sub_args[1:], GIT_WORKTREE_REMOVE_LONG_OPTIONS)
-        if "force" in longs or "f" in shorts:
-            return _ask(
-                "执行 `git worktree remove --force/-f` 会强制删除工作树，请确认（§1）。", "git.worktree_remove_force", "git",
-            )
-
-    if sub == "clean":
-        longs, shorts, _, _ = _git_scan_options(
-            sub_args, GIT_CLEAN_LONG_OPTIONS, GIT_CLEAN_VALUE_LONG_OPTIONS, "e"
-        )
-        has_force = "force" in longs or "f" in shorts
-        has_dry = "dry-run" in longs or "n" in shorts
-        if has_force and not has_dry:
-            return _ask("执行 `git clean -f` 会永久删除未跟踪文件，请确认（§1）。", "git.clean_force", "git")
+    if sub == "worktree":
+        wt_args = _strip_redirect_tokens(sub_args)
+        pos = next((k for k, a in enumerate(wt_args) if not a.startswith("-")), -1)
+        if pos >= 0 and wt_args[pos] == "remove":
+            longs, shorts, _, _ = _git_scan_options(wt_args[pos + 1 :], GIT_WORKTREE_REMOVE_LONG_OPTIONS)
+            if "force" in longs or "f" in shorts:
+                return _ask(
+                    "执行 `git worktree remove --force/-f` 会强制删除工作树，请确认（§1）。", "git.worktree_remove_force", "git",
+                )
+        return None
 
     # restore 只要会改工作区就确认（纯 --staged/-S 可逆放行）；switch/checkout 的强切、
     # 整树路径与裸 pathspec 同样会丢弃工作区修改，统一确认（§1）。
     if sub in ("checkout", "restore", "switch") and _git_discard_worktree(sub, sub_args, target_cwd, ctx=ctx):
-        return _ask(f"执行 `git {sub}` 会丢弃工作区修改且不可逆，请确认（§1）。", "git.discard_worktree", "git",)
+        return _ask(f"执行 `git {sub}` 会丢弃工作区修改且不可逆，请确认（§1）。", "git.discard_worktree", "git")
 
     if sub == "stash" and any(a in ("drop", "clear") for a in sub_args):
         return _ask("执行 `git stash drop/clear` 不可逆，请确认（§1）。", "git.stash_drop", "git")
-
-    if sub == "branch":
-        longs, shorts, _, _ = _git_scan_options(
-            sub_args, GIT_BRANCH_LONG_OPTIONS, GIT_BRANCH_VALUE_LONG_OPTIONS, "u"
-        )
-        if "D" in shorts or (("delete" in longs or "d" in shorts) and ("force" in longs or "f" in shorts)):
-            return _ask("执行 `git branch -D/--delete --force` 会强制删除分支，请确认（§1）。", "git.branch_delete", "git",)
 
     return None
 
@@ -2820,6 +2799,18 @@ _NET_TIMEOUT_SPECS = {
 }
 
 
+def _parse_positive_timeout(val: str, integer_only: bool) -> bool:
+    if not val:
+        return False
+    if integer_only:
+        return val.isdigit() and int(val) >= 1
+    try:
+        num = float(val)
+    except ValueError:
+        return False
+    return math.isfinite(num) and num > 0
+
+
 def _check_network_timeout(cmd: str, args: List[str], has_timeout_wrapper: bool) -> Optional[Decision]:
     if has_timeout_wrapper:
         return None
@@ -2829,14 +2820,31 @@ def _check_network_timeout(cmd: str, args: List[str], has_timeout_wrapper: bool)
     if spec is None:
         return None
     shorts, longs, msg = spec
-    if any(
-        a in shorts or a in longs
-        or any(a.startswith(s) and a[len(s):].isdigit() for s in shorts)
-        or any(a.startswith(l + "=") for l in longs)
-        for a in args
-    ):
-        return None
-    return _deny(msg, "network.timeout", "network")
+    integer_only = cmd == "ping"
+    valid: Optional[bool] = None
+    n = len(args)
+    i = 0
+    while i < n:
+        a = args[i]
+        if a == "--":
+            break
+        if a in shorts or a in longs:
+            valid = i + 1 < n and _parse_positive_timeout(args[i + 1], integer_only)
+            i += 2
+            continue
+        matched = False
+        for s in shorts:
+            if a.startswith(s) and len(a) > len(s):
+                valid = _parse_positive_timeout(a[len(s):], integer_only)
+                matched = True
+                break
+        if not matched:
+            for l in longs:
+                if a.startswith(l + "="):
+                    valid = _parse_positive_timeout(a[len(l) + 1:], integer_only)
+                    break
+        i += 1
+    return None if valid else _deny(msg, "network.timeout", "network")
 
 
 RELEASE_VALUE_FLAGS = {
@@ -2848,6 +2856,7 @@ RELEASE_VALUE_FLAGS = {
     "aws": {"--profile", "--region", "--output", "--query", "--endpoint-url"},
     "docker": {"-H", "--host", "--context", "--config"},
     "terraform": {"-chdir", "-var", "-var-file", "-target", "-lock-timeout", "-parallelism"},
+    "pulumi": {"-s", "--stack", "-C", "--cwd"},
     "npm": {"--registry", "--tag", "--access", "--otp", "--userconfig"},
     "yarn": {"--registry", "--tag", "--access", "--otp"}, "pnpm": {"--registry", "--tag", "--access", "--otp"},
 }
@@ -2886,24 +2895,29 @@ def _check_release_action(base: str, args: List[str]) -> Optional[Decision]:
     if _is_dry_run(args):
         return None
     positional = _positionals(args, RELEASE_VALUE_FLAGS.get(base, set()))
-    if base == "docker" and positional[:2] in (
-        ["system", "prune"], ["volume", "prune"], ["image", "prune"], ["builder", "prune"],
+    if base == "docker" and (
+        positional[:2] in (["system", "prune"], ["volume", "prune"], ["image", "prune"], ["builder", "prune"])
+        or (positional[:1] == ["rmi"] and any(a in ("-f", "--force") or (a.startswith("-") and not a.startswith("--") and "f" in a[1:]) for a in args))
     ):
-        return _ask(f"`docker {' '.join(positional[:2])}` 会批量删除本地镜像/卷，请确认（§1）。", "infra.prune", "infra",)
+        return _ask(f"`docker {' '.join(positional[:2])}` 会批量或强制删除本地镜像/卷，请确认（§1）。", "infra.prune", "infra")
 
-    publish = base in ("npm", "yarn", "pnpm", "cargo") and positional[:1] == ["publish"]
-    publish = publish or (base == "twine" and positional[:1] == ["upload"])
-    publish = publish or (base == "gem" and positional[:1] == ["push"])
-    publish = publish or (base == "docker" and positional[:1] == ["push"])
+    publish = (
+        (base in ("npm", "yarn", "pnpm", "cargo") and positional[:1] == ["publish"])
+        or (base == "twine" and positional[:1] == ["upload"])
+        or (base in ("gem", "docker") and positional[:1] == ["push"])
+    )
     if publish:
-        return _ask(f"`{base} {' '.join(positional[:2])}` 属不可逆对外操作，请确认（§1/§7）。", "publish.registry", "publish",)
+        return _ask(f"`{base} {' '.join(positional[:2])}` 属不可逆对外操作，请确认（§1/§7）。", "publish.registry", "publish")
 
-    destroy = base in ("terraform", "kubectl", "helm") and positional[:1] in (["destroy"], ["delete"], ["uninstall"])
-    destroy = destroy or (base == "aws" and positional[:2] in (
-        ["ec2", "terminate-instances"], ["rds", "delete-db-instance"], ["s3", "rb"], ["cloudformation", "delete-stack"],
-    ))
+    destroy = (
+        (base in ("terraform", "kubectl", "helm", "pulumi") and positional[:1] in (["destroy"], ["delete"], ["uninstall"]))
+        or (base == "aws" and (
+            positional[:2] in (["ec2", "terminate-instances"], ["rds", "delete-db-instance"], ["s3", "rb"], ["cloudformation", "delete-stack"])
+            or (positional[:2] == ["s3", "rm"] and "--recursive" in args)
+        ))
+    )
     if destroy:
-        return _ask(f"`{base} {' '.join(positional[:2])}` 会销毁基础设施资源，请确认（§1）。", "infra.destroy", "infra",)
+        return _ask(f"`{base} {' '.join(positional[:2])}` 会销毁基础设施资源，请确认（§1）。", "infra.destroy", "infra")
     return None
 
 

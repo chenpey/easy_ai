@@ -46,6 +46,12 @@ def run(home: Path, *args: str) -> subprocess.CompletedProcess[str]:
     return run_installer(INSTALL, home, *args)
 
 
+def _assert_clean_error(proc: subprocess.CompletedProcess[str], *needles: str) -> None:
+    assert proc.returncode != 0 and "Error:" in proc.stderr and "Traceback" not in proc.stderr, proc.stderr
+    for needle in needles:
+        assert needle in proc.stderr, (needle, proc.stderr)
+
+
 def copy_installer(destination: Path, manifest_text: str | None = None) -> Path:
     destination.mkdir(parents=True, exist_ok=True)
     for name in ("install.py", "models.py"):
@@ -174,27 +180,15 @@ def test_all_install_and_check(tmp_path: Path) -> None:
     assert check.returncode == 0, check.stdout + check.stderr
 
 
-def test_hosts_flag_is_gone(tmp_path: Path) -> None:
-    proc = run(tmp_path, "--all", "--hosts", "dsh", "--check")
-    assert proc.returncode == 2
-    assert "unrecognized arguments" in proc.stderr
-    assert not (tmp_path / ".dsh").exists()
+@pytest.mark.parametrize("extra", [("--all", "--hosts", "dsh", "--check"), ("--rules", "--remote-base", ROOT.as_uri(), "--check")])
+def test_removed_flags_exit_2(tmp_path: Path, extra: tuple[str, ...]) -> None:
+    proc = run(tmp_path, *extra)
+    assert proc.returncode == 2 and "unrecognized arguments" in proc.stderr and not (tmp_path / ".dsh").exists()
 
 
 def test_compose_matches_committed_agents_md() -> None:
-    proc = subprocess.run(
-        [sys.executable, str(INSTALL), "--compose"], text=True, capture_output=True, check=False, cwd=ROOT,
-        timeout=30, stdin=subprocess.DEVNULL,
-    )
-    assert proc.returncode == 0, proc.stderr
-    assert proc.stdout == (ROOT / "AGENTS.md").read_text(encoding="utf-8")
-
-
-def test_remote_base_flag_is_gone(tmp_path: Path) -> None:
-    proc = run(tmp_path, "--rules", "--remote-base", ROOT.as_uri(), "--check")
-    assert proc.returncode == 2
-    assert "unrecognized arguments" in proc.stderr
-    assert not (tmp_path / ".dsh").exists()
+    proc = subprocess.run([sys.executable, str(INSTALL), "--compose"], text=True, capture_output=True, check=False, cwd=ROOT, timeout=30, stdin=subprocess.DEVNULL)
+    assert proc.returncode == 0 and proc.stdout == (ROOT / "AGENTS.md").read_text(encoding="utf-8"), proc.stderr
 
 
 def test_rollback_restores_previous_file(tmp_path: Path) -> None:
@@ -218,24 +212,12 @@ def test_rollback_restores_previous_file(tmp_path: Path) -> None:
         assert not (tmp_path / relative).exists(), relative
 
 
-def test_check_reports_tampered_target(tmp_path: Path) -> None:
+@pytest.mark.parametrize("rel", [".config/agent-rules/AGENTS.md", ".config/agent-hooks/codebase_map.py"])
+def test_check_reports_tampered_rules_target(tmp_path: Path, rel: str) -> None:
     assert run(tmp_path, "--rules", "--apply").returncode == 0
-    target = tmp_path / ".config" / "agent-rules" / "AGENTS.md"
-    target.write_text("被改过\n", encoding="utf-8")
-
+    (tmp_path / rel).write_text("tampered\n", encoding="utf-8")
     proc = run(tmp_path, "--rules", "--check")
-    assert proc.returncode == 1
-    assert "DIFF" in proc.stderr
-
-
-def test_check_reports_tampered_shared_hook(tmp_path: Path) -> None:
-    assert run(tmp_path, "--rules", "--apply").returncode == 0
-    target = tmp_path / ".config" / "agent-hooks" / "codebase_map.py"
-    target.write_text("# tampered\n", encoding="utf-8")
-
-    proc = run(tmp_path, "--rules", "--check")
-    assert proc.returncode == 1
-    assert "DIFF" in proc.stderr
+    assert proc.returncode == 1 and "DIFF" in proc.stderr
 
 
 def test_apply_preserves_local_skill_edits_and_self_built_files(tmp_path: Path) -> None:
@@ -305,48 +287,25 @@ def test_apply_refuses_real_file_at_symlink_entry(tmp_path: Path, relative: Path
     entry = tmp_path / relative
     entry.parent.mkdir(parents=True)
     entry.write_text("旧入口\n", encoding="utf-8")
-
-    proc = run(tmp_path, "--rules", "--apply")
-    assert proc.returncode != 0
-    assert "Error:" in proc.stderr
-    assert "Traceback" not in proc.stderr
-    assert "软链" in proc.stderr
-    assert entry.read_text(encoding="utf-8") == "旧入口\n"
-    assert not (tmp_path / ".config" / "agent-rules" / ".backups").exists()
+    _assert_clean_error(run(tmp_path, "--rules", "--apply"), "软链")
+    assert entry.read_text(encoding="utf-8") == "旧入口\n" and not (tmp_path / ".config" / "agent-rules" / ".backups").exists()
 
 
-@pytest.mark.parametrize(
-    ("component", "relative"),
-    [
-        ("--rules", Path(".dsh") / "AGENTS.md"), ("--rules", Path(".gemini") / "config" / "AGENTS.md"),
-        ("--rules", Path(".config") / "opencode" / "AGENTS.md"),
-        ("--skills", Path(".gemini") / "config" / "skills" / "easydev"),
-    ],
-)
+@pytest.mark.parametrize(("component", "relative"), [
+    ("--rules", Path(".dsh") / "AGENTS.md"), ("--rules", Path(".gemini") / "config" / "AGENTS.md"),
+    ("--rules", Path(".config") / "opencode" / "AGENTS.md"), ("--skills", Path(".gemini") / "config" / "skills" / "easydev"),
+])
 def test_apply_refuses_foreign_symlink_before_backup(tmp_path: Path, component: str, relative: Path) -> None:
-    target = tmp_path / relative
+    target, outside = tmp_path / relative, tmp_path / "outside-target"
     target.parent.mkdir(parents=True)
-    outside = tmp_path / "outside-target"
     outside.write_text("外来源\n", encoding="utf-8")
     target.symlink_to(outside)
-
     checked = run(tmp_path, component, "--check")
-    assert checked.returncode == 1
-    assert "DIFF" in checked.stderr
-
-    proc = run(tmp_path, component, "--apply")
-    assert proc.returncode != 0
-    assert "Error:" in proc.stderr
-    assert "Traceback" not in proc.stderr
-    assert "软链" in proc.stderr
-    assert target.is_symlink()
-    assert os.readlink(target) == str(outside)
-    assert outside.read_text(encoding="utf-8") == "外来源\n"
+    assert checked.returncode == 1 and "DIFF" in checked.stderr
+    _assert_clean_error(run(tmp_path, component, "--apply"), "软链")
+    assert target.is_symlink() and os.readlink(target) == str(outside) and outside.read_text(encoding="utf-8") == "外来源\n"
     assert not (tmp_path / ".config" / "agent-rules" / ".backups").exists()
-    if component == "--skills":
-        assert not (tmp_path / ".agents").exists()
-    else:
-        assert not (tmp_path / ".config" / "agent-rules" / "AGENTS.md").exists()
+    assert not (tmp_path / (".agents" if component == "--skills" else ".config/agent-rules/AGENTS.md")).exists()
 
 
 def test_relative_symlinks_to_same_targets_are_accepted(tmp_path: Path) -> None:
@@ -381,44 +340,26 @@ def test_relative_symlinks_to_same_targets_are_accepted(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("host", ["antigravity", "opencode"])
-def test_unmanaged_role_agent_is_never_overwritten(tmp_path: Path, host: str) -> None:
+@pytest.mark.parametrize("kind", ["unmanaged", "symlink"])
+def test_role_agent_target_conflicts_are_refused(tmp_path: Path, host: str, kind: str) -> None:
     path = agent_paths(tmp_path, ROLES[0])[host]
     path.parent.mkdir(parents=True)
-    path.write_text("用户自建代理\n", encoding="utf-8")
-
-    checked = run(tmp_path, "--skills", "--check")
-    assert checked.returncode == 1
-    assert "DIFF" in checked.stderr
-
-    proc = run(tmp_path, "--skills", "--apply")
-    assert proc.returncode != 0
-    assert "Error:" in proc.stderr
-    assert "Traceback" not in proc.stderr
-    assert "标记" in proc.stderr
-    assert path.read_text(encoding="utf-8") == "用户自建代理\n"
-    assert not (tmp_path / ".config" / "agent-rules" / ".backups").exists()
-    for role in ROLES:
-        for other_host, other in agent_paths(tmp_path, role).items():
-            if other != path:
-                assert not other.exists(), (other_host, role)
-
-
-@pytest.mark.parametrize("host", ["antigravity", "opencode"])
-def test_symlink_at_role_agent_target_is_refused(tmp_path: Path, host: str) -> None:
-    path = agent_paths(tmp_path, ROLES[0])[host]
-    path.parent.mkdir(parents=True)
-    outside = tmp_path / "outside-agent.md"
-    outside.write_text("外部内容\n", encoding="utf-8")
-    path.symlink_to(outside)
-
-    proc = run(tmp_path, "--skills", "--apply")
-    assert proc.returncode != 0
-    assert "Error:" in proc.stderr
-    assert "Traceback" not in proc.stderr
-    assert "软链" in proc.stderr
-    assert path.is_symlink()
-    assert os.readlink(path) == str(outside)
-    assert outside.read_text(encoding="utf-8") == "外部内容\n"
+    if kind == "unmanaged":
+        path.write_text("用户自建代理\n", encoding="utf-8")
+        checked = run(tmp_path, "--skills", "--check")
+        assert checked.returncode == 1 and "DIFF" in checked.stderr
+        _assert_clean_error(run(tmp_path, "--skills", "--apply"), "标记")
+        assert path.read_text(encoding="utf-8") == "用户自建代理\n"
+        for role in ROLES:
+            for other_host, other in agent_paths(tmp_path, role).items():
+                if other != path:
+                    assert not other.exists(), (other_host, role)
+    else:
+        outside = tmp_path / "outside-agent.md"
+        outside.write_text("外部内容\n", encoding="utf-8")
+        path.symlink_to(outside)
+        _assert_clean_error(run(tmp_path, "--skills", "--apply"), "软链")
+        assert path.is_symlink() and os.readlink(path) == str(outside) and outside.read_text(encoding="utf-8") == "外部内容\n"
     assert not (tmp_path / ".config" / "agent-rules" / ".backups").exists()
 
 
@@ -599,20 +540,7 @@ def test_rollback_refuses_incomplete_backup_before_touching_targets(tmp_path: Pa
     assert target.read_text(encoding="utf-8") == current
 
 
-def test_skills_install_refuses_symlinked_skill_directory(tmp_path: Path) -> None:
-    outside = tmp_path / "outside-skill"
-    outside.mkdir()
-    link = tmp_path / ".agents" / "skills" / "easydev"
-    link.parent.mkdir(parents=True)
-    link.symlink_to(outside)
-
-    proc = run(tmp_path, "--skills", "--apply")
-    assert proc.returncode != 0
-    assert "软链" in proc.stderr
-    assert link.is_symlink()
-
-
-def test_merge_preserves_unmanaged_same_name_file(tmp_path: Path) -> None:
+def test_merge_and_check_unmanaged_same_name_and_missing_state_files(tmp_path: Path) -> None:
     assert run(tmp_path, "--skills", "--apply").returncode == 0
     skill = tmp_path / ".agents" / "skills" / "easydev"
     state_path = skill / ".install-state.json"
@@ -622,60 +550,19 @@ def test_merge_preserves_unmanaged_same_name_file(tmp_path: Path) -> None:
     conflict = skill / "references" / "design.md"
     conflict.write_text("自建同名\n", encoding="utf-8")
     (skill / "references" / "triage.md").unlink()
-
-    proc = run(tmp_path, "--skills", "--apply")
-    assert proc.returncode == 0, proc.stderr
-    assert "CONFLICT" in proc.stderr
-    assert conflict.read_text(encoding="utf-8") == "自建同名\n"
-    assert (skill / "references" / "triage.md").is_file()
     checked = run(tmp_path, "--skills", "--check")
-    assert checked.returncode == 1
-    assert "DIFF" in checked.stderr
-
-
-def test_check_reports_unmanaged_same_name_conflict_with_existing_state(tmp_path: Path) -> None:
-    assert run(tmp_path, "--skills", "--apply").returncode == 0
-    skill = tmp_path / ".agents" / "skills" / "easydev"
-    state_path = skill / ".install-state.json"
-    state = json.loads(state_path.read_text(encoding="utf-8"))
-    state.pop("references/design.md")
-    state_path.write_text(json.dumps(state), encoding="utf-8")
-    conflict = skill / "references" / "design.md"
-    conflict.write_text("自建同名\n", encoding="utf-8")
-
-    checked = run(tmp_path, "--skills", "--check")
-    assert checked.returncode == 1
-    assert "DIFF" in checked.stderr
-    assert conflict.read_text(encoding="utf-8") == "自建同名\n"
-
+    assert checked.returncode == 1 and "DIFF" in checked.stderr and conflict.read_text(encoding="utf-8") == "自建同名\n"
     applied = run(tmp_path, "--skills", "--apply")
-    assert applied.returncode == 0, applied.stderr
-    assert "CONFLICT" in applied.stderr
-    assert conflict.read_text(encoding="utf-8") == "自建同名\n"
+    assert applied.returncode == 0 and "CONFLICT" in applied.stderr and conflict.read_text(encoding="utf-8") == "自建同名\n" and (skill / "references" / "triage.md").is_file()
     assert run(tmp_path, "--skills", "--check").returncode == 1
-
-    # 移走冲突文件并恢复受管文件后，用户自建的非冲突文件不影响 check
     conflict.unlink()
+    missing = run(tmp_path, "--skills", "--check")
+    assert missing.returncode == 1 and "DIFF" in missing.stderr
     assert run(tmp_path, "--skills", "--apply").returncode == 0
     notes = skill / "notes.md"
     notes.write_text("自建\n", encoding="utf-8")
     clean = run(tmp_path, "--skills", "--check")
-    assert clean.returncode == 0, clean.stdout + clean.stderr
-    assert notes.read_text(encoding="utf-8") == "自建\n"
-
-
-def test_check_reports_missing_expected_file_absent_from_state(tmp_path: Path) -> None:
-    assert run(tmp_path, "--skills", "--apply").returncode == 0
-    skill = tmp_path / ".agents" / "skills" / "easydev"
-    state_path = skill / ".install-state.json"
-    state = json.loads(state_path.read_text(encoding="utf-8"))
-    state.pop("references/design.md")
-    state_path.write_text(json.dumps(state), encoding="utf-8")
-    (skill / "references" / "design.md").unlink()
-
-    checked = run(tmp_path, "--skills", "--check")
-    assert checked.returncode == 1
-    assert "DIFF" in checked.stderr
+    assert clean.returncode == 0 and notes.read_text(encoding="utf-8") == "自建\n", clean.stdout + clean.stderr
 
 
 def test_skills_install_runtime_fileset_contract(tmp_path: Path) -> None:
@@ -818,41 +705,28 @@ def test_apply_failure_reports_backup_and_can_rollback(tmp_path: Path) -> None:
     assert not (tmp_path / ".config" / "agent-rules" / "AGENTS.md").exists()
 
 
-@pytest.mark.parametrize(
-    "corruption",
-    ["truncated", "missing-actions", "missing-backup", "null-backup", "missing-prior", "huge-integer",],
-)
+@pytest.mark.parametrize("corruption", [
+    "truncated", "missing-actions", "missing-backup", "null-backup", "missing-prior", "huge-integer", "duplicate-key",
+])
 def test_rollback_bad_manifest_fails_cleanly_without_traceback(tmp_path: Path, corruption: str) -> None:
     target = tmp_path / ".config" / "agent-rules" / "AGENTS.md"
     target.parent.mkdir(parents=True)
     target.write_text("旧规则\n", encoding="utf-8")
     assert run(tmp_path, "--rules", "--apply").returncode == 0
     current = target.read_text(encoding="utf-8")
-    backups = backup_dirs(tmp_path)
-    assert backups
-    backup = backups[0]
-    manifest_path = backup / "manifest.json"
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    if corruption == "truncated":
-        manifest_path.write_text("{", encoding="utf-8")
-    elif corruption == "missing-actions":
-        manifest_path.write_text("{}", encoding="utf-8")
-    elif corruption == "missing-backup":
-        manifest["actions"][0].pop("backup", None)
-        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
-    elif corruption == "null-backup":
-        manifest["actions"][0]["backup"] = None
-        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
-    elif corruption == "missing-prior":
-        manifest["actions"][0].pop("prior", None)
-        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    manifest_path = backup_dirs(tmp_path)[-1] / "manifest.json"
+    text = manifest_path.read_text(encoding="utf-8")
+    manifest = json.loads(text)
+    if corruption == "truncated": manifest_path.write_text("{", encoding="utf-8")
+    elif corruption == "missing-actions": manifest_path.write_text("{}", encoding="utf-8")
+    elif corruption == "huge-integer": manifest_path.write_text('{"actions": ' + "1" * 4301 + "}", encoding="utf-8")
+    elif corruption == "duplicate-key": manifest_path.write_text(text.replace("{", '{\n  "created_at": "duplicate",', 1), encoding="utf-8")
     else:
-        manifest_path.write_text('{"actions": ' + "1" * 4301 + "}", encoding="utf-8")
-
-    proc = run(tmp_path, "--rollback")
-    assert proc.returncode != 0
-    assert "Error:" in proc.stderr, proc.stderr
-    assert "Traceback" not in proc.stderr, proc.stderr
+        if corruption == "missing-backup": manifest["actions"][0].pop("backup", None)
+        elif corruption == "null-backup": manifest["actions"][0]["backup"] = None
+        else: manifest["actions"][0].pop("prior", None)
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    _assert_clean_error(run(tmp_path, "--rollback"))
     assert target.read_text(encoding="utf-8") == current
 
 
@@ -969,79 +843,37 @@ def test_validate_manifest_accepts_repository_manifest() -> None:
     assert install.validate_manifest(manifest) is manifest
 
 
-def test_validate_manifest_rejects_invalid_shapes() -> None:
+_DELETE = object()
+
+
+@pytest.mark.parametrize("name,path,value", [
+    ("missing-easydev", ("skills", "easydev"), _DELETE), ("version-bool", ("version",), True),
+    ("top-level-extra", ("extra",), {}), ("rules-extra", ("rules", "hosts"), []),
+    ("compose-missing-entries", ("rules", "compose", "entries"), _DELETE),
+    ("compose-base-empty", ("rules", "compose", "base"), ""),
+    ("entries-empty", ("rules", "compose", "entries"), {}),
+    ("entries-value-empty", ("rules", "compose", "entries", "dsh"), ""),
+    ("shared-not-list", ("rules", "shared"), {}), ("shared-extra-key", ("rules", "shared", 0, "extra"), "x"),
+    ("shared-source-empty", ("rules", "shared", 0, "source"), ""), ("skills-empty", ("skills",), {}),
+    ("skill-extra-key", ("skills", "easydev", "extra"), "x"), ("skill-source-empty", ("skills", "easydev", "source"), ""),
+    ("skill-include-empty", ("skills", "easydev", "include"), []),
+    ("skill-include-non-string", ("skills", "easydev", "include"), [1]),
+    ("skill-links-non-string", ("skills", "easydev", "links"), [1]),
+    ("skill-target-empty", ("skills", "easydev", "target"), ""),
+])
+def test_validate_manifest_rejects_invalid_shapes(name: str, path: tuple, value: object) -> None:
     import install
-
-    def drop_easydev(data: dict) -> None:
-        del data["skills"]["easydev"]
-
-    def version_bool(data: dict) -> None:
-        data["version"] = True
-
-    def top_level_extra(data: dict) -> None:
-        data["extra"] = {}
-
-    def rules_extra(data: dict) -> None:
-        data["rules"]["hosts"] = []
-
-    def compose_missing_entries(data: dict) -> None:
-        del data["rules"]["compose"]["entries"]
-
-    def compose_base_empty(data: dict) -> None:
-        data["rules"]["compose"]["base"] = ""
-
-    def entries_empty(data: dict) -> None:
-        data["rules"]["compose"]["entries"] = {}
-
-    def entries_value_empty(data: dict) -> None:
-        data["rules"]["compose"]["entries"]["dsh"] = ""
-
-    def shared_not_list(data: dict) -> None:
-        data["rules"]["shared"] = {}
-
-    def shared_extra_key(data: dict) -> None:
-        data["rules"]["shared"][0]["extra"] = "x"
-
-    def shared_source_empty(data: dict) -> None:
-        data["rules"]["shared"][0]["source"] = ""
-
-    def skills_empty(data: dict) -> None:
-        data["skills"] = {}
-
-    def skill_extra_key(data: dict) -> None:
-        data["skills"]["easydev"]["extra"] = "x"
-
-    def skill_source_empty(data: dict) -> None:
-        data["skills"]["easydev"]["source"] = ""
-
-    def skill_include_empty(data: dict) -> None:
-        data["skills"]["easydev"]["include"] = []
-
-    def skill_include_non_string(data: dict) -> None:
-        data["skills"]["easydev"]["include"] = [1]
-
-    def skill_links_non_string(data: dict) -> None:
-        data["skills"]["easydev"]["links"] = [1]
-
-    def skill_target_empty(data: dict) -> None:
-        data["skills"]["easydev"]["target"] = ""
-
-    mutations = {
-        "missing-easydev": drop_easydev, "version-bool": version_bool, "top-level-extra": top_level_extra,
-        "rules-extra": rules_extra, "compose-missing-entries": compose_missing_entries,
-        "compose-base-empty": compose_base_empty, "entries-empty": entries_empty,
-        "entries-value-empty": entries_value_empty, "shared-not-list": shared_not_list,
-        "shared-extra-key": shared_extra_key, "shared-source-empty": shared_source_empty,
-        "skills-empty": skills_empty, "skill-extra-key": skill_extra_key, "skill-source-empty": skill_source_empty,
-        "skill-include-empty": skill_include_empty, "skill-include-non-string": skill_include_non_string,
-        "skill-links-non-string": skill_links_non_string, "skill-target-empty": skill_target_empty,
-    }
-    for name, mutate in mutations.items():
-        data = copy.deepcopy(valid_manifest())
-        mutate(data)
-        with pytest.raises(ValueError) as excinfo:
-            install.validate_manifest(data)
-        assert str(excinfo.value), name
+    data = copy.deepcopy(valid_manifest())
+    cur = data
+    for key in path[:-1]:
+        cur = cur[key]
+    if value is _DELETE:
+        del cur[path[-1]]
+    else:
+        cur[path[-1]] = value
+    with pytest.raises(ValueError) as excinfo:
+        install.validate_manifest(data)
+    assert str(excinfo.value), name
 
 
 @pytest.mark.parametrize("corruption", ["duplicate-key", "missing-easydev"])
@@ -1063,22 +895,6 @@ def test_invalid_manifest_fails_cleanly_without_traceback(tmp_path: Path, corrup
     assert "Traceback" not in proc.stderr
     assert needle in proc.stderr
 
-
-def test_rollback_rejects_duplicate_key_backup_manifest_cleanly(tmp_path: Path) -> None:
-    assert run(tmp_path, "--rules", "--apply").returncode == 0
-    target = tmp_path / ".config" / "agent-rules" / "AGENTS.md"
-    current = target.read_text(encoding="utf-8")
-    manifest_path = backup_dirs(tmp_path)[-1] / "manifest.json"
-    text = manifest_path.read_text(encoding="utf-8")
-    mutated = text.replace("{", '{\n  "created_at": "duplicate",', 1)
-    assert mutated != text
-    manifest_path.write_text(mutated, encoding="utf-8")
-
-    proc = run(tmp_path, "--rollback")
-    assert proc.returncode != 0
-    assert "Error:" in proc.stderr
-    assert "Traceback" not in proc.stderr
-    assert target.read_text(encoding="utf-8") == current
 
 
 SKILL_STATE_KINDS = (
@@ -1173,62 +989,45 @@ def test_stateless_nonempty_skill_directory_migrates_on_first_apply(tmp_path: Pa
     assert run(tmp_path, "--skills", "--check").returncode == 0
 
 
-def test_apply_refuses_symlinked_skill_ancestor_directory(tmp_path: Path) -> None:
-    outside = tmp_path / "outside-skills"
-    outside.mkdir()
-    sentinel = outside / "sentinel.txt"
-    sentinel.write_text("根外\n", encoding="utf-8")
-    (tmp_path / ".agents").mkdir()
-    (tmp_path / ".agents" / "skills").symlink_to(outside)
-
+@pytest.mark.parametrize("kind", ["skill-dir", "ancestor", "intermediate"])
+def test_apply_refuses_symlinked_skill_paths(tmp_path: Path, kind: str) -> None:
+    if kind == "skill-dir":
+        outside = tmp_path / "outside-skill"
+        outside.mkdir()
+        link = tmp_path / ".agents" / "skills" / "easydev"
+        link.parent.mkdir(parents=True)
+        link.symlink_to(outside)
+        _assert_clean_error(run(tmp_path, "--skills", "--apply"), "软链")
+        assert link.is_symlink()
+        return
+    if kind == "ancestor":
+        outside = tmp_path / "outside-skills"
+        outside.mkdir()
+        (outside / "sentinel.txt").write_text("根外\n", encoding="utf-8")
+        (tmp_path / ".agents").mkdir()
+        link = tmp_path / ".agents" / "skills"
+        link.symlink_to(outside)
+        backups_before = []
+    else:
+        assert run(tmp_path, "--skills", "--apply").returncode == 0
+        skill = tmp_path / ".agents" / "skills" / "easydev"
+        outside = tmp_path / "outside-references"
+        shutil.move(str(skill / "references"), str(outside))
+        link = skill / "references"
+        link.symlink_to(outside)
+        (outside / "design.md").write_text("根外原内容\n", encoding="utf-8")
+        backups_before = backup_dirs(tmp_path)
+    before = {p.relative_to(outside).as_posix(): p.read_bytes() for p in outside.rglob("*") if p.is_file()}
     checked = run(tmp_path, "--skills", "--check")
-    assert checked.returncode == 1
-    assert "DIFF" in checked.stderr
-    assert "Traceback" not in checked.stderr
-
+    assert checked.returncode == 1 and "DIFF" in checked.stderr and "Traceback" not in checked.stderr
     proc = run(tmp_path, "--skills", "--apply")
-    assert proc.returncode != 0
-    assert "Error:" in proc.stderr
-    assert "Traceback" not in proc.stderr
-    assert "软链" in proc.stderr or "符号链接" in proc.stderr
-    assert (tmp_path / ".agents" / "skills").is_symlink()
-    assert sorted(path.name for path in outside.iterdir()) == ["sentinel.txt"]
-    assert sentinel.read_text(encoding="utf-8") == "根外\n"
-    assert backup_dirs(tmp_path) == []
-
-
-def test_apply_refuses_symlinked_intermediate_inside_skill_tree(tmp_path: Path) -> None:
-    assert run(tmp_path, "--skills", "--apply").returncode == 0
-    skill = tmp_path / ".agents" / "skills" / "easydev"
-    outside = tmp_path / "outside-references"
-    shutil.move(str(skill / "references"), str(outside))
-    (skill / "references").symlink_to(outside)
-    (outside / "design.md").write_text("根外原内容\n", encoding="utf-8")
-    before = {
-        path.relative_to(outside).as_posix(): path.read_bytes()
-        for path in outside.rglob("*")
-        if path.is_file()
-    }
-    backups_before = backup_dirs(tmp_path)
-
-    checked = run(tmp_path, "--skills", "--check")
-    assert checked.returncode == 1
-    assert "DIFF" in checked.stderr
-    assert "Traceback" not in checked.stderr
-
-    proc = run(tmp_path, "--skills", "--apply")
-    assert proc.returncode != 0
-    assert "Error:" in proc.stderr
-    assert "Traceback" not in proc.stderr
-    assert "MIGRATE" not in proc.stderr
-    assert (skill / "references").is_symlink()
-    assert backup_dirs(tmp_path) == backups_before
-    after = {
-        path.relative_to(outside).as_posix(): path.read_bytes()
-        for path in outside.rglob("*")
-        if path.is_file()
-    }
-    assert after == before
+    _assert_clean_error(proc)
+    if kind == "ancestor":
+        assert "软链" in proc.stderr or "符号链接" in proc.stderr
+    else:
+        assert "MIGRATE" not in proc.stderr
+    assert link.is_symlink() and backup_dirs(tmp_path) == backups_before
+    assert {p.relative_to(outside).as_posix(): p.read_bytes() for p in outside.rglob("*") if p.is_file()} == before
 
 
 def test_apply_creates_missing_skill_target(tmp_path: Path) -> None:
@@ -1395,52 +1194,19 @@ def _setup_midway_apply_failure(
     return install, actions, target, calls
 
 
-def test_apply_system_exit_midway_restores_prefix_and_exits_cleanly(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    install, actions, target, calls = _setup_midway_apply_failure(tmp_path, monkeypatch, SystemExit(3))
-    with pytest.raises(SystemExit) as excinfo:
+@pytest.mark.parametrize("fail_exc,restore_exc,exc_type,must_in,must_not,restored", [
+    (SystemExit(3), None, SystemExit, ("Error:", "已自动回滚原状态"), ("Traceback",), True),
+    (KeyboardInterrupt(), None, KeyboardInterrupt, ("已中断", "已自动回滚原状态"), ("Traceback",), True),
+    (RuntimeError("模拟写入失败"), RuntimeError("模拟回滚失败"), SystemExit, ("模拟写入失败", "自动回滚失败", "模拟回滚失败", "原备份保留于", "请手动执行 scripts/install.py --rollback"), ("已自动回滚",), False),
+])
+def test_apply_midway_failure_and_rollback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], fail_exc: BaseException, restore_exc: BaseException | None, exc_type: type[BaseException], must_in: tuple[str, ...], must_not: tuple[str, ...], restored: bool) -> None:
+    install, actions, target, calls = _setup_midway_apply_failure(tmp_path, monkeypatch, fail_exc, restore_exc=restore_exc)
+    with pytest.raises(exc_type) as excinfo:
         install.run_apply(actions)
-    message = str(excinfo.value)
-    assert "Error:" in message
-    assert "已自动回滚原状态" in message
-    assert "Traceback" not in message
-    assert len(calls) == 2
-    assert target.read_text(encoding="utf-8") == "旧规则\n"
-    assert len(backup_dirs(tmp_path)) == 1
-
-
-def test_apply_keyboard_interrupt_midway_rolls_back_and_reraises(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    install, actions, target, _ = _setup_midway_apply_failure(tmp_path, monkeypatch, KeyboardInterrupt())
-    with pytest.raises(KeyboardInterrupt):
-        install.run_apply(actions)
-    err = capsys.readouterr().err
-    assert "已中断" in err
-    assert "已自动回滚原状态" in err
-    assert "Traceback" not in err
-    assert target.read_text(encoding="utf-8") == "旧规则\n"
-    assert len(backup_dirs(tmp_path)) == 1
-
-
-def test_apply_rollback_failure_does_not_lie_about_auto_rollback(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    install, actions, target, _ = _setup_midway_apply_failure(
-        tmp_path, monkeypatch, RuntimeError("模拟写入失败"), restore_exc=RuntimeError("模拟回滚失败"),
-    )
-    with pytest.raises(SystemExit) as excinfo:
-        install.run_apply(actions)
-    message = str(excinfo.value)
-    assert "模拟写入失败" in message
-    assert "自动回滚失败" in message
-    assert "已自动回滚" not in message
-    assert "模拟回滚失败" in message
-    assert "原备份保留于" in message
-    assert "请手动执行 scripts/install.py --rollback" in message
-    assert target.read_text(encoding="utf-8") != "旧规则\n"
-    assert len(backup_dirs(tmp_path)) == 1
+    text = capsys.readouterr().err if exc_type is KeyboardInterrupt else str(excinfo.value)
+    assert all(s in text for s in must_in) and all(s not in text for s in must_not), text
+    assert len(calls) == 2 and len(backup_dirs(tmp_path)) == 1
+    assert (target.read_text(encoding="utf-8") == "旧规则\n") is restored
 
 
 def test_compose_invalid_utf8_source_fails_cleanly(tmp_path: Path) -> None:

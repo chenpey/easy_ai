@@ -10,7 +10,7 @@ EasyDev 面向跨模块/公共契约变更、高风险边界、独立审查/设�
 - **技能**：安装到共享 `~/.agents/skills/easydev`；DSH/OpenCode 直接读共享根，Antigravity 另由 manifest 的 `links` 链接到 `~/.gemini/config/skills/easydev`。
 - **角色代理**：`--skills`/`--all` 生成 `~/.gemini/config/agents/easydev-<role>.md`（Antigravity）与 `~/.config/opencode/agents/easydev-<role>.md`（OpenCode），`<role>` 为 `developer`/`reviewer`/`designer`；正文引用共享根中的角色文件。
 - **冲突与回滚**：已有软链指向不同目标时 `--check` 报 DIFF，`--apply` 在写入或备份前退出，不接管；已有普通代理文件无受管标记或已有软链时同样报错不覆盖。`--check` 覆盖角色代理，`--rollback` 从备份恢复。
-- **Hooks**：安装器只复制 hook 脚本，不自动注册任何宿主 hook。Antigravity 需自行配置 `~/.gemini/config/hooks.json` 并传 `--host antigravity`；DSH 与 OpenCode 依赖各自原生扩展/插件，当前未自动接入。
+- **Hooks**：安装器只复制 hook 脚本，不自动注册任何宿主 hook。Antigravity 需自行配置 `~/.gemini/config/hooks.json`；DSH 与 OpenCode 依赖各自原生扩展/插件，当前未自动接入。
 
 ### 本地安装
 

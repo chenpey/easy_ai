@@ -2,6 +2,15 @@
 
 版本变更记录。最近一次更新见 [README](README.md)。
 
+## 2.40.2 更新说明（2026-12-19）
+
+修复命令守卫安全边界并收敛重复测试；按小版本升级：EasyDev 2.40.1→2.40.2（Easyagy 运行时未变，不升版）。规则正文未变，规则总账上限维持 55200 B、`SKILL.md` 体量上限 4000 B 与各场景闭包棘轮均不扩容。
+
+- **守卫修复**（`agent-hooks/check_command.py`）：`.env` 系列文件与行内字面量匹配改为大小写不敏感；网络命令超时参数要求为正的有限数值（`ping -c` 仅接受正整数），拒绝 0、负数、`nan` 与非数字；补充 `docker rmi -f/--force`、`pulumi destroy`、`aws s3 rm --recursive`、`git worktree` 全局选项前置与 `git commit` 选项解析边界。
+- **基准、测试与文档**（`bench/`、`scripts/test_install.py`、`easyagy/tests/`、`easydev/README.md`、`easydev/references/easyagy.md`）：基准隐藏检查改用临时空 `pytest.ini`；参数化合并守卫、安装、easyagy 与 bench 测试矩阵；修正 Antigravity hook 配置说明（移除已不存在的 `--host`）与 easyagy 模型档位后缀（补 `-none`）。
+- **验证**：`bash scripts/check.sh` 全项通过（§10 pytest **1190 项**）。
+- **版本串**：2.40.2 同步 `easydev/SKILL.md` 的 `metadata.version`、根 `README.md` 技能表与本段。
+
 ## 2.40.1 更新说明（2026-12-19）
 
 对门禁、守卫、easyagy、账本与测试做一轮行为保持的瘦身重构与文档收口；按小版本升级：EasyDev 2.40.0→2.40.1，Easyagy 0.7.1→0.7.2。规则正文未变，规则总账上限维持 55200 B（实测 54914 B）、`SKILL.md` 体量上限 4000 B 与各场景闭包棘轮均不扩容。
