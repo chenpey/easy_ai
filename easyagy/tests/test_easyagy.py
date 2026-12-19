@@ -3050,7 +3050,15 @@ def test_default_and_expanded_run_dir_reject_non_utf8_before_creating_dir():
         with _patch(module.tempfile, gettempdir=lambda: str(td) + "/easyagy-\udc80", mkdtemp=lambda *a, **k: (created.append(a), original_mkdtemp(*a, **k))[1]):
             rc, out, err = _run_in_process(module, _argv(td, run_dir=None, brief="non-utf8 default"))
         assert rc == 2 and "valid UTF-8" in err.getvalue() and created == [], (rc, created, err.getvalue())
-        with _patch(module.os.path, abspath=lambda value: str(td) + "/run-\udc80"):
+        original_abspath = module.os.path.abspath
+
+        def abspath_for_run_dir(value):
+            # Python 3.12 的 Path.resolve 也走 abspath，只伪造 --run-dir 的展开结果。
+            if str(value) == str(td / "run"):
+                return str(td) + "/run-\udc80"
+            return original_abspath(value)
+
+        with _patch(module.os.path, abspath=abspath_for_run_dir):
             rc, out, err = _run_in_process(module, _argv(td, run_dir=td / "run", brief="non-utf8 expanded"))
         assert rc == 2 and "valid UTF-8" in err.getvalue() and not (td / "run").exists() and not (td / "run-\udc80").exists(), (rc, err.getvalue())
 

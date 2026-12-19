@@ -14,6 +14,8 @@ from typing import Any, Dict, Iterable, List, Tuple
 # 无宿主依据的 none/ultra 已移除，避免 schema 接受后无法映射。
 EFFORTS = ("inherit", "off", "minimal", "low", "medium", "high", "xhigh", "max")
 MAX_CONFIG_BYTES = 512 * 1024
+# Python 3.12 的 C JSON 解码器不再因深层嵌套抛 RecursionError，显式限深以防栈/内存耗尽。
+MAX_JSON_DEPTH = 128
 REQUIRED_ROLES = ("developer", "reviewer")
 OPTIONAL_ROLES = ("designer",)
 TOP_LEVEL_KEYS = REQUIRED_ROLES + OPTIONAL_ROLES
@@ -41,7 +43,25 @@ def _reject_duplicates(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
 
 
 def parse_json_text(text: str) -> Any:
-    """解析 JSON；重复键按确定违规拒绝。"""
+    """解析 JSON；重复键与过深嵌套按确定违规拒绝。"""
+    depth = 0
+    in_string = escaped = False
+    for char in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+        elif char == '"':
+            in_string = True
+        elif char in "[{":
+            depth += 1
+            if depth > MAX_JSON_DEPTH:
+                raise ConfigError("$", "JSON 嵌套过深")
+        elif char in "]}":
+            depth -= 1
     try:
         return json.loads(text, object_pairs_hook=_reject_duplicates)
     except RecursionError:

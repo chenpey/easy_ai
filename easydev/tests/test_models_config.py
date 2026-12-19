@@ -144,6 +144,19 @@ def test_deeply_nested_json_is_rejected_cleanly() -> None:
     assert "JSON 嵌套过深" in str(excinfo.value)
 
 
+def test_json_depth_limit_is_exact_and_ignores_brackets_inside_strings() -> None:
+    depth = models.MAX_JSON_DEPTH
+    expected = []
+    for _ in range(depth - 1):
+        expected = [expected]
+    assert models.parse_json_text("[" * depth + "]" * depth) == expected
+    with pytest.raises(models.ConfigError) as excinfo:
+        models.parse_json_text("[" * (depth + 1) + "]" * (depth + 1))
+    assert "JSON 嵌套过深" in str(excinfo.value)
+    payload = '{"text": "%s"}' % ("[{" * (depth * 2))
+    assert models.parse_json_text(payload)["text"] == "[{" * (depth * 2)
+
+
 def test_real_skill_md_has_quoted_semver_version() -> None:
     text = (ROOT / "easydev" / "SKILL.md").read_text(encoding="utf-8")
     frontmatter = re.match(r"\A---\n(.*?)\n---\n", text, re.DOTALL)
