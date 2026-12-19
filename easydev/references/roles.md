@@ -8,4 +8,4 @@
 | reviewer | [role-review.md](role-review.md) |
 | designer | [role-design.md](role-design.md) |
 
-DSH 用 `subagent` 新开上下文派独立角色（可用 `name` 标角色名）；`subagent_fork` 继承当前上下文，只算隔离受限，不得冒称完整独立审查。角色模型与派发按 [模型配置](environment.md#模型配置)；`model` 为 `easyagy/<模型族>` 的 `reviewer`/`designer` 走 [easyagy 只读驱动](easyagy.md)（`developer` 不可用，`R` 不接）。写片的写集与轻量隔离约束见 [并行执行](parallel.md#并行执行)。
+派独立角色按 [宿主路由](environment.md#分派与生效核对) 新开上下文；`subagent_fork` 继承当前上下文，只算隔离受限，不得冒称完整独立审查。角色模型与派发按 [模型配置](environment.md#模型配置)；`model` 为 `easyagy/<模型族>` 的 `reviewer`/`designer` 走 [easyagy 只读驱动](easyagy.md)（`developer` 不可用，`R` 不接）。写片的写集与轻量隔离约束见 [并行执行](parallel.md#并行执行)。

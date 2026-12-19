@@ -31,8 +31,9 @@ fi
 git diff --check
 echo "OK: 已跟踪文件与工作区均无行尾空白或冲突标记"
 
-echo "=== 2. SKILL.md 体量与 Frontmatter 校验 ==="
+echo "=== 2. SKILL.md 体量检查 ==="
 # 体量上限包含 UTF-8 正文和 frontmatter，防止入口重新膨胀。
+# Frontmatter 校验与版本提取在 §3 统一做一次（scripts/skill_version.py）。
 EASYDEV_MAX_SIZE=4000
 EASYAGY_MAX_SIZE=5300
 EASYRESEARCH_MAX_SIZE=4096
@@ -56,88 +57,53 @@ for SKILL_FILE in */SKILL.md; do
       exit 1
     fi
   else
-    echo "$SKILL_FILE 大小: $SKILL_SIZE 字节 (未设上限)"
+    echo "Error: 未知技能目录 ${SKILL_NAME} 未设置体量上限" >&2
+    exit 1
   fi
-
-  "$PYTHON_BIN" - "$SKILL_NAME" <<'PY'
-import re, sys, yaml
-
-name = sys.argv[1]
-path = f"{name}/SKILL.md"
-
-with open(path, "r", encoding="utf-8") as f:
-    content = f.read()
-
-m = re.match(r"^---\n(.*?)\n---", content, re.DOTALL)
-if not m:
-    print(f"Error: {path} 缺少有效的 YAML frontmatter", file=sys.stderr)
-    sys.exit(1)
-
-try:
-    data = yaml.safe_load(m.group(1))
-except Exception as exc:
-    print(f"Error: {path} frontmatter 不是合法 YAML: {exc}", file=sys.stderr)
-    sys.exit(1)
-if not isinstance(data, dict):
-    print(f"Error: {path} frontmatter 必须是 YAML 映射", file=sys.stderr)
-    sys.exit(1)
-# 仅放行 Agent Skills 规范顶层字段，不引入单宿主专有扩展键。
-unknown = set(data) - {"name", "description", "license", "compatibility", "allowed-tools", "metadata"}
-if unknown:
-    print(f"Error: {path} frontmatter 含未知顶层字段: {sorted(unknown)}", file=sys.stderr)
-    sys.exit(1)
-if data.get("name") != name:
-    print(f"Error: {path} frontmatter 中的 name 必须为 {name}", file=sys.stderr)
-    sys.exit(1)
-desc = data.get("description")
-if not isinstance(desc, str) or not desc.strip():
-    print(f"Error: {path} frontmatter 缺少非空 description", file=sys.stderr)
-    sys.exit(1)
-meta = data.get("metadata")
-if not isinstance(meta, dict):
-    print(f"Error: {path} frontmatter 缺少 metadata 映射", file=sys.stderr)
-    sys.exit(1)
-print(f"description 长度: {len(desc)} 字符 (上限 1024)")
-if len(desc) > 1024:
-    print(f"Error: {path} description 长度不合规 ({len(desc)} > 1024)", file=sys.stderr)
-    sys.exit(1)
-print(f"OK: {path} frontmatter 校验通过")
-PY
-  SKILL_VERSION="$("$PYTHON_BIN" scripts/skill_version.py "$SKILL_FILE")"
-  echo "OK: $SKILL_FILE metadata.version = $SKILL_VERSION (scripts/skill_version.py)"
 done
 
-echo "=== 3. 版本号跨文件一致性检查 ==="
-"$PYTHON_BIN" -c '
-import glob, re, subprocess, sys
+echo "=== 3. SKILL.md Frontmatter 校验与版本号跨文件一致性检查 ==="
+PYTHONDONTWRITEBYTECODE=1 "$PYTHON_BIN" -c '
+import glob, re, sys
+from pathlib import Path
+
+sys.path.insert(0, "scripts")
+import skill_version
+
+# 每份 SKILL.md 只解析一次：这里集中完成 frontmatter 校验并缓存 version，
+# 下面按项目比对版本时直接复用；体量上限在 §2 的 shell 循环里检查。
+skill_versions = {}
+for skill_file in sorted(glob.glob("*/SKILL.md")):
+    try:
+        version, desc_len = skill_version.validate_skill(Path(skill_file))
+    except (OSError, UnicodeError, skill_version.FrontmatterError) as error:
+        print(f"Error: {error}", file=sys.stderr)
+        sys.exit(1)
+    skill_versions[skill_file.split("/")[0]] = version
+    print(f"description 长度: {desc_len} 字符 (上限 1024)")
+    print(f"OK: {skill_file} frontmatter 校验通过")
+    print(f"OK: {skill_file} metadata.version = {version} (scripts/skill_version.py)")
 
 # 版本一致性按子项目分组校验：项目内部必须一致，跨项目不要求相同版本。
-# SKILL.md 的版本用 pattern=None 标记，由 scripts/skill_version.py 统一提取；
-# 不再用行首正则从全文猜第一个 version。
+# SKILL.md 的版本来自上面 validate_skill 的缓存；不再用行首正则从全文猜第一个 version。
 groups = {
     "easydev": {
         "root README": ("README.md", r"\|\s*\[EasyDev\]\(easydev/README\.md\)\s*\|\s*([0-9]+\.[0-9]+\.[0-9]+)\s*\|"),
-        "README.md": ("easydev/README.md", r"^当前版本：`([0-9]+\.[0-9]+\.[0-9]+)`"),
-        "README.md mindmap alt": ("easydev/README.md", r"!\[EasyDev\s+([0-9]+\.[0-9]+\.[0-9]+)\s"),
         "SKILL.md": ("easydev/SKILL.md", None),
         "CHANGELOG.md": ("easydev/CHANGELOG.md", r"^##\s*([0-9]+\.[0-9]+\.[0-9]+)\s*更新说明"),
-        "mindmap title": ("easydev/assets/easydev-mindmap.svg", r"<title[^>]*>EasyDev\s+([0-9]+\.[0-9]+\.[0-9]+)\s"),
-        "mindmap eyebrow": ("easydev/assets/easydev-mindmap.svg", r">EASYDEV\s+([0-9]+\.[0-9]+\.[0-9]+)\s"),
     },
     "easyagy": {
         "root README": ("README.md", r"\|\s*\[Easyagy\]\(easyagy/README\.md\)\s*\|\s*([0-9]+\.[0-9]+\.[0-9]+)\s*\|"),
-        "README.md": ("easyagy/README.md", r"^当前版本：`([0-9]+\.[0-9]+\.[0-9]+)`"),
         "SKILL.md": ("easyagy/SKILL.md", None),
     },
     "easyresearch": {
         "root README": ("README.md", r"\|\s*\[EasyResearch\]\(easyresearch/README\.md\)\s*\|\s*([0-9]+\.[0-9]+\.[0-9]+)\s*\|"),
-        "README.md": ("easyresearch/README.md", r"^当前版本：`([0-9]+\.[0-9]+\.[0-9]+)`"),
         "SKILL.md": ("easyresearch/SKILL.md", None),
     },
 }
 
 # 覆盖断言：仓库里每个含 SKILL.md 的技能目录都必须登记版本来源，避免新增技能静默漏检。
-skill_dirs = {p.split("/")[0] for p in glob.glob("*/SKILL.md")}
+skill_dirs = set(skill_versions)
 unregistered = sorted(skill_dirs - set(groups))
 if unregistered:
     print(f"Error: 技能目录未登记版本来源: {unregistered}", file=sys.stderr)
@@ -148,19 +114,18 @@ for project, spec in groups.items():
     versions = {}
     for name, (path, pattern) in spec.items():
         if pattern is None:
-            proc = subprocess.run(
-                [sys.executable, "scripts/skill_version.py", path],
-                capture_output=True, text=True,
-            )
-            if proc.returncode != 0:
-                errors.append(
-                    f"无法在 {path} ({name}) 中提取版本号: {proc.stderr.strip()}"
-                )
+            skill_name = path.split("/")[0]
+            if skill_name not in skill_versions:
+                errors.append(f"无法在 {path} ({name}) 中提取版本号: SKILL.md 不存在")
                 continue
-            versions[name] = proc.stdout.strip()
+            versions[name] = skill_versions[skill_name]
             continue
-        with open(path, "r", encoding="utf-8") as f:
-            content = f.read()
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                content = f.read()
+        except (OSError, UnicodeDecodeError) as error:
+            errors.append(f"无法读取 {path}: {error}")
+            continue
         m = re.search(pattern, content, re.MULTILINE)
         if not m:
             errors.append(f"无法在 {path} ({name}) 中提取版本号")
@@ -217,12 +182,19 @@ def github_slug(heading_text):
     slug = re.sub(r"\s+", "-", text)
     return slug
 
+def read_text_file(path):
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            return handle.read()
+    except (OSError, UnicodeDecodeError) as error:
+        print(f"Error: 无法读取 {path}: {error}", file=sys.stderr)
+        sys.exit(1)
+
 def extract_heading_slugs(file_path):
     """返回 (总行数, {1-based标题行号: GitHub_slug})，含重复标题 -1 后缀并排除 >=4 空格缩进。"""
     slug_counts = {}
     line_to_slug = {}
-    with open(file_path, "r", encoding="utf-8") as f:
-        raw_text = f.read()
+    raw_text = read_text_file(file_path)
     total_lines = len(raw_text.splitlines())
     content = strip_fenced_code(raw_text)
     for lineno, line in enumerate(content.splitlines(), 1):
@@ -251,6 +223,7 @@ def extract_heading_slugs(file_path):
 files = (
     ["README.md", "AGENTS.md"]
     + sorted(glob.glob("agent-rules/**/*.md", recursive=True))
+    + sorted(glob.glob("agent-hooks/**/*.md", recursive=True))
     + sorted(glob.glob("easydev/**/*.md", recursive=True))
     + sorted(glob.glob("easyagy/**/*.md", recursive=True))
     + sorted(glob.glob("easyresearch/**/*.md", recursive=True))
@@ -261,8 +234,7 @@ file_meta = {f: extract_heading_slugs(f) for f in files}
 file_slugs = {f: set(meta[1].values()) for f, meta in file_meta.items()}
 
 for f in files:
-    with open(f, "r", encoding="utf-8") as fh:
-        content = strip_fenced_code(fh.read())
+    content = strip_fenced_code(read_text_file(f))
     base_dir = os.path.dirname(f)
     for text, url in LINK_RE.findall(content):
         if url.startswith(("http://", "https://", "mailto:", "file://")):
@@ -293,14 +265,19 @@ echo "=== 5. README bash 代码块语法检查 (bash -n) ==="
 "$PYTHON_BIN" -c '
 import re, subprocess, sys
 
-for readme in ("README.md", "easydev/README.md", "easyagy/README.md", "easyresearch/README.md", "bench/README.md", "bench/research/README.md"):
-    with open(readme, "r", encoding="utf-8") as f:
-        content = f.read()
+for readme in ("README.md", "easydev/README.md", "easyagy/README.md", "easyresearch/README.md", "bench/README.md"):
+    try:
+        with open(readme, "r", encoding="utf-8") as f:
+            content = f.read()
+    except (OSError, UnicodeDecodeError) as error:
+        print(f"Error: 无法读取 {readme}: {error}", file=sys.stderr)
+        sys.exit(1)
 
     bash_blocks = re.findall(r"^[ \t]*```bash\r?\n(.*?)\r?\n[ \t]*```", content, re.DOTALL | re.MULTILINE)
     print(f"{readme}: 找到 {len(bash_blocks)} 个 bash 代码块，正在逐个运行 bash -n 语法解析...")
     if len(bash_blocks) == 0:
-        continue
+        print(f"Error: {readme} 至少需要一个 bash 代码块（零块不得静默跳过）", file=sys.stderr)
+        sys.exit(1)
 
     for i, block in enumerate(bash_blocks, 1):
         proc = subprocess.run(["bash", "-n"], input=block, text=True, capture_output=True)
@@ -345,22 +322,17 @@ try:
 except models.ConfigError as exc:
     fail(f"easydev/README.md 内联示例不符合共享模型 schema: {exc}")
 
-# README 是唯一示例事实源：示例必须演示它自己声明的形状——跨供应商角色配置，
-# 且不得再出现已移除的 upgrades 与 windows 键。
-if "upgrades" in block:
-    fail("内联示例不应再包含已移除的 upgrades 键")
+# README 是唯一示例事实源：示例必须演示它自己声明的形状——跨供应商角色配置。
 developer_provider = provider_of(block["developer"]["model"])
 reviewer_provider = provider_of(block["reviewer"]["model"])
 if developer_provider is None or reviewer_provider is None:
     fail("内联示例的开发与审查角色应为具体供应商，不能用 inherit 演示跨供应商")
 if developer_provider == reviewer_provider:
     fail("内联示例的开发与审查角色应分属不同供应商")
-if "windows" in block:
-    fail("内联示例不应包含已移除的 windows 键")
 print("OK: easydev/README.md 内联示例符合共享模型 schema 与跨供应商角色")
 PY
 
-echo "=== 6b. Python 脚本静态检查 ==="
+echo "=== 6b. Python 脚本静态检查（含 Python 3.9 兼容） ==="
 "$PYTHON_BIN" - <<'PY'
 import ast
 import os
@@ -388,26 +360,90 @@ def position(exc):
     return f" (line {lineno})" if lineno else ""
 
 
+def has_bit_or(node):
+    return any(
+        isinstance(item, ast.BinOp) and isinstance(item.op, ast.BitOr)
+        for item in ast.walk(node)
+    )
+
+
+def is_zip_strict(node):
+    if not isinstance(node, ast.Call):
+        return False
+    func = node.func
+    name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", None)
+    return name == "zip" and any(keyword.arg == "strict" for keyword in node.keywords)
+
+
 for path in python_files:
-    source = open(path, encoding="utf-8").read()
+    try:
+        with open(path, encoding="utf-8") as handle:
+            source = handle.read()
+    except (OSError, UnicodeDecodeError) as exc:
+        errors.append(f"{path} 无法读取: {exc}")
+        continue
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("error", SyntaxWarning)
             warnings.filterwarnings(
                 "error", message=r"invalid escape sequence.*", category=DeprecationWarning
             )
-            ast.parse(source, filename=path)
+            tree = ast.parse(source, filename=path)
             compile(source, path, "exec", flags=0, dont_inherit=True)
     except (SyntaxWarning, DeprecationWarning) as exc:
         errors.append(f"{path} 编译期告警（如非法转义序列）{position(exc)}: {exc}")
+        continue
     except SyntaxError as exc:
         errors.append(f"{path} 语法错误{position(exc)}: {exc}")
+        continue
+
+    future_annotations = any(
+        isinstance(node, ast.ImportFrom)
+        and node.module == "__future__"
+        and any(alias.name == "annotations" for alias in node.names)
+        for node in tree.body
+    )
+    match_type = getattr(ast, "Match", None)
+    if match_type is not None and any(
+        isinstance(node, match_type) for node in ast.walk(tree)
+    ):
+        errors.append(f"{path} 使用 Python 3.10+ match 语法（仓库承诺 3.9+）")
+
+    for node in ast.walk(tree):
+        if is_zip_strict(node):
+            errors.append(
+                f"{path}{position(node)} 使用 Python 3.10+ zip(strict=)（仓库承诺 3.9+）"
+            )
+        if future_annotations:
+            continue
+        annotations = []
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            annotations.append(node.returns)
+            annotations.extend(
+                arg.annotation
+                for arg in list(node.args.posonlyargs)
+                + list(node.args.args)
+                + list(node.args.kwonlyargs)
+            )
+            if node.args.vararg is not None:
+                annotations.append(node.args.vararg.annotation)
+            if node.args.kwarg is not None:
+                annotations.append(node.args.kwarg.annotation)
+        elif isinstance(node, ast.AnnAssign):
+            annotations.append(node.annotation)
+        if any(
+            annotation is not None and has_bit_or(annotation)
+            for annotation in annotations
+        ):
+            errors.append(
+                f"{path}{position(node)} 注解使用 X | Y 却缺 from __future__ import annotations（Python 3.9 不兼容）"
+            )
 
 if errors:
     for error in errors:
         print(f"Error: {error}", file=sys.stderr)
     sys.exit(1)
-print("OK: 全部 Python 文件语法与编译期告警检查通过")
+print("OK: 全部 Python 文件语法、编译期告警与 Python 3.9 兼容检查通过")
 PY
 
 if ! "$PYTHON_BIN" -I -S -c 'import sys; sys.path.insert(0, "scripts"); import models' </dev/null; then
@@ -416,36 +452,50 @@ if ! "$PYTHON_BIN" -I -S -c 'import sys; sys.path.insert(0, "scripts"); import m
 fi
 echo "OK: scripts/models.py 在 -I -S 下仅依赖标准库"
 
-echo "=== 7. 规则同步与辅助脚本语法检查 ==="
-bash -n scripts/sync-agent-rules.sh
+echo "=== 7. 辅助脚本语法检查 ==="
 bash -n scripts/check.sh
-echo "OK: scripts/sync-agent-rules.sh 与 scripts/check.sh 语法合法"
+echo "OK: scripts/check.sh 语法合法"
 
 # 7b. 安装清单与生成文件一致性：根 AGENTS.md 必须等于 base + profile 的合成结果，
-# 清单必须是合法 JSON 且声明了必需字段；只读检查，不写用户目录。
+# 清单必须是合法 JSON 且声明了三宿主入口与 Antigravity 技能链接；只读检查，不写用户目录。
 "$PYTHON_BIN" - <<'PY_MANIFEST'
-import json, sys
+import sys
 
-with open("scripts/sync-manifest.json", encoding="utf-8") as handle:
-    manifest = json.load(handle)
-rules = manifest.get("rules", {})
-compose = rules.get("compose", {})
-if manifest.get("version") != 2 or not {"base", "target", "entry"} <= set(compose):
-    print("Error: sync-manifest.json 需要 version=2 与 rules.compose.base/target/entry", file=sys.stderr)
+sys.path.insert(0, "scripts")
+import install
+
+EXPECTED_ENTRIES = {
+    "dsh": "~/.dsh/AGENTS.md",
+    "antigravity": "~/.gemini/config/AGENTS.md",
+    "opencode": "~/.config/opencode/AGENTS.md",
+}
+EXPECTED_SKILLS = {"easydev", "easyagy", "easyresearch"}
+
+
+def fail(message):
+    print(f"Error: {message}", file=sys.stderr)
     sys.exit(1)
-if "hosts" in rules or compose.get("entry") != "~/.dsh/AGENTS.md":
-    print("Error: sync-manifest.json 只允许 DSH 规则入口 ~/.dsh/AGENTS.md", file=sys.stderr)
-    sys.exit(1)
-for name, spec in manifest.get("skills", {}).items():
-    if "links" in spec:
-        print(f"Error: 技能 {name} 不应再声明其它宿主软链", file=sys.stderr)
-        sys.exit(1)
-print("OK: sync-manifest.json 合法，仅声明 DSH 入口与共享技能")
+
+
+manifest = install.load_manifest("scripts")
+compose = manifest["rules"]["compose"]
+if compose["entries"] != EXPECTED_ENTRIES:
+    fail("rules.compose.entries 必须恰为 dsh/antigravity/opencode 三个规则入口")
+skills = manifest["skills"]
+if set(skills) != EXPECTED_SKILLS:
+    fail(f"skills 必须恰为 {sorted(EXPECTED_SKILLS)}")
+for name, spec in skills.items():
+    expected_link = f"~/.gemini/config/skills/{name}"
+    if spec["links"] != [expected_link]:
+        fail(f"技能 {name} 的 links 必须恰为 Antigravity 入口 {expected_link}")
+print("OK: sync-manifest.json 合法，声明三宿主规则入口与 Antigravity 技能链接")
 PY_MANIFEST
 composed_tmp="$(mktemp "${TMPDIR:-/tmp}/agents-composed.XXXXXX")"
+trap 'rm -f -- "$composed_tmp"' EXIT
 "$PYTHON_BIN" scripts/install.py --compose > "$composed_tmp"
 diff -u AGENTS.md "$composed_tmp"
 rm -f -- "$composed_tmp"
+trap - EXIT
 echo "OK: AGENTS.md 与 agent-rules/base.md + profiles/default.md 合成结果一致"
 
 # 7c. 许可协议原文完整性校验：确保根 LICENSE 与随技能分发的 easyresearch/LICENSE 均为官方 Apache-2.0 原文。
@@ -467,26 +517,20 @@ for path in ("LICENSE", "easyresearch/LICENSE"):
 print("OK: LICENSE 与 easyresearch/LICENSE 均为官方 Apache-2.0 原文")
 PY_LICENSE
 
-echo "=== 8. DSH 单宿主边界 ==="
-for stale_host_path in agent-rules/antigravity.md agent-hooks/antigravity agent-hooks/pi; do
-  if [ -e "$stale_host_path" ]; then
-    echo "Error: 仍保留其它宿主适配文件：$stale_host_path" >&2
-    exit 1
-  fi
-done
-echo "OK: 未保留其它宿主适配文件"
-
 echo "=== 9. 边界与预算一致性检查 ==="
 "$PYTHON_BIN" - <<'PY'
 import glob, re, sys
 
 errors = []
-CN = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
 
 
 def read(path):
-    with open(path, encoding="utf-8") as f:
-        return f.read()
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+    except (OSError, UnicodeDecodeError) as error:
+        print(f"Error: 无法读取 {path}: {error}", file=sys.stderr)
+        sys.exit(1)
 
 
 def extract(pattern, text, label):
@@ -494,8 +538,7 @@ def extract(pattern, text, label):
     if not m:
         errors.append(f"无法从 {label} 提取修复次数上限（措辞变了就同步更新本门禁）")
         return None
-    raw = m.group(1)
-    return int(raw) if raw.isdigit() else CN.get(raw)
+    return int(m.group(1))
 
 
 limits = {
@@ -640,11 +683,9 @@ PY
 
 echo "=== 10. 规则文档总量棘轮 ==="
 # 范围只含 SKILL.md 与 references/*.md（运行时实际下发的规则正文）；维护材料与 README 不计。
-# AGENTS.md 每轮都进上下文，单设棘轮：合成体逐个校验（AGENTS.md、base+每份 profile、其余 always_on 附加规则）。
-# 2.27.0 由 54000 上调至 54200；2.30.0 去重后实测 51757 B（对 51900 余 143 B）；2.37.0 实测 55035 B；2.38.0 去重、拆分角色/审计专档并补全兜底后实测 55138 B，维持 55200 上限。
+# AGENTS.md 每轮都进上下文，单设棘轮：合成体逐个校验（AGENTS.md、base+每份 profile）。
 # MAX_TOTAL 只是库存总量兜底（整仓文件相加）；真正管住“开发其他项目时的上下文”的是下面按场景计量的闭包预算。
 MAX_TOTAL=55200
-# 2.29.0 由 11000 下调至 7200；2.30.0 实测 6796 B（base.md 4393 + profile 2301 + 生成头）。下次新增仍须先删减同等篇幅。
 AGENTS_MAX=6900
 TOTAL=$(cat easydev/SKILL.md easydev/references/*.md | tr -d '\r' | wc -c | tr -d ' ')
 echo "规则文档总字节: $TOTAL (棘轮上限: $MAX_TOTAL)"
@@ -737,38 +778,63 @@ for profile in agent-rules/profiles/*.md; do
     exit 1
   fi
 done
-# 其余 always_on 附加规则不参与合成但同样下发，逐个查同一上限。
-for extra in agent-rules/*.md; do
-  [ -f "$extra" ] || continue
-  case "$extra" in agent-rules/base.md) continue ;; esac
-  EXTRA_BYTES=$(cat "$extra" | tr -d '\r' | wc -c | tr -d ' ')
-  echo "常驻规则字节: $extra $EXTRA_BYTES (棘轮上限: $AGENTS_MAX)"
-  if [ "$EXTRA_BYTES" -gt "$AGENTS_MAX" ]; then
-    echo "Error: $extra 超过常驻棘轮 ($EXTRA_BYTES > $AGENTS_MAX)；先删减同等篇幅再新增，或显式调整 AGENTS_MAX。" >&2
-    exit 1
-  fi
-done
-if ! grep -q "规则总账 ≤ ${MAX_TOTAL} B" easydev/assets/easydev-mindmap.svg \
-  || ! grep -q "L0 入口 SKILL.md ≤ ${EASYDEV_MAX_SIZE} B" easydev/assets/easydev-mindmap.svg \
-  || ! grep -q "入口 ≤ ${EASYDEV_MAX_SIZE} B" easydev/assets/easydev-mindmap.svg; then
-  echo "Error: easydev/assets/easydev-mindmap.svg 的规则上限与 scripts/check.sh (${EASYDEV_MAX_SIZE} / ${MAX_TOTAL}) 不一致" >&2
-  exit 1
-fi
-if ! grep -q "≤${EASYDEV_MAX_SIZE} 字节" easydev/README.md \
-  || ! grep -q "≤ ${EASYDEV_MAX_SIZE} B" easydev/README.md; then
-  echo "Error: easydev/README.md 的入口上限与 scripts/check.sh (${EASYDEV_MAX_SIZE} B) 不一致" >&2
-  exit 1
-fi
 # 只需全文记录过当前上限，不要求每个版本段重复：否则下次不发版扩容的常规发版会因本段无数字而自锁。
 for cap in "$EASYDEV_MAX_SIZE" "$MAX_TOTAL"; do
   if ! grep -Eq "(^|[^0-9])${cap}([^0-9]|$)" easydev/CHANGELOG.md; then
-    echo "Error: easydev/CHANGELOG.md 未记录当前上限 ${cap}（脑图要求「扩容须记 CHANGELOG」）" >&2
+    echo "Error: easydev/CHANGELOG.md 未记录当前上限 ${cap}（扩容须记 CHANGELOG）" >&2
     exit 1
   fi
 done
-echo "OK: 规则文档总量未超棘轮，常驻规则与脑图/README/CHANGELOG 上限一致 ($TOTAL ≤ ${MAX_TOTAL}、AGENTS.md 与合成体 ≤ ${AGENTS_MAX})"
+echo "OK: 规则文档总量未超棘轮，常驻规则与 CHANGELOG 当前上限记录一致 ($TOTAL ≤ ${MAX_TOTAL}、AGENTS.md 与合成体 ≤ ${AGENTS_MAX})"
 
 echo "=== 11. Agent Hooks、账本、安装器、easyagy、easydev 与基准 CLI 测试 ==="
-PYTHONDONTWRITEBYTECODE=1 "$PYTHON_BIN" -m pytest agent-hooks/test_check_command.py agent-hooks/test_codebase_map.py scripts/test_ledger.py scripts/test_install.py bench/test_bench.py bench/test_research.py easyagy/tests/test_easyagy.py easydev/tests/test_skill_version.py easydev/tests/test_models_config.py </dev/null
+"$PYTHON_BIN" - <<'PY_TESTS'
+import os
+import subprocess
+import sys
+
+registered = {
+    "agent-hooks/test_check_command.py",
+    "agent-hooks/test_codebase_map.py",
+    "scripts/test_ledger.py",
+    "scripts/test_install.py",
+    "bench/test_bench.py",
+    "easyagy/tests/test_easyagy.py",
+    "easydev/tests/test_skill_version.py",
+    "easydev/tests/test_models_config.py",
+}
+proc = subprocess.run(
+    [
+        "git",
+        "ls-files",
+        "--cached",
+        "--others",
+        "--exclude-standard",
+        "*test_*.py",
+        "*_test.py",
+    ],
+    capture_output=True,
+    text=True,
+    check=False,
+)
+if proc.returncode != 0:
+    print(f"Error: 无法枚举测试文件：{proc.stderr.strip()}", file=sys.stderr)
+    sys.exit(1)
+found = {
+    path
+    for path in proc.stdout.splitlines()
+    if os.path.isfile(path) and not path.startswith("bench/tasks/")
+}
+if found != registered:
+    missing = sorted(registered - found)
+    extra = sorted(found - registered)
+    print(
+        f"Error: §11 测试套件登记与仓库测试文件不一致；缺失 {missing}，未登记 {extra}",
+        file=sys.stderr,
+    )
+    sys.exit(1)
+print("OK: §11 测试文件集合与显式登记套件完全一致")
+PY_TESTS
+PYTHONDONTWRITEBYTECODE=1 "$PYTHON_BIN" -m pytest agent-hooks/test_check_command.py agent-hooks/test_codebase_map.py scripts/test_ledger.py scripts/test_install.py bench/test_bench.py easyagy/tests/test_easyagy.py easydev/tests/test_skill_version.py easydev/tests/test_models_config.py </dev/null
 
 echo "=== 全部自动化门禁检查通过 ==="

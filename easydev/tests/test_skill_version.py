@@ -137,6 +137,37 @@ def extract(path: Path) -> subprocess.CompletedProcess:
     )
 
 
+def validate(path: Path) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [sys.executable, str(EXTRACTOR), "--validate", str(path)],
+        stdin=subprocess.DEVNULL,
+        text=True,
+        capture_output=True,
+        check=False,
+        timeout=30,
+    )
+
+
+FULL_SKILL = """---
+name: easydev
+description: 演示技能。
+license: Apache-2.0
+compatibility: 任意宿主
+allowed-tools: Read Grep
+metadata:
+  version: "0.14.5"
+---
+正文
+"""
+
+
+def write_skill(base: Path, content: str, name: str = "easydev") -> Path:
+    path = base / name / "SKILL.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8")
+    return path
+
+
 @pytest.mark.parametrize(
     "fixture",
     ["valid.md", "description-version.md", "commented-block.md", "top-level-comment.md", "value-comment.md"],
@@ -191,4 +222,96 @@ def test_yaml_runtime_errors_are_rejected_cleanly(tmp_path: Path, fixture: str) 
     assert proc.returncode != 0
     assert proc.stdout == ""
     assert "Error:" in proc.stderr, proc.stderr
+    assert "Traceback" not in proc.stderr, proc.stderr
+
+
+def test_validate_accepts_agent_skills_frontmatter(tmp_path: Path) -> None:
+    proc = validate(write_skill(tmp_path, FULL_SKILL))
+    assert proc.returncode == 0, proc.stderr
+    assert "description 长度: 5 字符 (上限 1024)" in proc.stdout
+    assert "frontmatter 校验通过" in proc.stdout
+    assert "metadata.version = 0.14.5" in proc.stdout
+
+
+@pytest.mark.parametrize(
+    "content, message",
+    [
+        (
+            FULL_SKILL.replace(
+                "license: Apache-2.0\n", "license: Apache-2.0\nhost: dsh\n"
+            ),
+            "未知顶层字段",
+        ),
+        (FULL_SKILL.replace("name: easydev", "name: easyagy"), "name 必须为 easydev"),
+        (FULL_SKILL.replace("description: 演示技能。\n", ""), "缺少非空 description"),
+        (FULL_SKILL.replace("description: 演示技能。", 'description: ""'), "缺少非空 description"),
+        (
+            FULL_SKILL.replace("description: 演示技能。", "description: " + "x" * 1025),
+            "description 长度不合规",
+        ),
+        (
+            FULL_SKILL.replace('metadata:\n  version: "0.14.5"\n', ""),
+            "缺少 metadata 映射",
+        ),
+        (
+            FULL_SKILL.replace('metadata:\n  version: "0.14.5"\n', "metadata: 文本\n"),
+            "缺少 metadata 映射",
+        ),
+        (
+            FULL_SKILL.replace(
+                'metadata:\n  version: "0.14.5"\n', "metadata:\n  category: skill\n"
+            ),
+            "metadata.version",
+        ),
+        (FULL_SKILL.replace('version: "0.14.5"', 'version: "0.14"'), "metadata.version"),
+        (FULL_SKILL.replace('version: "0.14.5"', 'version: "v0.14.5"'), "metadata.version"),
+        ("---\n- 列表\n---\n", "必须是 YAML 映射"),
+    ],
+    ids=[
+        "unknown-top-level-key",
+        "name-must-match-directory",
+        "missing-description",
+        "empty-description",
+        "description-too-long",
+        "missing-metadata",
+        "metadata-not-mapping",
+        "missing-version",
+        "version-not-x-y-z",
+        "version-with-prefix",
+        "frontmatter-not-mapping",
+    ],
+)
+def test_validate_rejects_invalid_frontmatter(
+    tmp_path: Path, content: str, message: str
+) -> None:
+    proc = validate(write_skill(tmp_path, content))
+    assert proc.returncode != 0
+    assert proc.stdout == ""
+    assert message in proc.stderr, proc.stderr
+    assert "Traceback" not in proc.stderr, proc.stderr
+
+
+def test_validate_description_length_boundary(tmp_path: Path) -> None:
+    exact = validate(
+        write_skill(
+            tmp_path / "exact",
+            FULL_SKILL.replace("description: 演示技能。", "description: " + "x" * 1024),
+        )
+    )
+    assert exact.returncode == 0, exact.stderr
+    over = validate(
+        write_skill(
+            tmp_path / "over",
+            FULL_SKILL.replace("description: 演示技能。", "description: " + "x" * 1025),
+        )
+    )
+    assert over.returncode != 0
+    assert "description 长度不合规" in over.stderr, over.stderr
+
+
+def test_validate_rejects_duplicate_keys(tmp_path: Path) -> None:
+    proc = validate(write_skill(tmp_path, FIXTURES["duplicate-version.md"]))
+    assert proc.returncode != 0
+    assert proc.stdout == ""
+    assert "重复键" in proc.stderr, proc.stderr
     assert "Traceback" not in proc.stderr, proc.stderr

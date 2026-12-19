@@ -26,10 +26,16 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Deque, Dict, List, Optional
+from typing import Any, Deque, Dict, List, Optional, Tuple
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - non-POSIX exits cleanly in preflight
+    fcntl = None  # type: ignore
 
 HERE = Path(__file__).resolve().parent
 SKILL_ROOT = HERE.parent
@@ -42,7 +48,13 @@ EXIT_RESULT_ERROR = 3
 EXIT_TIMEOUT = 124
 
 EFFORTS = ("none", "low", "medium", "high", "xhigh", "max")
-EFFORT_SUFFIXES = ("low", "medium", "high", "xhigh", "max")
+EFFORT_SUFFIXES = ("none", "low", "medium", "high", "xhigh", "max")
+
+RESULT_DRAIN_SECONDS = 3.0
+RESULT_STOP_GRACE_SECONDS = 2.0
+RESULT_KILL_WAIT_SECONDS = 1.0
+RESULT_REAP_WAIT_SECONDS = 0.5
+RESULT_READER_JOIN_SECONDS = 0.5
 
 # Environment names passed to agy: an explicit whitelist, never inherited.
 _POSIX_ENV_NAMES = (
@@ -71,6 +83,7 @@ EASYAGY_FIELDS = (
     "mode",
     "model",
     "effort",
+    "resumed_from",
     "started_at",
     "ended_at",
     "duration_seconds",
@@ -136,6 +149,7 @@ _MAX_TIMEOUT_NS = min(
 _MISSING = object()
 _STDOUT_EOF = object()
 _STDOUT_ERROR = object()
+_SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
 
 
 class _UsageError(Exception):
@@ -236,8 +250,41 @@ def _json_text(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
 
 
+def _sanitize_json_value(value: Any) -> Tuple[Any, bool, bool]:
+    """Replace non-finite floats with None and lone surrogates with U+FFFD."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return None, True, False
+    if isinstance(value, str):
+        if _SURROGATE_RE.search(value):
+            return _SURROGATE_RE.sub("\ufffd", value), False, True
+        return value, False, False
+    if isinstance(value, list):
+        clean_items = []
+        had_nonfinite = False
+        had_surrogate = False
+        for item in value:
+            clean, nonfinite, surrogate = _sanitize_json_value(item)
+            clean_items.append(clean)
+            had_nonfinite = had_nonfinite or nonfinite
+            had_surrogate = had_surrogate or surrogate
+        return clean_items, had_nonfinite, had_surrogate
+    if isinstance(value, dict):
+        clean_dict = {}
+        had_nonfinite = False
+        had_surrogate = False
+        for key, item in value.items():
+            clean_key, key_nonfinite, key_surrogate = _sanitize_json_value(key)
+            clean_item, item_nonfinite, item_surrogate = _sanitize_json_value(item)
+            clean_dict[clean_key] = clean_item
+            had_nonfinite = had_nonfinite or key_nonfinite or item_nonfinite
+            had_surrogate = had_surrogate or key_surrogate or item_surrogate
+        return clean_dict, had_nonfinite, had_surrogate
+    return value, False, False
+
+
 def _json_bytes(value: Any) -> bytes:
-    return _json_text(value).encode("utf-8")
+    clean, _, _ = _sanitize_json_value(value)
+    return _json_text(clean).encode("utf-8")
 
 
 def _build_command(
@@ -265,6 +312,8 @@ def _build_command(
         cmd.extend(["--model", args.model])
     if args.effort:
         cmd.extend(["--effort", args.effort])
+    if args.resume_conversation:
+        cmd.extend(["--resume", args.resume_conversation])
     return cmd
 
 
@@ -294,7 +343,9 @@ def _group_alive(pgid: int) -> bool:
     except OSError:
         # EPERM is reported for a group whose only member is a zombie leader on
         # macOS; the caller reaps the leader before probing. Other errors are
-        # treated conservatively as "possibly alive".
+        # treated conservatively as "possibly alive". bench/run_bench.py's
+        # group_alive makes the opposite EPERM choice for its own cleanup; the
+        # two scripts are distributed independently and must not be merged.
         return True
     return True
 
@@ -318,8 +369,13 @@ def _signal_group(state: Dict[str, Any], sig: int) -> bool:
     return True
 
 
-def _stop_process(state: Dict[str, Any], grace: float = 5.0) -> None:
-    """Terminate the agy process group with TERM once, then KILL once."""
+def _stop_process(
+    state: Dict[str, Any], grace: float = 5.0, kill_wait: float = 5.0
+) -> None:
+    """Terminate the agy process group with TERM once, then KILL once.
+
+    grace bounds the TERM wait and kill_wait bounds the wait after SIGKILL.
+    """
     pgid = state.get("pgid")
     if pgid is None or state.get("group_gone"):
         return
@@ -367,7 +423,7 @@ def _stop_process(state: Dict[str, Any], grace: float = 5.0) -> None:
         if state.get("group_gone"):
             return
 
-    hard_deadline = time.monotonic() + 5.0
+    hard_deadline = time.monotonic() + max(0.0, kill_wait)
     while True:
         if proc is not None and proc.returncode is None:
             try:
@@ -481,6 +537,7 @@ def _require_secure_dir_support() -> None:
     needed = (os.open, os.stat, os.unlink, os.rename, os.link)
     supported = (
         os.name == "posix"
+        and fcntl is not None
         and hasattr(os, "geteuid")
         and hasattr(os, "fchmod")
         and all(
@@ -583,6 +640,16 @@ def _prepare_run_dir(requested: Optional[str]):
                 raise _RunDirError(
                     "--run-dir changed while it was being validated: %s" % path
                 )
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise _RunDirError(
+                "--run-dir is already locked by another run: %s" % path
+            )
+        except OSError as exc:
+            raise _RunDirError(
+                "cannot lock run directory %s: %s" % (path, exc)
+            )
         try:
             entries = os.listdir(fd)
         except OSError as exc:
@@ -802,6 +869,7 @@ def _new_state(
         "mode": args.mode,
         "model": args.model,
         "effort": args.effort,
+        "resumed_from": args.resume_conversation,
         "timeout": _normalise_duration(args.timeout),
         "grace": _normalise_duration(args.grace),
         "heartbeat": _normalise_duration(args.heartbeat),
@@ -858,6 +926,7 @@ def _new_state(
         "conversation_id": None,
         "non_string_cid_warned": False,
         "last_usage": None,
+        "result_structured_nonfinite": False,
         "stderr_tail": deque(maxlen=30),
         "stderr_lock": threading.Lock(),
         "stdout_complete": False,
@@ -994,7 +1063,13 @@ def _observe_init(obj: Dict[str, Any], state: Dict[str, Any]) -> None:
     )
 
 
-def _observe_result(obj: Dict[str, Any], state: Dict[str, Any], start: float) -> None:
+def _observe_result(
+    obj: Dict[str, Any],
+    state: Dict[str, Any],
+    start: float,
+    structured_nonfinite: bool = False,
+) -> None:
+    state["result_structured_nonfinite"] = bool(structured_nonfinite)
     if state["result"] is not None:
         _warn(state, "multiple result events; last one wins")
     payload = obj.get("result")
@@ -1105,6 +1180,13 @@ _SCHEMA_TYPES = {
 
 def _reject_json_constant(token: str):
     raise ValueError("non-finite JSON constant: %s" % token)
+
+
+def _parse_finite_float(token: str) -> float:
+    value = float(token)
+    if not math.isfinite(value):
+        raise ValueError("non-finite JSON number: %s" % token)
+    return value
 
 
 def _json_type_name(value: Any) -> str:
@@ -1318,6 +1400,7 @@ def execute(proc: subprocess.Popen, state: Dict[str, Any]) -> None:
     last_event = start
     last_step_text: Optional[str] = None
     next_stall = start + stall_after_s if stall_after_s > 0 else None
+    result_deadline: Optional[float] = None
     stderr_fh = state.get("stderr_fh")
     # shortcut: unbounded queue/readline/artifact files, upgrade if untrusted providers can flood output
     out_q: "queue.Queue[object]" = queue.Queue()
@@ -1394,8 +1477,28 @@ def execute(proc: subprocess.Popen, state: Dict[str, Any]) -> None:
                 % type(obj).__name__,
             )
             return False
-        _note_conversation_id(state, obj.get("conversation_id", _MISSING))
+        raw_result = obj.get("result")
+        structured_nonfinite = False
+        if isinstance(raw_result, dict):
+            _, structured_nonfinite, _ = _sanitize_json_value(
+                raw_result.get("structured_output")
+            )
+        obj, had_nonfinite, had_surrogate = _sanitize_json_value(obj)
         event = obj.get("event")
+        if had_surrogate:
+            _warn(
+                state,
+                "replaced lone UTF-16 surrogate(s) with U+FFFD in %s event"
+                % (event or "unknown"),
+            )
+        if had_nonfinite and event != "result":
+            _warn(
+                state,
+                "ignored %s event with non-finite float (overflow)"
+                % (event or "unknown"),
+            )
+            return False
+        _note_conversation_id(state, obj.get("conversation_id", _MISSING))
         if event == "init":
             _observe_init(obj, state)
         elif event == "step_update":
@@ -1428,7 +1531,13 @@ def execute(proc: subprocess.Popen, state: Dict[str, Any]) -> None:
                 )
                 last_step_text = description
         elif event == "result":
-            _observe_result(obj, state, start)
+            if had_nonfinite:
+                _warn(
+                    state,
+                    "result event contained non-finite float (overflow); "
+                    "replaced with null",
+                )
+            _observe_result(obj, state, start, structured_nonfinite)
         return True
 
     out_thread = threading.Thread(
@@ -1476,10 +1585,15 @@ def execute(proc: subprocess.Popen, state: Dict[str, Any]) -> None:
             next_stall = now + stall_after_s
 
     def next_wait(now: float) -> float:
-        waits = [next_heartbeat - now, deadline - now]
+        waits = [next_heartbeat - now, effective_deadline() - now]
         if next_stall is not None:
             waits.append(next_stall - now)
         return max(0.0, min(waits))
+
+    def effective_deadline() -> float:
+        if result_deadline is not None:
+            return min(deadline, result_deadline)
+        return deadline
 
     def mark_deadline_exceeded() -> None:
         if state["result"] is not None:
@@ -1487,15 +1601,25 @@ def execute(proc: subprocess.Popen, state: Dict[str, Any]) -> None:
         else:
             state["timed_out"] = True
 
+    def stop_after_deadline() -> None:
+        if state["killed_after_result"]:
+            _stop_process(
+                state,
+                grace=RESULT_STOP_GRACE_SECONDS,
+                kill_wait=RESULT_KILL_WAIT_SECONDS,
+            )
+        else:
+            _stop_process(state)
+
     while True:
         now = time.monotonic()
-        if now >= deadline:
+        if now >= effective_deadline():
             break
         try:
             line = out_q.get(timeout=next_wait(now))
         except queue.Empty:
             now = time.monotonic()
-            if now >= deadline:
+            if now >= effective_deadline():
                 break
             report_due(now)
             continue
@@ -1507,12 +1631,16 @@ def execute(proc: subprocess.Popen, state: Dict[str, Any]) -> None:
             # waiting silently for the full deadline.
             if state["result"] is not None:
                 state["killed_after_result"] = True
-            _stop_process(state)
+            stop_after_deadline()
             return
         if handle_line(line):
             last_event = time.monotonic()
             if stall_after_s > 0:
                 next_stall = last_event + stall_after_s
+            if result_deadline is None and state["result"] is not None:
+                result_deadline = min(
+                    deadline, time.monotonic() + RESULT_DRAIN_SECONDS
+                )
         if state["fatal_error"] is not None:
             break
         report_due(time.monotonic())
@@ -1523,9 +1651,9 @@ def execute(proc: subprocess.Popen, state: Dict[str, Any]) -> None:
         # stdout closed; keep reporting progress while waiting for the child.
         while proc.poll() is None:
             now = time.monotonic()
-            if now >= deadline:
+            if now >= effective_deadline():
                 mark_deadline_exceeded()
-                _stop_process(state)
+                stop_after_deadline()
                 return
             report_due(now)
             now = time.monotonic()
@@ -1536,17 +1664,26 @@ def execute(proc: subprocess.Popen, state: Dict[str, Any]) -> None:
     else:
         # The deadline was reached while stdout was still open.
         mark_deadline_exceeded()
-        _stop_process(state)
+        stop_after_deadline()
 
 
 def _shutdown_child(state: Dict[str, Any]) -> None:
+    fast_stop = bool(state.get("killed_after_result"))
+    reader_timeout = RESULT_READER_JOIN_SECONDS if fast_stop else 1.0
     proc = state.get("proc")
     if proc is None:
-        _join_readers(state)
+        _join_readers(state, timeout=reader_timeout)
         return
     try:
         try:
-            _stop_process(state)
+            if fast_stop:
+                _stop_process(
+                    state,
+                    grace=RESULT_STOP_GRACE_SECONDS,
+                    kill_wait=RESULT_KILL_WAIT_SECONDS,
+                )
+            else:
+                _stop_process(state)
         except BaseException as exc:
             if state["internal_error"] is None:
                 state["internal_error"] = (
@@ -1556,7 +1693,11 @@ def _shutdown_child(state: Dict[str, Any]) -> None:
         try:
             if proc.returncode is None:
                 try:
-                    proc.wait(timeout=5)
+                    proc.wait(
+                        timeout=(
+                            RESULT_REAP_WAIT_SECONDS if fast_stop else 5.0
+                        )
+                    )
                 except subprocess.TimeoutExpired:
                     proc.poll()
         except BaseException as exc:
@@ -1569,7 +1710,7 @@ def _shutdown_child(state: Dict[str, Any]) -> None:
         state["exit_code"] = (
             proc.returncode if isinstance(proc.returncode, int) else -1
         )
-        _join_readers(state)
+        _join_readers(state, timeout=reader_timeout)
 
 
 def _close_events(state: Dict[str, Any]) -> None:
@@ -1804,6 +1945,10 @@ def _finalize(state: Dict[str, Any]) -> int:
             schema_errors = _schema_errors(
                 structured_output, state.get("schema")
             )
+            if state.get("result_structured_nonfinite"):
+                schema_errors.append(
+                    "$: structured_output contained non-finite float"
+                )
             structured_valid = not schema_errors
             if schema_errors:
                 detail = "; ".join(schema_errors[:5])
@@ -1940,11 +2085,21 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--model",
-        help="agy model family without an effort suffix (no NUL, must not "
-        "start with '-'); use --effort for the reasoning level; "
+        help="agy model family without an effort suffix (no NUL, whitespace, "
+        "or Cc/Cf control characters; must not start with '-'); use --effort "
+        "for the reasoning level; "
         "omitted = agy default",
     )
     parser.add_argument("--effort", choices=EFFORTS, help="agy reasoning effort")
+    parser.add_argument(
+        "--resume-conversation",
+        metavar="ID",
+        default=None,
+        help="resume an existing agy conversation (requires agy >= 1.6.0); "
+        "still requires a new --run-dir; the brief is the follow-up "
+        "instruction; this combination has not been exercised against the "
+        "real paid CLI",
+    )
     parser.add_argument(
         "--timeout",
         default="15m",
@@ -2126,11 +2281,61 @@ def main(argv: Optional[List[str]] = None) -> int:
         if args.model.startswith("-"):
             print("easyagy: --model must not start with '-'", file=sys.stderr)
             return EXIT_USAGE
-        if args.model.endswith(tuple("-" + suffix for suffix in EFFORT_SUFFIXES)):
+        if any(
+            ch.isspace() or unicodedata.category(ch) in ("Cc", "Cf")
+            for ch in args.model
+        ):
+            print(
+                "easyagy: --model must not contain whitespace or control "
+                "characters",
+                file=sys.stderr,
+            )
+            return EXIT_USAGE
+        if args.model.lower().endswith(
+            tuple("-" + suffix for suffix in EFFORT_SUFFIXES)
+        ):
             print(
                 "easyagy: --model must not include an effort suffix "
-                "(-low/-medium/-high/-xhigh/-max); pass the base model family "
-                "and use --effort instead",
+                "(-none/-low/-medium/-high/-xhigh/-max); pass the base model "
+                "family and use --effort instead",
+                file=sys.stderr,
+            )
+            return EXIT_USAGE
+    if args.resume_conversation is not None:
+        resume_id = args.resume_conversation
+        if not resume_id:
+            print(
+                "easyagy: --resume-conversation must not be empty",
+                file=sys.stderr,
+            )
+            return EXIT_USAGE
+        if "\x00" in resume_id:
+            print(
+                "easyagy: --resume-conversation must not contain a NUL byte",
+                file=sys.stderr,
+            )
+            return EXIT_USAGE
+        if resume_id.startswith("-"):
+            print(
+                "easyagy: --resume-conversation must not start with '-'",
+                file=sys.stderr,
+            )
+            return EXIT_USAGE
+        if any(
+            ch.isspace() or unicodedata.category(ch) in ("Cc", "Cf")
+            for ch in resume_id
+        ):
+            print(
+                "easyagy: --resume-conversation must not contain whitespace "
+                "or control characters",
+                file=sys.stderr,
+            )
+            return EXIT_USAGE
+        resume_bytes = _utf8_length(resume_id)
+        if resume_bytes > 256:
+            print(
+                "easyagy: --resume-conversation is too large: %d bytes UTF-8 "
+                "(limit 256 bytes)" % resume_bytes,
                 file=sys.stderr,
             )
             return EXIT_USAGE
@@ -2196,6 +2401,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         schema = json.loads(
             schema_path.read_text(encoding="utf-8"),
             parse_constant=_reject_json_constant,
+            parse_float=_parse_finite_float,
         )
     except (OSError, UnicodeDecodeError, ValueError, RecursionError) as exc:
         print(
@@ -2272,9 +2478,14 @@ def main(argv: Optional[List[str]] = None) -> int:
                 state["events_fh"] = _open_text_file_new(dirfd, "events.ndjson")
                 state["stderr_fh"] = _open_text_file_new(dirfd, "stderr.log")
                 _create_text_file(dirfd, "meta.json", _json_text(state["meta"]))
+                resume_suffix = (
+                    " resume=%s" % args.resume_conversation
+                    if args.resume_conversation
+                    else ""
+                )
                 say(
                     "[easyagy] START mode=%s model=%s effort=%s timeout=%s grace=%s "
-                    "allow_credits=%s"
+                    "allow_credits=%s%s"
                     % (
                         args.mode,
                         args.model or "agy-default",
@@ -2282,6 +2493,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                         _normalise_duration(args.timeout),
                         _normalise_duration(args.grace),
                         str(bool(args.allow_credits)).lower(),
+                        resume_suffix,
                     )
                 )
                 say("[easyagy] run_dir=%s" % run_dir)

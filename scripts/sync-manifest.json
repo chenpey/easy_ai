@@ -4,7 +4,11 @@
     "compose": {
       "base": "agent-rules/base.md",
       "target": "~/.config/agent-rules/AGENTS.md",
-      "entry": "~/.dsh/AGENTS.md"
+      "entries": {
+        "dsh": "~/.dsh/AGENTS.md",
+        "antigravity": "~/.gemini/config/AGENTS.md",
+        "opencode": "~/.config/opencode/AGENTS.md"
+      }
     },
     "shared": [
       {
@@ -21,17 +25,20 @@
     "easydev": {
       "source": "easydev",
       "include": ["SKILL.md", "references", "scripts"],
-      "target": "~/.agents/skills/easydev"
+      "target": "~/.agents/skills/easydev",
+      "links": ["~/.gemini/config/skills/easydev"]
     },
     "easyagy": {
       "source": "easyagy",
       "include": ["SKILL.md", "scripts", "assets"],
-      "target": "~/.agents/skills/easyagy"
+      "target": "~/.agents/skills/easyagy",
+      "links": ["~/.gemini/config/skills/easyagy"]
     },
     "easyresearch": {
       "source": "easyresearch",
       "include": ["SKILL.md", "LICENSE"],
-      "target": "~/.agents/skills/easyresearch"
+      "target": "~/.agents/skills/easyresearch",
+      "links": ["~/.gemini/config/skills/easyresearch"]
     }
   }
 }

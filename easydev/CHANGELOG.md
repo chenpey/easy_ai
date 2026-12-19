@@ -6,11 +6,13 @@
 
 当前未提交工作树记录；正式发版时再确定版本号与日期，2.39.0 及更早条目保持历史原样。
 
+- **深度审计修复（2026-12-19）**：安装器状态/清单严格校验、技能树 containment、回滚前置、参数互斥与中途失败自动回滚；命令守卫补齐 eval/busybox/fish/find-exec 递归、工具分类 fail-closed、凭据花括号/软链 realpath、timeout 三态、git branch 强删与 6s 预算/请求级缓存；easyagy 增加非有限数/孤代理保行净化、run-dir flock、result 后收尾上界、`--resume-conversation`、fake settings 契约与模型后缀校验；bench 对称计量、passed 基线/`--baseline`/共同任务交集与薄 check 加固；ledger issue 归一/严格 schema、gate/design 计数规程与 standalone 映射校准；check.sh 收口静默放行、§4/§7b/§11 单源与 py39 静态门禁。规则总账维持 55200 B 不扩容，实测 54946 B。
 - **守卫等价形态**（`agent-hooks/check_command.py`）：补齐 shell 控制关键字/`case` 标签/函数定义头、所有命令的 `.env` 输入重定向、`doas`/`su`/`stdbuf`/`setsid` 包装及取值选项、相对凭据目录、`python -m ...ledger extend` 识别；git 提交扫描失败改成明确 `git.commit_scan_failed` deny；deny 提前返回也保留管道 `</dev/null` 提示；heredoc 同名正文不再误导修复位置；豁免审计日志对疑似凭据/高熵值掩码；临时根不再信任任意 `TMPDIR`。
 - **守卫判断边界续修**（`agent-hooks/check_command.py`）：`case` 模式标签支持粘连关键字、转义、进程替换、extglob、前导 `(`、后续分支与跨行 extglob 模式，复合体 stdin 继承覆盖体内命令且只认 closer 首段；`sudo`/`env`/`xargs` 短选项簇、`env -S` 专用静态 argv 解析（含注释/`\c` 终止与 ANSI-C 解码）、`env -`/`--` 与选项值解析、未知 Python 长选项识别补齐；语句切分不再把注释内分隔符或单词 `[...]` 当分隔符并保留 `[[ ]]` 条件体；审计日志改为引号感知分词并对命中高熵的路径整值脱敏（含 `cwd`），相对凭据目录与内联代码裸 `.ssh` 触发确认；新增 `wrapper.env_split_unparsed` 受保护 force_ask，管道未解析 env -S 仍保留 `</dev/null` 提示。
 - **安装、账本与 CI**（`scripts/install.py`、`easydev/scripts/ledger.py`、`.github/workflows/checks.yml`、`scripts/check.sh`）：`__pycache__` 只按目录组件剪枝；apply/rollback 失败干净报错并保留备份，manifest 原子写/结构校验、staging 后改名；新目录权限不随 umask 放宽；apply/rollback 使用稳定文件锁；ledger 拒重复键/越界计数并禁止 extend 下调上限，`--verbose` 统一输出 `{ledger, remaining}`（init/bump/extend 原裸账本形状变更）；models/skill_version/install-state 的深嵌套或不可哈希输入干净拒绝；CI 最小权限并固定 action SHA 与 PyYAML/pytest 版本；门禁恢复 `python -I -S` 无第三方依赖信号。
 - **easyagy、bench 与文档**：stdout 进度统一转义不可信控制字符，review 展示补齐 schema 字段；研究验收裁剪 URL 尾随强调/闭括号、按围栏长度闭合、非 UTF-8 报告走标准 FAIL 块；safe-path prompt 明示 `.`/空串；同步 tests README、模型负例、脑图四问与 CHANGELOG 说明。
 - **验证入口**：2.39.0 条目曾列出的 `bash scripts/smoke-install.sh`、`bash easydev/tests/cases/version-gate/run.sh`、`bash easydev/tests/cases/models-config/run.sh` 已随测试迁移删除；当前统一由 `bash scripts/check.sh` 取代，安装契约由 `scripts/test_install.py` 承接，版本/模型用例由 `easydev/tests/test_skill_version.py`、`easydev/tests/test_models_config.py` 承接。
+- **三宿主与 L1–L9 瘦身**：支持 DSH / Antigravity / OpenCode 三宿主规则入口、技能链接与角色代理；EasyDev 工作区丢弃与 commit 一律确认，补齐审计修复；完成 L1–L9 瘦身（L9 依三宿主决定保留多宿主分支）：删除 bench/research、sync-agent-rules.sh、ruff.toml，models.py 只留 schema/validator，frontmatter、版本与预算门禁收敛到单一实现。规则总账上限仍为 55200 B（实测 55143 B，删除 notes 条款、压缩 environment 段抵消新增宿主路由），不升版。
 
 ## 2.39.0 更新说明（2026-12-18）
 

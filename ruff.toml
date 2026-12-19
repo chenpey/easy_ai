@@ -1,3 +1,0 @@
-# 脚本需兼容 Python 3.9（见仓库 .venv 与 agent-hooks 的兼容约束），
-# 避免按 3.11 以上建议 datetime.UTC 等不可用 API。
-target-version = "py39"

@@ -13,7 +13,12 @@ LEDGER = Path(__file__).resolve().parent.parent / "easydev" / "scripts" / "ledge
 
 def run(*args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [sys.executable, str(LEDGER), *args], text=True, capture_output=True, check=False
+        [sys.executable, str(LEDGER), *args],
+        text=True,
+        capture_output=True,
+        check=False,
+        timeout=30,
+        stdin=subprocess.DEVNULL,
     )
 
 
@@ -44,6 +49,38 @@ def test_attempts_are_tracked_per_issue(tmp_path: Path) -> None:
 
     data = read(tmp_path)
     assert data["attempts"] == {"P1-a": 3, "P2-b": 1}
+
+
+def test_attempt_spellings_share_one_ledger(tmp_path: Path) -> None:
+    proc = run("init", "--dir", str(tmp_path), "--attempt", " P1   a =1")
+    assert proc.returncode == 0, proc.stderr
+    assert read(tmp_path)["attempts"] == {"P1 a": 1}
+
+    assert run("bump", "attempt", "--dir", str(tmp_path), "--issue", "P1 a").returncode == 0
+    assert run("bump", "attempt", "--dir", str(tmp_path), "--issue", " p1   A ").returncode == 0
+    capped = run("bump", "attempt", "--dir", str(tmp_path), "--issue", "P1\ta")
+    assert capped.returncode == 3
+    assert json.loads(capped.stdout) == {
+        "kind": "attempt",
+        "issue": "P1 a",
+        "used": 3,
+        "cap": 3,
+        "state": "capped",
+    }
+
+    data = read(tmp_path)
+    assert data["attempts"] == {"P1 a": 3}
+    events = [event for event in data["events"] if event["kind"] == "attempt"]
+    assert [event["issue"] for event in events] == ["P1 a", "P1 a"]
+
+
+def test_init_rejects_canonical_attempt_duplicates(tmp_path: Path) -> None:
+    proc = run(
+        "init", "--dir", str(tmp_path), "--attempt", "P1-a=1", "--attempt", " p1-A =2"
+    )
+    assert proc.returncode != 0
+    assert "重复" in proc.stderr, proc.stderr
+    assert not (tmp_path / "ledger.json").exists()
 
 
 def test_status_reports_remaining_and_init_refuses_overwrite(tmp_path: Path) -> None:
@@ -159,6 +196,19 @@ def test_extend_cannot_lower_cap_even_when_no_budget_was_used(tmp_path: Path) ->
     assert "Error:" in proc.stderr, proc.stderr
     assert "Traceback" not in proc.stderr, proc.stderr
     assert read(tmp_path)["caps"]["d"] == 3
+
+
+def test_extend_requires_strict_increase(tmp_path: Path) -> None:
+    assert run("init", "--dir", str(tmp_path)).returncode == 0
+    before = read(tmp_path)
+    for flag, cap in (("--d-max", "3"), ("--r-max", "5"), ("--attempt-max", "3")):
+        proc = run("extend", "--dir", str(tmp_path), flag, cap)
+        assert proc.returncode != 0, (flag, proc.stdout)
+        assert "extend 仅用于严格上调" in proc.stderr, proc.stderr
+        assert "Traceback" not in proc.stderr, proc.stderr
+    after = read(tmp_path)
+    assert after["caps"] == before["caps"]
+    assert after["events"] == before["events"]
 
 
 def test_stage_review_uses_extended_cap(tmp_path: Path) -> None:
@@ -307,6 +357,45 @@ def test_corrupted_ledger_fails_cleanly_without_traceback(tmp_path: Path) -> Non
             ("bump", "d"),
             ("extend", "--d-max", "4"),
         ):
+            proc = run(*command, "--dir", str(task_dir))
+            assert proc.returncode != 0, (name, command, proc.stdout)
+            assert "Error:" in proc.stderr, (name, command, proc.stderr)
+            assert "Traceback" not in proc.stderr, (name, command, proc.stderr)
+
+
+def test_dirty_or_conflicting_ledger_is_rejected(tmp_path: Path) -> None:
+    base = {
+        "version": 1,
+        "task": "",
+        "caps": {"d": 3, "r": 5, "attempt": 3},
+        "counters": {"d": 0, "r": 0},
+        "attempts": {},
+        "events": [],
+    }
+
+    def variant(**changes: object) -> bytes:
+        data = dict(base)
+        data.update(changes)
+        return json.dumps(data).encode()
+
+    cases = {
+        "float-version": variant(version=1.0),
+        "string-version": variant(version="1"),
+        "non-string-task": variant(task=7),
+        "extra-caps-key": variant(caps={"d": 3, "r": 5, "attempt": 3, "x": 1}),
+        "extra-counters-key": variant(counters={"d": 0, "r": 0, "attempt": 0}),
+        "unclean-attempt-key": variant(attempts={" P1-a ": 1}),
+        "inner-space-attempt-key": variant(attempts={"P1  a": 1}),
+        "canon-conflict-attempts": variant(attempts={"P1-a": 1, "p1-a": 1}),
+        "event-not-object": variant(events=["bad"]),
+        "event-missing-note": variant(events=[{"at": "t", "kind": "d"}]),
+        "event-note-not-string": variant(events=[{"at": "t", "kind": "d", "note": 7}]),
+    }
+    for name, payload in cases.items():
+        task_dir = tmp_path / name
+        task_dir.mkdir()
+        (task_dir / "ledger.json").write_bytes(payload)
+        for command in (("status",), ("bump", "d"), ("extend", "--d-max", "4")):
             proc = run(*command, "--dir", str(task_dir))
             assert proc.returncode != 0, (name, command, proc.stdout)
             assert "Error:" in proc.stderr, (name, command, proc.stderr)

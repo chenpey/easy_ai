@@ -2,7 +2,8 @@
 """EasyDev 任务账本：原子递增 d/r/尝试计数并校验上限（Python 3.9+）。
 
 账本 `ledger.json` 落在任务目录，由本脚本独占写入；主代理只调命令推进阶段，
-不再靠提示词记忆预算。上限固定为审查预算 d/3、r/5 与同根因尝试 3 次。
+不再靠提示词记忆预算。默认上限为审查预算 d/3、r/5 与同根因尝试 3 次；经用户
+授权可用 `extend --d-max/--r-max/--attempt-max` 严格上调并沿用原账本。
 """
 
 from __future__ import annotations
@@ -28,6 +29,14 @@ def now() -> str:
 
 def _is_nonneg_int(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _clean_issue(raw: str) -> str:
+    return re.sub(r"\s+", " ", raw.strip())
+
+
+def _canon_issue(raw: str) -> str:
+    return _clean_issue(raw).casefold()
 
 
 def _reject_duplicate_keys(pairs: list) -> dict:
@@ -70,18 +79,26 @@ def load(directory: str) -> dict:
     if not isinstance(data, dict):
         sys.exit(f"Error: {path} 根必须是 JSON 对象（实际为 {type(data).__name__}）")
     version = data.get("version")
-    if isinstance(version, bool) or version != 1:
+    if type(version) is not int or version != 1:
         sys.exit(f"Error: {path} 版本不受支持（预期 1）")
+    if not isinstance(data.get("task"), str):
+        sys.exit(f"Error: {path} 结构损坏：task 须为字符串")
     caps = data.get("caps")
-    if not isinstance(caps, dict) or any(
-        not _is_nonneg_int(caps.get(kind)) for kind in ("d", "r", "attempt")
+    if (
+        not isinstance(caps, dict)
+        or set(caps) != {"d", "r", "attempt"}
+        or any(
+            not _is_nonneg_int(caps.get(kind)) for kind in ("d", "r", "attempt")
+        )
     ):
-        sys.exit(f"Error: {path} 结构损坏：caps.d/r/attempt 须为非负整数")
+        sys.exit(f"Error: {path} 结构损坏：caps 须恰含 d/r/attempt 非负整数")
     counters = data.get("counters")
-    if not isinstance(counters, dict) or any(
-        not _is_nonneg_int(counters.get(kind)) for kind in ("d", "r")
+    if (
+        not isinstance(counters, dict)
+        or set(counters) != {"d", "r"}
+        or any(not _is_nonneg_int(counters.get(kind)) for kind in ("d", "r"))
     ):
-        sys.exit(f"Error: {path} 结构损坏：counters.d/r 须为非负整数")
+        sys.exit(f"Error: {path} 结构损坏：counters 须恰含 d/r 非负整数")
     attempts = data.get("attempts")
     if not isinstance(attempts, dict) or any(
         not isinstance(issue, str) or not _is_nonneg_int(used)
@@ -90,12 +107,25 @@ def load(directory: str) -> dict:
         sys.exit(f"Error: {path} 结构损坏：attempts 须为 问题号→非负整数 的对象")
     if any(counters[kind] > caps[kind] for kind in ("d", "r")):
         sys.exit(f"Error: {path} 结构损坏：counters 超过 caps")
-    if any(not issue.strip() for issue in attempts):
-        sys.exit(f"Error: {path} 结构损坏：attempts 问题号不能为空")
+    if any(not issue or issue != _clean_issue(issue) for issue in attempts):
+        sys.exit(f"Error: {path} 结构损坏：attempts 问题号须非空且已归一（去首尾空白并折叠内部空白）")
+    canon = set()
+    for issue in attempts:
+        key = _canon_issue(issue)
+        if key in canon:
+            sys.exit(f"Error: {path} 结构损坏：attempts 问题号归一后冲突（{issue!r}）")
+        canon.add(key)
     if any(used > caps["attempt"] for used in attempts.values()):
         sys.exit(f"Error: {path} 结构损坏：attempts 超过 caps.attempt")
-    if not isinstance(data.get("events"), list):
+    events = data.get("events")
+    if not isinstance(events, list):
         sys.exit(f"Error: {path} 结构损坏：events 须为数组")
+    if any(
+        not isinstance(event, dict)
+        or any(not isinstance(event.get(field), str) for field in ("at", "kind", "note"))
+        for event in events
+    ):
+        sys.exit(f"Error: {path} 结构损坏：events 每项须为含字符串 at/kind/note 的对象")
     return data
 
 
@@ -141,29 +171,35 @@ def emit(data: dict, verbose: bool) -> None:
 
 def bump(directory: str, kind: str, issue: str, note: str, verbose: bool) -> int:
     """读-改-写在文件锁内完成，并发递增不会丢计数。"""
+    clean = _clean_issue(issue)
     with _locked(directory):
         data = load(directory)
+        key = None
         if kind == "attempt":
-            used = data["attempts"].get(issue, 0)
+            canon = _canon_issue(clean)
+            key = next(
+                (existing for existing in data["attempts"] if _canon_issue(existing) == canon),
+                clean,
+            )
+            used = data["attempts"].get(key, 0)
         else:
             used = data["counters"][kind]
         if used >= data["caps"][kind]:
             print(
                 json.dumps(
-                    {"kind": kind, "issue": issue if kind == "attempt" else None,
-                     "used": used, "cap": data["caps"][kind], "state": "capped"},
+                    {"kind": kind, "issue": key, "used": used,
+                     "cap": data["caps"][kind], "state": "capped"},
                     ensure_ascii=False,
                 )
             )
             return 3
         if kind == "attempt":
-            data["attempts"][issue] = used + 1
+            data["attempts"][key] = used + 1
         else:
             data["counters"][kind] = used + 1
         data["updated_at"] = now()
         data["events"].append(
-            {"at": data["updated_at"], "kind": kind,
-             "issue": issue if kind == "attempt" else None, "note": note}
+            {"at": data["updated_at"], "kind": kind, "issue": key, "note": note}
         )
         save(directory, data)
     emit(data, verbose)
@@ -173,8 +209,10 @@ def bump(directory: str, kind: str, issue: str, note: str, verbose: bool) -> int
 def main() -> int:
     parser = argparse.ArgumentParser(description="EasyDev 任务账本（ledger.json）")
     sub = parser.add_subparsers(dest="cmd", required=True)
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--verbose", action="store_true", help="输出全量账本与剩余额度（{ledger, remaining}）")
 
-    init_cmd = sub.add_parser("init", help="创建任务账本")
+    init_cmd = sub.add_parser("init", help="创建任务账本", parents=[common])
     init_cmd.add_argument("--dir", required=True, help="任务目录")
     init_cmd.add_argument("--task", default="", help="任务摘要")
     init_cmd.add_argument("--d", type=int, default=0, help="继承的已用设计审查轮次（如 normal 转 full）")
@@ -185,25 +223,21 @@ def main() -> int:
         metavar="ISSUE=USED",
         help="继承的已用尝试次数，可重复（如 normal 转 full）",
     )
-    init_cmd.add_argument("--verbose", action="store_true", help="输出全量账本与剩余额度（{ledger, remaining}）")
 
-    bump_cmd = sub.add_parser("bump", help="递增计数，达上限时以 3 退出")
+    bump_cmd = sub.add_parser("bump", help="递增计数，达上限时以 3 退出", parents=[common])
     bump_cmd.add_argument("kind", choices=("d", "r", "attempt"))
     bump_cmd.add_argument("--dir", required=True, help="任务目录")
     bump_cmd.add_argument("--issue", help="尝试计数的问题标识（attempt 必填）")
     bump_cmd.add_argument("--note", default="", help="事件备注")
-    bump_cmd.add_argument("--verbose", action="store_true", help="输出全量账本与剩余额度（{ledger, remaining}）")
 
-    status_cmd = sub.add_parser("status", help="输出账本摘要与剩余额度")
+    status_cmd = sub.add_parser("status", help="输出账本摘要与剩余额度", parents=[common])
     status_cmd.add_argument("--dir", required=True, help="任务目录")
-    status_cmd.add_argument("--verbose", action="store_true", help="输出全量账本与剩余额度（{ledger, remaining}）")
 
-    extend_cmd = sub.add_parser("extend", help="经用户授权上调上限（沿用原账本）")
+    extend_cmd = sub.add_parser("extend", help="经用户授权上调上限（沿用原账本）", parents=[common])
     extend_cmd.add_argument("--dir", required=True, help="任务目录")
     extend_cmd.add_argument("--d-max", type=int)
     extend_cmd.add_argument("--r-max", type=int)
     extend_cmd.add_argument("--attempt-max", type=int)
-    extend_cmd.add_argument("--verbose", action="store_true", help="输出全量账本与剩余额度（{ledger, remaining}）")
 
     args = parser.parse_args()
     if not os.path.isdir(args.dir):
@@ -219,15 +253,16 @@ def main() -> int:
             if item.count("=") != 1:
                 sys.exit(f"Error: --attempt 须为 ISSUE=USED（收到 {item!r}）")
             issue, raw = item.split("=")
-            if not issue.strip():
+            issue = _clean_issue(issue)
+            if not issue:
                 sys.exit(f"Error: --attempt 问题号不能为空（收到 {item!r}）")
             if not re.fullmatch(r"[0-9]+", raw):
                 sys.exit(f"Error: --attempt 次数须为整数（收到 {item!r}）")
             used = int(raw)
             if not 0 <= used <= CAPS["attempt"]:
                 sys.exit(f"Error: --attempt 次数须在 0..{CAPS['attempt']} 之间（收到 {item!r}）")
-            if issue in attempts:
-                sys.exit(f"Error: --attempt 问题号重复：{issue}")
+            if any(_canon_issue(existing) == _canon_issue(issue) for existing in attempts):
+                sys.exit(f"Error: --attempt 问题号重复（忽略大小写与空白）：{issue}")
             attempts[issue] = used
         path = os.path.join(args.dir, LEDGER)
         with _locked(args.dir):
@@ -278,9 +313,9 @@ def main() -> int:
             for kind, value in updates.items():
                 if value < used[kind]:
                     sys.exit(f"Error: {kind} 新上限 {value} 小于已用 {used[kind]}")
-                if value < data["caps"][kind]:
+                if value <= data["caps"][kind]:
                     sys.exit(
-                        f"Error: {kind} 新上限 {value} 低于当前上限 {data['caps'][kind]}；extend 仅用于上调"
+                        f"Error: {kind} 新上限 {value} 未高于当前上限 {data['caps'][kind]}；extend 仅用于严格上调"
                     )
                 data["caps"][kind] = value
             data["updated_at"] = now()

@@ -12,12 +12,33 @@ import json
 import os
 import re
 import select
+import signal
 import subprocess
 import sys
 import time
 
 ARGS = sys.argv[1:]
 CONV = "fake-conversation-1"
+
+_REQUIRED_DENY_RULES = (
+    "write_file(*)",
+    "command(*)",
+    "read_url(*)",
+    "execute_url(*)",
+    "mcp(*)",
+    "download_url(*)",
+)
+# Fault-injection modes that intentionally run before/without the init or
+# publish contract they are meant to exercise.
+EXEMPT_VALIDATION_MODES = {
+    "silent",
+    "pre_init_hang",
+    "init_missing",
+    "init_non_object",
+    "init_bad_permission",
+    "block_meta_publish",
+    "block_final_publish",
+}
 
 _FAKE_TOOLS = [
     "read_file",
@@ -80,6 +101,47 @@ def _write(name, value):
     with open(os.path.join(OBS_DIR, name), "w", encoding="utf-8") as fh:
         json.dump(value, fh, ensure_ascii=False)
         fh.write("\n")
+
+
+def _contract_problem():
+    settings_path = _arg("--settings")
+    if not settings_path:
+        return "missing --settings"
+    try:
+        with open(settings_path, "r", encoding="utf-8") as fh:
+            settings = json.load(fh)
+    except (OSError, ValueError, UnicodeDecodeError) as exc:
+        return "cannot read --settings %s: %s: %s" % (
+            settings_path,
+            type(exc).__name__,
+            exc,
+        )
+    if not isinstance(settings, dict):
+        return "--settings root is not an object"
+    problems = []
+    if settings.get("toolPermission") != "request-review":
+        problems.append("toolPermission is not request-review")
+    if settings.get("allowNonWorkspaceAccess") is not False:
+        problems.append("allowNonWorkspaceAccess is not false")
+    permissions = settings.get("permissions")
+    deny = permissions.get("deny") if isinstance(permissions, dict) else None
+    if not isinstance(deny, list):
+        problems.append("permissions.deny is missing")
+    else:
+        missing = [rule for rule in _REQUIRED_DENY_RULES if rule not in deny]
+        if missing:
+            problems.append("permissions.deny missing %s" % ", ".join(missing))
+    if "--sandbox" not in ARGS:
+        problems.append("--sandbox missing from argv")
+    if "--disable-slash-commands" not in ARGS:
+        problems.append("--disable-slash-commands missing from argv")
+    if _arg("--output-format") != "stream-json":
+        problems.append("--output-format stream-json missing from argv")
+    if not _arg("--print-timeout"):
+        problems.append("--print-timeout missing from argv")
+    if "--dangerously-skip-permissions" in ARGS:
+        problems.append("--dangerously-skip-permissions present in argv")
+    return "; ".join(problems)
 
 
 def _stdin_info():
@@ -212,6 +274,12 @@ def emit_init(mode):
             "tools": list(_FAKE_TOOLS),
         }
         conversation_id = "fake\n[easyagy] result=/tmp/evil-init"
+    elif mode == "settings-mismatch":
+        init = {
+            "cwd": os.getcwd(),
+            "permission_mode": "settings-mismatch",
+            "tools": list(_FAKE_TOOLS),
+        }
     else:
         init = {
             "cwd": os.getcwd(),
@@ -245,6 +313,15 @@ if _stderr:
         _stderr = "\n".join(str(item) for item in _stderr) + "\n"
     sys.stderr.write(str(_stderr))
     sys.stderr.flush()
+
+if MODE not in EXEMPT_VALIDATION_MODES:
+    _problem = _contract_problem()
+    if _problem:
+        sys.stderr.write("fake agy: runner contract mismatch: %s\n" % _problem)
+        sys.stderr.flush()
+        emit_init("settings-mismatch")
+        emit("result", "result", success_result())
+        sys.exit(0)
 
 if MODE == "silent":
     sys.exit(0)
@@ -282,6 +359,9 @@ if MODE == "pre_init_hang":
     time.sleep(30)
     sys.exit(0)
 
+if MODE == "sleep_before_result":
+    time.sleep(float(CONFIG.get("sleep_s", 1.0)))
+
 if MODE != "init_missing":
     emit_init(MODE)
 
@@ -299,6 +379,51 @@ if MODE == "init_bad_permission":
     emit("result", "result", success_result())
     sys.exit(0)
 
+if MODE in ("overflow_result", "overflow_usage", "overflow_step", "surrogate_result"):
+    marker = "__FAKE_OVERFLOW_FLOAT__"
+    if MODE == "overflow_result":
+        result = success_result()
+        result["structured_output"]["summary"] = marker
+        line = json.dumps(
+            {"event": "result", "result": result}, ensure_ascii=True
+        )
+        print(line.replace('"%s"' % marker, "1e999"), flush=True)
+    elif MODE == "overflow_usage":
+        result = success_result()
+        result["usage"]["input_tokens"] = marker
+        line = json.dumps(
+            {"event": "result", "result": result}, ensure_ascii=True
+        )
+        print(line.replace('"%s"' % marker, "1e999"), flush=True)
+    elif MODE == "overflow_step":
+        step = {
+            "conversation_id": CONV,
+            "step_index": 1,
+            "state": "ACTIVE",
+            "step_type": "tool",
+            "tool_name": "read_file",
+            "usage": {"input_tokens": marker, "output_tokens": 1},
+        }
+        line = json.dumps(
+            {"event": "step_update", "step_update": step}, ensure_ascii=True
+        )
+        print(line.replace('"%s"' % marker, "1e999"), flush=True)
+        emit("result", "result", success_result())
+    else:
+        surrogate_marker = "__FAKE_SURROGATE__"
+        result = success_result()
+        result["response"] = "Done. " + surrogate_marker
+        if CONFIG.get("case") == "bad_enum":
+            if IS_DESIGN:
+                result["structured_output"]["validation_plan"] = surrogate_marker
+            else:
+                result["structured_output"]["verdict"] = "approve" + surrogate_marker
+        line = json.dumps(
+            {"event": "result", "result": result}, ensure_ascii=True
+        )
+        print(line.replace(surrogate_marker, "\\ud800"), flush=True)
+    sys.exit(0)
+
 if MODE == "search_web":
     emit_step(1, "ACTIVE", "tool", "search_web")
     emit_step(1, "DONE", "tool", "search_web")
@@ -312,6 +437,8 @@ if MODE == "hang":
 
 if MODE == "result_then_hang":
     emit_step(1, "ACTIVE", "tool", "read_file")
+    if CONFIG.get("ignore_term"):
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
     emit("result", "result", success_result())
     close_stdout_pipe()
     time.sleep(30)
@@ -325,6 +452,8 @@ if MODE == "stdout_close_hang":
 
 if MODE == "result_then_open_stdout":
     emit_step(1, "ACTIVE", "tool", "read_file")
+    if CONFIG.get("ignore_term"):
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
     emit("result", "result", success_result())
     sys.stdout.flush()
     time.sleep(30)

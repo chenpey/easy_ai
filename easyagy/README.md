@@ -1,11 +1,10 @@
 # easyagy
 
-当前版本：`0.7.0`
-
-`easyagy` 是 DSH 的只读设计/审查 skill：用本机 Antigravity CLI（`agy`，个人 Google
-AI Pro 额度）做 `design` 或 `review`。两种模式支持可选的 `search_web` 公开只读检索
-（不支持读网页正文、浏览器、下载或 MCP），支持指定模型和 `--effort` 思考强度、可配置
-超时；DSH 下后台启动并通过 `job_output` 轮询流式进度。
+`easyagy` 是三宿主（DSH、Antigravity、OpenCode）的只读设计/审查 skill：用本机
+Antigravity CLI（`agy`，个人 Google AI Pro 额度）做 `design` 或 `review`。两种模式
+支持可选的 `search_web` 公开只读检索（不支持读网页正文、浏览器、下载或 MCP），支持
+指定模型和 `--effort` 思考强度、可配置超时；三宿主用各自后台执行方式启动并轮询流式
+进度（DSH 用 `job_output`）。
 
 ## 位置
 
@@ -13,16 +12,17 @@ AI Pro 额度）做 `design` 或 `review`。两种模式支持可选的 `search_
   `scripts/agy_run.py`、`assets/`、`tests/`）。
 - 在 easy_ai 仓库根执行 `python3 scripts/install.py --skills --apply`（或
   `--all --apply`）可按 `scripts/sync-manifest.json` 将运行时文件（`SKILL.md`、
-  `scripts/`、`assets/`）复制到 `~/.agents/skills/easyagy`；DSH 直接扫描共享的
-  `~/.agents/skills`。
+  `scripts/`、`assets/`）复制到共享的 `~/.agents/skills/easyagy`；DSH、OpenCode
+  直接扫描共享根，Antigravity 另由安装器按 manifest 链接到
+  `~/.gemini/config/skills/easyagy`。
 - `~/.agents/skills/easyagy` 必须是不存在的路径或真实目录；安装器会把
   `tree` 目标的软链当作需要人工核对的旧布局并拒绝。开发机若仍有指向源码的手工
-  链接，请先移走再安装；可选的 `~/.dsh/skills/easyagy` 兼容入口应指向安装后的
-  `~/.agents/skills/easyagy`。
+  链接，请先移走再安装。DSH/OpenCode 读共享根，不另建链接；旧的手工
+  `~/.dsh/skills/easyagy` 兼容入口请移除。
 
 ## 内容
 
-- `SKILL.md` — DSH 加载的精简调用说明（调用姿势、不可覆盖的红线、终态判定）；
+- `SKILL.md` — 宿主加载的精简调用说明（调用姿势、不可覆盖的红线、终态判定）；
   参数与底层细节查 `scripts/agy_run.py --help` 和本 README。
 - `scripts/agy_run.py` — 启动 `agy`，解析 `--output-format stream-json`，打印进度、
   强制超时、写 `final.json` / `meta.json`。
@@ -40,6 +40,11 @@ AI Pro 额度）做 `design` 或 `review`。两种模式支持可选的 `search_
   （`fake_agy.py`，模式从 run dir 的 `brief.md` 读取，不读测试环境变量）；fake 的观察
   文件（`fake-args.json`、`fake-env.json`、`fake-stdin.json`、`fake-path.json`、
   `fake-pids.json`）写在 `<run_dir>.fake/` 而不是 run dir，成功的 run dir 只有 7 个产物。
+  fake 在写观测文件后、分发模式前校验 `--settings`（`toolPermission=request-review`、
+  `allowNonWorkspaceAccess=false`、6 条 deny 全齐）与只读 argv（`--sandbox`、
+  `--disable-slash-commands`、`--output-format stream-json`、`--print-timeout`），不符时
+  输出 `settings-mismatch` 的坏 init 并正常退出，使 runner fail-closed 为 exit 3；7 个
+  豁免故障模式见 `EXEMPT_VALIDATION_MODES`。
 
 ## 手动使用
 
@@ -57,8 +62,9 @@ python3 scripts/agy_run.py \
   </dev/null
 ```
 
-`--model` 只填模型族名（不带 `-low/-medium/-high/-xhigh/-max` 档位后缀），档位由
-`--effort` 单独指定；带档位后缀的模型名会在创建 run_dir 前以 exit 2 拒绝。
+`--model` 只填模型族名（不得带 `-none/-low/-medium/-high/-xhigh/-max` 档位后缀，后缀
+大小写不敏感），档位由 `--effort` 单独指定；带档位后缀、含空白或 Cc/Cf 控制字符的模型名
+会在创建 run_dir 前以 exit 2 拒绝。
 
 `--run-dir` 必须是**不存在或空**的目录（父目录须已存在，最终组件不能是 symlink）；
 复用已有目录会以 exit 2 失败且不动旧文件。省略 `--run-dir` 时，runner 在系统临时目录
@@ -67,6 +73,11 @@ python3 scripts/agy_run.py \
 最终解析后按物理身份 `(st_dev, st_ino)` 不能是文件系统根、当前用户 home、home 的
 祖先（如 `/Users`）或 `~/.gemini` 及其子目录（覆盖 APFS 大小写、firmlink、符号链接与
 passwd home 别名；home 的普通子目录仍允许）。
+
+`--run-dir` 通过已打开的目录 fd 持 `flock(LOCK_EX|LOCK_NB)` 原子认领：并发同名运行的
+后到者（`BlockingIOError`）与其它锁错误（`OSError`）都以 exit 2 退出，不写/覆盖旧目录；
+fd 持有到发布完成后的 finally。
+
 brief 不能为空/仅空白、不能含 NUL，UTF-8 不超过 256KiB；`--brief-file` 必须是普通文件
 （FIFO/目录/设备拒绝且不阻塞；符号链接指向普通文件允许）。brief 会出现在 `agy -p` 的
 命令行参数里（同用户可见），并受单参数 argv 保守上限预检：Linux 单参数 131071 字节
@@ -76,12 +87,21 @@ brief 不能为空/仅空白、不能含 NUL，UTF-8 不超过 256KiB；`--brief
 都在创建产物前 exit 2。不要放密钥、令牌、PII 或敏感代码摘录。runner 仅支持满足
 `dir_fd`/`O_NOFOLLOW` 的 POSIX（本机 macOS/Linux），Windows 等平台 exit 2 且无产物。
 
-DSH 请用 `bash(run_in_background: true)` 启动，然后按 SKILL.md 用
-`job_output(wait=true, timeout_ms=30000)` 轮询。`agy` 需要访问
-`~/.gemini/antigravity-cli` 与网络；DSH 的 workspace-write 沙箱会拦截其写入，
-首次运行时需批准一次更宽权限。stdout 进度行以 `[easyagy]` 开头：step 与 RESULT 行都带
+`--resume-conversation <id>` 续跑既有对话（要求 agy >= 1.6.0，最低版本按本机 1.6.0
+观察）：仍必须使用新的 `--run-dir`；brief 应写续接指令；id 须非空、有效 UTF-8、UTF-8
+不超过 256 字节、不含空白/控制/Cc/Cf 字符且不以 `-` 开头，不合规在创建 run_dir 前 exit 2。
+runner 保留全部只读隔离参数并追加 `--resume <id>`；`meta.json` 与 `final.json.easyagy`
+的 `resumed_from` 记录来源，START 行仅在有值时显示 `resume=<id>`。真实 agy 上 `--resume`
+与 `--settings`/`--sandbox`/`--json-schema` 的组合未经付费实跑，行为待授权核验。
+
+三宿主用各自后台执行方式启动；DSH 用 `bash(run_in_background: true)`，然后按
+SKILL.md 用 `job_output(wait=true, timeout_ms=30000)` 轮询，其它宿主按后台输出/
+日志轮询。`agy` 需要访问 `~/.gemini/antigravity-cli` 与网络；DSH 的
+workspace-write 沙箱会拦截其写入，首次运行时需批准一次更宽权限；其它宿主遇到
+沙箱/权限拒绝时走各自权限请求，不绕过。stdout 进度行以 `[easyagy]` 开头：step 与 RESULT 行都带
 `[easyagy HH:MM:SS]` 时间戳（自运行开始计时）；START 打印
-`mode=/model=/effort=/timeout=/grace=/allow_credits=`，未指定
+`mode=/model=/effort=/timeout=/grace=/allow_credits=`，有 `--resume-conversation` 时再追加
+`resume=<id>`；未指定
 model/effort 显示 `agy-default`；step 只列非空字段（至少 `step`，可带 `in=/out=` 用量
 后缀）。详见 `scripts/agy_run.py` 的进度输出。`run_dir=` 只在 START 打印一次，`result=`/
 `meta=` 仅在 meta 与 final 都发布成功后打印（发布失败不打印 FINISHED/error=/result=/meta=）。
@@ -115,10 +135,24 @@ model/effort 显示 `agy-default`；step 只列非空字段（至少 `step`，�
   产物写入失败 / runner 内部错误（异常，含产物或
   `events.ndjson` 写入失败、子进程组清理/回收失败；`final.status=ERROR`）；124 无
   result 超时；130 SIGINT 取消、143 SIGTERM 取消、129 SIGHUP 取消；2 参数/时长/
-  brief/cwd/run-dir 校验失败（含 NUL 路径、空/无法读取的 cwd、brief 非普通文件/超限、
-  argv 预检超限，不创建产物）。收到 result 后等待子进程退出超时不再丢 result：
+  brief/cwd/run-dir/resume ID 校验失败（含 NUL 路径、空/无法读取的 cwd、brief 非普通文件/超限、
+  argv 预检超限、run-dir 并发锁冲突/锁错误，不创建产物）。收到 result 后等待子进程退出超时不再丢 result：
   `killed_after_result=true`、`timed_out=false`，状态/退出码仍按 result 判定；已收到
   result 后 stdout 读/解码异常也会置 `killed_after_result=true` 并保留该 result。
+- `result` 后短收尾：首次收到 `result` 后有效截止取 `min(原 deadline, 收到时+3.0s)`
+  （stdout EOF 后等子进程退出也用它）；到期置 `killed_after_result=true` 并用 2.0s TERM
+  + 1.0s SIGKILL 停组，`_shutdown_child` 最多再等 0.5s reap 与每个 reader 0.5s join，
+  代码等待最坏上界 `3.0+2.0+1.0+0.5+2×0.5=7.5s`（≤8s；含启动/fsync 总耗时 ≤10s 验收）。
+  非 result 超时、fatal init、取消路径仍用默认 5.0s TERM + 5.0s KILL + 5.0s reap +
+  2×1.0s join。`_group_alive` 对 `EPERM` 的判定与 `bench/run_bench.py` 相反，脚本独立分发、
+  不合并。
+- 非有限数与孤代理：`events.ndjson` 保留原文。`NaN`/`Infinity` 常量行仍 warn 并忽略；
+  `1e999` 等非有限浮点解析后转 `null`，孤 UTF-16 代理转 U+FFFD（含 dict 键）。非 result
+  事件含非有限浮点整条 warn 后忽略（不更新 init/last_usage）；result 保留行与 `status`；
+  `structured_output` 子树含非有限浮点必使 `structured_output_valid=false` 并 exit 3
+  （warning 含 `$: structured_output contained non-finite float`）。`_json_text` 仍严格抛错，
+  `_json_bytes` 发布前净化兜底。schema 加载用 `parse_float` 有限校验，`1e999` 数值与
+  `NaN`/`Infinity` 常量均 exit 1 且不创建 run_dir。
 - 发布顺序始终为先 `meta.json` 后 `final.json`，final 是提交点：meta 失败不写 final；
   final 失败最终 exit 1，并尽力把 meta 降级为 `runner_exit_code=1`、
   `final_status=ERROR`、`structured_output_valid=false` + warning，stdout 不打印
@@ -155,10 +189,11 @@ model/effort 显示 `agy-default`；step 只列非空字段（至少 `step`，�
   （如 `--model gemini-4-neon --effort high`）。
 - 取消/清理：SIGINT/SIGTERM/SIGHUP 取消分别 exit 130/143/129；进程组清理不因 leader
   已退出而跳过（TERM 与 KILL 各至多一次，reap 后再探活）。`--grace`（默认 30s）是
-  timeout 后到 SIGTERM 的额外等待；SIGTERM 后 runner 内部固定最多等 5s 再 SIGKILL，
-  不使用 `--grace`。信号在 `_finalize` 提交点后不再改变结果；handler 安装前窗口保持
+  timeout 后到 SIGTERM 的额外等待；SIGTERM 后 runner 内部最多等 5s 再 SIGKILL（result
+  后短收尾为 2s，见“安全边界与行为变化”），不使用 `--grace`。信号在 `_finalize` 提交点后不再改变结果；handler 安装前窗口保持
   默认处置，可能没有 final；清理期到达的取消可把已 timeout/fatal 改判为 `CANCELED`。
-  逃出进程组（setsid）的孙进程无法用 killpg 清理，读线程 join 有 1s 上界兜底。
+  逃出进程组（setsid）的孙进程无法用 killpg 清理，读线程 join 有 1s 上界兜底
+  （result 后短收尾为 0.5s）。
 
 ### 联网查询（design/review）
 
@@ -218,18 +253,25 @@ bash scripts/check.sh
 ```
 
 这些入口都直接执行全部普通 `def test_*` 用例，`-B` 避免生成 `tests/__pycache__`。当前
-`pytest --collect-only` 收集 100 个用例，只使用 fake agy 与 CLI，不调用真实模型、不消耗额度
+`pytest --collect-only` 收集 106 个用例，只使用 fake agy 与 CLI，不调用真实模型、不消耗额度
 （真实调用才消耗 Google AI Pro 的 Antigravity 额度）：覆盖参数/时长与 `--run-dir`/cwd/brief
 预检、退出码与 help 契约、schema 子集与结构化输出判定、进程组清理与取消信号、超时/静默、
 产物发布顺序与降级、`reader_errors` 快照、`search_web` fake 步骤与 stdout EOF 挂起等；fake
 观察文件写在 `<run_dir>.fake/`。
 
-### 最新版本（0.7.0）
+### 最近变更
 
 精简 `SKILL.md`，新增 `test_help_documents_exit_codes_and_publication_order`；审计整改新增
 `test_default_and_expanded_run_dir_reject_non_utf8_before_creating_dir`（默认与展开后的
 `--run-dir` 在创建目录前以 exit 2 拒绝非 UTF-8 路径）。两条直接入口与根仓库 `bash scripts/check.sh`
 §11 的 `pytest` 门禁均已接入。
+
+本轮审计修复新增：`--resume-conversation` 校验/透传与 `resumed_from`、run-dir `flock`
+并发互斥（冲突/锁错误 exit 2）、result 后 3s drain + 2s TERM + 1s KILL + 0.5s reap/join
+的 7.5s 代码等待上界、非有限浮点/孤代理保行净化、schema `1e999` 加载拒绝、
+`-none`/空白/控制字符/大小写后缀拒绝、fake 的 settings/argv 契约校验及
+`overflow_result`/`overflow_usage`/`overflow_step`/`surrogate_result`/`sleep_before_result`
+与 `ignore_term` 支持；新增 6 个回归用例（共 106 个）。
 
 ### 兼容性与关键行为变化
 

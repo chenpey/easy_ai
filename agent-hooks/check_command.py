@@ -17,8 +17,9 @@ Enforces deterministic rules from AGENTS.md:
 - User-owned `confirm_exempt` list (`allow.json`, rule ids / `category` / `category.*` / `*`) turns
   matching `force_ask` rules into allow + one audit line in `~/.cache/agent-hooks/audit.jsonl`
   (see `_confirm_exempt`); the command is redacted for suspected secrets/high-entropy values and
-  truncated to 300 chars. Missing/broken config never relaxes anything, `budget.ledger_extend` and
-  `wrapper.env_split_unparsed` plus all `deny` rules are never exempted
+  truncated to 300 chars. Missing/broken config never relaxes anything, `budget.ledger_extend`,
+  `wrapper.env_split_unparsed`, `wrapper.recursion_limit`, `wrapper.dynamic_command` plus all
+  `deny` rules are never exempted
 - Secret / credential scanning on writes, commands, `.env` reads and `git commit` staged diffs (`deny` / `force_ask`)
 - Publish / cloud destroy confirmation (`force_ask`)
 - Hard timeout enforcement on network / probe commands (`deny`)
@@ -73,8 +74,30 @@ def _ask(reason: str, rule_id: str, category: str) -> Decision:
     return Decision("force_ask", reason, rule_id, category)
 
 
+class _EvalContext:
+    """单次请求的评估预算与只读缓存（禁止跨请求的模块级缓存）。
+
+    预算兜底把一次 hook 内的 git 子进程与纯扫描限制在 6s；allow.json 与
+    rm_allow_prefixes 在该次请求内只读取/解析一次，每次评估新建实例。
+    """
+
+    def __init__(self, budget_seconds: float = 6.0):
+        self.deadline = time.monotonic() + budget_seconds
+        self.git_cache: dict = {}
+        self.allow_config: Optional[dict] = None
+        self.rm_allow_prefixes: Optional[Tuple[str, ...]] = None
+
+    def remaining(self) -> float:
+        return self.deadline - time.monotonic()
+
+    def get_allow_config(self) -> dict:
+        if self.allow_config is None:
+            self.allow_config = _allow_config()
+        return self.allow_config
+
+
 SECRET_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
-    ("Private Key", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----")),
+    ("Private Key", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP |ENCRYPTED )?PRIVATE KEY-----")),
     ("AWS Access Key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
     ("GitHub Token", re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36,}\b")),
     ("GitHub Fine-grained PAT", re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b")),
@@ -95,7 +118,7 @@ SECRET_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
         "高熵令牌",
         re.compile(
             r"(?i)\b(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)"
-            r"\b\s*[:=]\s*[\"']([A-Za-z0-9+/=_-]{24,})[\"']"
+            r"\b\s*[:=]\s*(?:[\"']([A-Za-z0-9+/=_-]{24,})[\"']|([A-Za-z0-9+/=_-]{24,}))"
         ),
     ),
 )
@@ -470,6 +493,18 @@ CREDENTIAL_DIR_LITERAL_RE = re.compile(
     r"""(['"])(?:[^'"\n]*/)?\.(?:ssh|aws|gnupg|netrc|docker|kube|git-credentials|npmrc|pypirc|config/(?:gh|gcloud))\1""",
     re.IGNORECASE,
 )
+# 凭据路径复查的系统调用上界：超限即 fail-closed（返回 True，触发 credential.dir 确认）。
+MAX_CRED_REALPATH_PROBES = 64
+MAX_CRED_LSTAT_PROBES = 256
+# 能内嵌脚本的 shell：`-c` 串、`--command`（fish/su）里的命令递归评估。
+SHELL_C_CMDS = ("sh", "bash", "zsh", "dash", "ash", "ksh", "fish")
+MAX_EVAL_DEPTH = 12
+MAX_STDIN_BYTES = 10 * 1024 * 1024
+# timeout/gtimeout 的时长 token：有限数值（可带单位）与非有限值分开解析。
+_TIMEOUT_DURATION_RE = re.compile(
+    r"^(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?[smhdSMHD]?$"
+)
+_NONFINITE_TIMEOUT_RE = re.compile(r"^[+-]?(?:inf(?:inity)?|nan)[smhd]?$", re.IGNORECASE)
 
 # 内联脚本（`python -c` / `node -e`）只做字面量预筛：参数里直接出现 `.env` 文件或敏感
 # 凭据路径才提示确认，不做 AST 分析；不解析开关簇与紧贴写法（`-c<code>`/`-pe`/`--print=`
@@ -524,8 +559,13 @@ RM_ALLOW_CONFIG = "~/.config/agent-hooks/allow.json"
 # `confirm_exempt` 放行的 force_ask 不再弹窗，改写到这里留痕（一行一条 JSONL）。
 AUDIT_LOG = "~/.cache/agent-hooks/audit.jsonl"
 AUDIT_COMMAND_LIMIT = 300
-# 预算扩口是设计上的“必须用户授权”，任何豁免写法（包括 `*`）都不能绕过它。
-EXEMPT_PROTECTED_RULES = ("budget.ledger_extend", "wrapper.env_split_unparsed")
+# 预算扩口/无法静态确认的包装器：设计上的“必须用户确认”，任何豁免写法（包括 `*`）都不能绕过。
+EXEMPT_PROTECTED_RULES = (
+    "budget.ledger_extend",
+    "wrapper.env_split_unparsed",
+    "wrapper.recursion_limit",
+    "wrapper.dynamic_command",
+)
 # 命令自己能改写 HOME / 换用户执行时，`~` 展开成什么不可静态确定（如 `HOME=/x rm -rf ~/y`）。
 HOME_SHADOW_RES = (
     re.compile(r"(?:^|[\s;&|(])HOME="),
@@ -539,8 +579,161 @@ HOME_SHADOW_RES = (
 )
 # 引号/转义里的 `~` 不会被 shell 展开：整段按未知处理，避免 hook 与 shell 对同一 token 理解不一致。
 QUOTED_TILDE_RE = re.compile(r"""['"\\]~(?=/|[\s;|&'"]|$)""")
-# `git checkout` / `git restore` 的整仓级路径参数：丢弃范围是整棵树而非单个文件。
-GIT_WHOLE_TREE_PATHS = {".", "./"}
+# 各 git 子命令的长选项全集：用于判定“合法长选项缩写”（唯一前缀），避免把歧义前缀当命中。
+GIT_SWITCH_LONG_OPTIONS = (
+    "create",
+    "force-create",
+    "guess",
+    "discard-changes",
+    "quiet",
+    "recurse-submodules",
+    "progress",
+    "merge",
+    "conflict",
+    "detach",
+    "track",
+    "force",
+    "orphan",
+    "overwrite-ignore",
+    "ignore-other-worktrees",
+)
+GIT_SWITCH_VALUE_LONG_OPTIONS = ("create", "force-create", "conflict", "orphan")
+GIT_CHECKOUT_LONG_OPTIONS = (
+    "guess",
+    "overlay",
+    "auto-advance",
+    "quiet",
+    "recurse-submodules",
+    "progress",
+    "merge",
+    "conflict",
+    "detach",
+    "track",
+    "force",
+    "orphan",
+    "overwrite-ignore",
+    "ignore-other-worktrees",
+    "ours",
+    "theirs",
+    "patch",
+    "unified",
+    "inter-hunk-context",
+    "ignore-skip-worktree-bits",
+    "pathspec-from-file",
+    "pathspec-file-nul",
+)
+GIT_CHECKOUT_VALUE_LONG_OPTIONS = (
+    "conflict",
+    "orphan",
+    "unified",
+    "inter-hunk-context",
+    "pathspec-from-file",
+)
+GIT_CHECKOUT_PATH_OPTIONS = (
+    "ours",
+    "theirs",
+    "patch",
+    "ignore-skip-worktree-bits",
+    "pathspec-from-file",
+    "pathspec-file-nul",
+)
+GIT_RESTORE_LONG_OPTIONS = (
+    "source",
+    "staged",
+    "worktree",
+    "ignore-unmerged",
+    "overlay",
+    "quiet",
+    "recurse-submodules",
+    "progress",
+    "merge",
+    "conflict",
+    "ours",
+    "theirs",
+    "patch",
+    "unified",
+    "inter-hunk-context",
+    "ignore-skip-worktree-bits",
+    "pathspec-from-file",
+    "pathspec-file-nul",
+)
+GIT_RESTORE_VALUE_LONG_OPTIONS = (
+    "source",
+    "conflict",
+    "unified",
+    "inter-hunk-context",
+    "pathspec-from-file",
+)
+GIT_CLEAN_LONG_OPTIONS = ("quiet", "dry-run", "force", "interactive", "exclude")
+GIT_CLEAN_VALUE_LONG_OPTIONS = ("exclude",)
+GIT_RESET_LONG_OPTIONS = (
+    "quiet",
+    "no-refresh",
+    "refresh",
+    "mixed",
+    "soft",
+    "hard",
+    "merge",
+    "keep",
+    "recurse-submodules",
+    "patch",
+    "auto-advance",
+    "unified",
+    "inter-hunk-context",
+    "intent-to-add",
+    "pathspec-from-file",
+    "pathspec-file-nul",
+)
+GIT_RESET_VALUE_LONG_OPTIONS = ("unified", "inter-hunk-context", "pathspec-from-file")
+GIT_UPDATE_REF_LONG_OPTIONS = (
+    "delete",
+    "no-deref",
+    "deref",
+    "stdin",
+    "create-reflog",
+    "batch-updates",
+)
+GIT_WORKTREE_REMOVE_LONG_OPTIONS = ("force", "no-force")
+GIT_BRANCH_LONG_OPTIONS = (
+    "all",
+    "remotes",
+    "delete",
+    "list",
+    "move",
+    "copy",
+    "force",
+    "set-upstream-to",
+    "unset-upstream",
+    "show-current",
+    "verbose",
+    "quiet",
+    "track",
+    "no-track",
+    "create-reflog",
+    "edit-description",
+    "contains",
+    "no-contains",
+    "merged",
+    "no-merged",
+    "points-at",
+    "format",
+    "sort",
+    "column",
+    "color",
+    "abbrev",
+    "recurse-submodules",
+    "ignore-case",
+)
+GIT_BRANCH_VALUE_LONG_OPTIONS = (
+    "set-upstream-to",
+    "contains",
+    "no-contains",
+    "merged",
+    "no-merged",
+    "points-at",
+    "format",
+    "sort",
+)
 
 # 允许紧贴命令词的无空格写法（`ls</dev/null`），但仍排除 `>&` / `&>` 这类输出重定向。
 STDIN_REDIRECTION_RE = re.compile(r"0?<(?:&-|\s*[^\s<(&>])|0?<>|<<<?")
@@ -1224,19 +1417,21 @@ def _needs_stdin_closure(base: str, args: List[str], cwd: str) -> bool:
     return True
 
 
-def _pipe_redirect_label(seg: str) -> str:
+def _pipe_redirect_label(seg: str, tokens: Optional[List[str]] = None) -> str:
     """返回这段会因 `</dev/null` 截断管道的 stdin 过滤命令名；没有则返回空串。
 
     检测前先剥注释：`grep fix # </dev/null` 的 `#` 之后是注释，不是重定向。
     归属命令由 `_unwrap_prefixes` 解析（`/usr/bin/xargs`、`sudo -u x grep`、`env LANG=C xargs`
     都能落到真实命令）；只有 `xargs` 例外——它是 `PREFIX_WRAPPERS`，剥前缀后看不见，但它自己读 stdin。
     扫全部 token 会把参数里的同名文件（`npm run sort`、`node x.js file`）也算成归属命令。
+    `tokens` 可传入调用方已算好的分词结果（仍会复制后再解包，避免被就地改写）。
     """
     cleaned = _strip_comments(seg)
     if not STDIN_DEVNULL_RE.search(_mask_substitutions(_mask_quotes(cleaned))):
         return ""
-    tokens = _tokenize(cleaned)
-    seg_base, _, _, _, env_unparsed = _unwrap_prefixes(tokens)
+    if tokens is None:
+        tokens = _tokenize(cleaned)
+    seg_base, _, _, _, env_unparsed = _unwrap_prefixes(list(tokens))
     if env_unparsed:
         return "env -S"
     if seg_base in STDIN_FILTER_CMDS:
@@ -1345,9 +1540,14 @@ def _case_suffix_is_prefixes(rest: str) -> bool:
     覆盖 `case x in x) (...)` 以及 `case x in x) ! (...)` / `case x in x) time -p (...)`。
     引号、替换（`$(...)` / 反引号）与反斜杠转义内的 `)` 都不算 case 标签边界。
     """
-    masked = _mask_substitutions(_mask_quotes(rest))
-    # `\)` 是字面量右括号；把它和反斜杠一起抹掉，避免被 rfind 当成 case 标签。
-    masked = re.sub(r"\\.", "  ", masked)
+    if any(ch in rest for ch in "'\"\\`$"):
+        masked = _mask_substitutions(_mask_quotes(rest))
+        # `\)` 是字面量右括号；把它和反斜杠一起抹掉，避免被 rfind 当成 case 标签。
+        masked = re.sub(r"\\.", "  ", masked)
+    else:
+        # 没有引号/转义/替换语法时两个掩码都原样返回：跳过逐字符 Python 循环，
+        # 避免 `_group_position` 在长前缀（如大量 `()` 对）上每次 O(n) 重扫成 O(n²)。
+        masked = rest
     pos = masked.rfind(")")
     if pos < 0:
         return False
@@ -1564,12 +1764,15 @@ def _group_position(buf: List[str], allow_array: bool = True) -> bool:
     stripped = raw.strip()
     if not stripped:
         return True
-    rest = _strip_group_prefixes(raw)
     # `(` 之前只剩控制前缀（`time -p` 的 `-p` 与 `time` 之间可以是任意空白）时是命令位置。
     if CONTROL_PREFIX_ONLY_RE.fullmatch(stripped):
         return True
-    if _case_suffix_is_prefixes(rest):
-        return True
+    # 没有 `)` 时 case 标签后缀分支必为 False（掩码只会移除字符，不会产生 `)`）；
+    # 跳过整段掩码/正则扫描，避免长前缀串上每个 `(` 都做一次全量 O(n) 扫描。
+    if ")" in raw:
+        rest = _strip_group_prefixes(raw)
+        if _case_suffix_is_prefixes(rest):
+            return True
     if allow_array and ARRAY_ASSIGN_RE.fullmatch(stripped.rsplit(None, 1)[-1]):
         return True
     return False
@@ -1599,6 +1802,15 @@ def _leading_compound_keywords(text: str, *, branch_label: bool = False) -> List
         while index < n and masked[index].isspace():
             index += 1
         if index >= n:
+            break
+        candidate = masked[index:]
+        # 只有开头可能是控制关键字/中性词时才需要算出整个词的边界；否则下一句必然 break，
+        # 不必在长括号串这类非关键字词上调用昂贵的逐字符 `_skip_shell_word`。
+        if not (
+            COMPOUND_OPEN_RE.match(candidate)
+            or COMPOUND_CLOSE_RE.match(candidate)
+            or any(candidate.startswith(word) for word in COMPOUND_NEUTRAL_WORDS)
+        ):
             break
         word_end = _skip_shell_word(masked, index)
         word = masked[index:word_end]
@@ -1652,10 +1864,11 @@ def _compound_structure(statements: List[str]):
         open_at[index] = tuple(opener for opener, _ in stack)
         in_case = any(is_case for _, is_case in stack)
         in_case_at[index] = in_case
-        openers, closers = _statement_compound_delta(stmt, branch_label=in_case)
-        deltas.append((openers, closers))
         keywords = _leading_compound_keywords(stmt, branch_label=in_case)
         open_words = [word for word in keywords if COMPOUND_OPEN_RE.match(word)]
+        openers = len(open_words)
+        closers = len(keywords) - openers
+        deltas.append((openers, closers))
         for word in open_words:
             stack.append((index, word.startswith("case")))
         for _ in range(closers):
@@ -1814,12 +2027,15 @@ def _split_outside_quotes(text: str, seps: Tuple[str, ...]) -> List[str]:
                     at_word_start = True
                     i = end
                     continue
-            end, closed = _scan_balanced(text, i + 1, "(", ")")
-            if closed and _group_position(buf):
-                buf.append(text[i:end])
-                at_word_start = True
-                i = end
-                continue
+            # 先判是否命令组位置：不是组位置时整段括号不必配平扫描（未闭合 `(((...` 上
+            # 否则会对每个 `(` 扫到文末，呈 O(k·n)）。
+            if _group_position(buf):
+                end, closed = _scan_balanced(text, i + 1, "(", ")")
+                if closed:
+                    buf.append(text[i:end])
+                    at_word_start = True
+                    i = end
+                    continue
         if (
             ch == "{"
             and (i == 0 or text[i - 1].isspace() or text[i - 1] in ";|&(")
@@ -1983,42 +2199,215 @@ def _tokenize(segment: str) -> List[str]:
         return segment.split()
 
 
-def _has_credential_path(text: str) -> bool:
-    """凭据目录是否出现为绝对/主目录/带子项路径，或 shell 参数中的裸相对目录组件。"""
+def _matches_credential_components(value: str) -> bool:
+    """纯字符串判定：路径组件里是否出现凭据目录名（含通配前缀与 `.config/gh|gcloud`）。"""
+    parts = [part for part in value.split("/") if part not in ("", ".", "..")]
+    for position, part in enumerate(parts):
+        lowered = part.lower()
+        if lowered in CREDENTIAL_DIR_NAMES:
+            return True
+        if any(
+            lowered.startswith(name)
+            and len(lowered) > len(name)
+            and lowered[len(name)] in "*?["
+            for name in CREDENTIAL_DIR_NAMES
+        ):
+            return True
+        if lowered == ".config" and position + 1 < len(parts):
+            nxt = parts[position + 1].lower()
+            if nxt in ("gh", "gcloud") or any(
+                nxt.startswith(name)
+                and len(nxt) > len(name)
+                and nxt[len(name)] in "*?["
+                for name in ("gh", "gcloud")
+            ):
+                return True
+    return False
+
+
+def _split_brace_alternatives(inner: str) -> List[str]:
+    """按顶层逗号切 `{...}` 内的候选（嵌套花括号内的逗号不切）。"""
+    parts: List[str] = []
+    depth = 0
+    start = 0
+    for index, ch in enumerate(inner):
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+        elif ch == "," and depth == 0:
+            parts.append(inner[start:index])
+            start = index + 1
+    parts.append(inner[start:])
+    return parts
+
+
+def _has_expandable_brace(item: str) -> bool:
+    """是否还残留可展开的顶层 `{a,b}`；用于把展开截断判为 fail-closed。"""
+    index = 0
+    n = len(item)
+    while index < n:
+        if item[index] == "{" and not (index > 0 and item[index - 1] == "$"):
+            depth = 0
+            cursor = index
+            while cursor < n:
+                ch = item[cursor]
+                if ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    depth -= 1
+                    if depth == 0:
+                        break
+                cursor += 1
+            if cursor < n and depth == 0:
+                inner = item[index + 1 : cursor]
+                if len(_split_brace_alternatives(inner)) > 1:
+                    return True
+        index += 1
+    return False
+
+
+def _expand_braces(
+    token: str, max_depth: int = 2, max_results: int = 32, max_len: int = 1024
+) -> Tuple[List[str], bool]:
+    """展开顶层 `{a,b}` 列表；返回 (结果, 是否完整展开)，截断或深度耗尽时第二项为 False。"""
+    results = [token]
+    complete = True
+    for _ in range(max_depth):
+        expanded_any = False
+        next_results: List[str] = []
+        for item in results:
+            found = None
+            index = 0
+            n = len(item)
+            while index < n:
+                if item[index] == "{" and not (index > 0 and item[index - 1] == "$"):
+                    depth = 0
+                    cursor = index
+                    while cursor < n:
+                        ch = item[cursor]
+                        if ch == "{":
+                            depth += 1
+                        elif ch == "}":
+                            depth -= 1
+                            if depth == 0:
+                                break
+                        cursor += 1
+                    if cursor < n and depth == 0:
+                        inner = item[index + 1 : cursor]
+                        parts = _split_brace_alternatives(inner)
+                        if len(parts) > 1:
+                            found = item[:index], parts, item[cursor + 1 :]
+                            break
+                index += 1
+            if found is None:
+                next_results.append(item)
+                continue
+            expanded_any = True
+            prefix, parts, suffix = found
+            for part in parts:
+                candidate = prefix + part + suffix
+                if len(candidate) > max_len:
+                    complete = False
+                    continue
+                next_results.append(candidate)
+                if len(next_results) >= max_results:
+                    complete = False
+                    break
+            if len(next_results) >= max_results:
+                break
+        results = next_results[:max_results]
+        if not expanded_any:
+            break
+    if any(_has_expandable_brace(item) for item in results):
+        complete = False
+    return results, complete
+
+
+def _resolve_path_with_suffix(candidate: str, cwd: str, tilde_known: bool) -> Optional[str]:
+    """把候选路径的最近存在祖先 realpath 后拼回尚未创建的后缀；无存在祖先返回 None。"""
+    if not candidate or "://" in candidate or candidate.startswith("-") or len(candidate) > 4096:
+        return None
+    if candidate.startswith("~"):
+        if not tilde_known:
+            return None
+        expanded = os.path.expanduser(candidate)
+        if expanded.startswith("~"):
+            return None
+        value = expanded
+    else:
+        value = candidate
+    if not os.path.isabs(value):
+        if not cwd:
+            return None
+        value = os.path.join(cwd, value)
+    probe = value.rstrip("/") or "/"
+    tail: List[str] = []
+    while not os.path.lexists(probe):
+        parent = os.path.dirname(probe)
+        if parent == probe or not parent:
+            return None
+        name = os.path.basename(probe)
+        if name:
+            tail.append(name)
+        probe = parent
+    resolved = os.path.realpath(probe)
+    for part in reversed(tail):
+        resolved = os.path.join(resolved, part)
+    return resolved
+
+
+def _has_credential_path(
+    text: str, cwd: Optional[str] = None, tilde_known: bool = True
+) -> bool:
+    """凭据目录是否出现为绝对/主目录/带子项路径，或 shell 参数中的裸相对目录组件。
+
+    给了 `cwd` 时还对路径形态候选做 realpath 复查（软链别名、花括号展开）；探测次数有
+    O(1) 上界，达到 `MAX_CRED_REALPATH_PROBES`/`MAX_CRED_LSTAT_PROBES` 即 fail-closed 返回 True。
+    """
     if SENSITIVE_DIR_RE.search(text):
         return True
+    seen: set = set()
+    realpath_probes = 0
+    lstat_probes = 0
     for token in _tokenize(text):
         candidates = [token]
         if "=" in token:
             candidates.append(token.split("=", 1)[1])
         for candidate in candidates:
-            value = candidate.strip("\"'")
-            if "://" in value:
-                continue
-            parts = [part for part in value.split("/") if part not in ("", ".", "..")]
-            for position, part in enumerate(parts):
-                lowered = part.lower()
-                if lowered in CREDENTIAL_DIR_NAMES:
+            expanded, complete = _expand_braces(candidate.strip("\"'"))
+            if not complete:
+                return True
+            for value in expanded:
+                if "://" in value:
+                    continue
+                if _matches_credential_components(value):
                     return True
-                if any(
-                    lowered.startswith(name)
-                    and len(lowered) > len(name)
-                    and lowered[len(name)] in "*?["
-                    for name in CREDENTIAL_DIR_NAMES
-                ):
-                    return True
-                if (
-                    lowered == ".config"
-                    and position + 1 < len(parts)
-                ):
-                    nxt = parts[position + 1].lower()
-                    if nxt in ("gh", "gcloud") or any(
-                        nxt.startswith(name)
-                        and len(nxt) > len(name)
-                        and nxt[len(name)] in "*?["
-                        for name in ("gh", "gcloud")
-                    ):
+                if not cwd:
+                    continue
+                if not value or "://" in value or value.startswith("-") or len(value) > 4096:
+                    continue
+                if value in seen:
+                    continue
+                seen.add(value)
+                if "/" in value or value.startswith("~"):
+                    need_realpath = True
+                else:
+                    if lstat_probes >= MAX_CRED_LSTAT_PROBES:
                         return True
+                    lstat_probes += 1
+                    need_realpath = os.path.islink(os.path.join(cwd, value))
+                if not need_realpath:
+                    continue
+                if realpath_probes >= MAX_CRED_REALPATH_PROBES:
+                    return True
+                realpath_probes += 1
+                resolved = _resolve_path_with_suffix(value, cwd, tilde_known)
+                if resolved and (
+                    SENSITIVE_DIR_RE.search(resolved)
+                    or _matches_credential_components(resolved)
+                ):
+                    return True
     return False
 
 
@@ -2030,6 +2419,7 @@ def _scan_for_group(text: str, executable: bool) -> Optional[Tuple[int, int]]:
     """
     n = len(text)
     i = 0
+    stage_start = 0
     while i < n:
         ch = text[i]
         if ch == "\\" and i + 1 < n:
@@ -2069,8 +2459,14 @@ def _scan_for_group(text: str, executable: bool) -> Optional[Tuple[int, int]]:
         if text.startswith("$(", i) or (ch in "<>" and text.startswith("(", i + 1)):
             i, _ = _scan_balanced(text, i + 2, "(", ")")
             continue
+        if ch == "|":
+            # 只切当前 pipeline stage（`_pipeline_stage` 的最后一个 `|` 之后），
+            # 避免为每个 `(` 重新切片/正则整个前缀（O(k·n)）。
+            stage_start = i + 1
+            i += 1
+            continue
         if ch == "(":
-            prefix = text[:i]
+            prefix = text[stage_start:i]
             executable_here = _group_position([prefix], allow_array=False)
             target = executable_here if executable else (
                 not executable_here and _group_position([prefix], allow_array=True)
@@ -2195,17 +2591,51 @@ def _unwrap_prefixes(
             i += 1
             continue
         base = os.path.basename(tok)
-        if base in ("timeout", "gtimeout"):
-            has_timeout = True
+        if base == "busybox":
+            # busybox <applet> ... 等价于直接执行 applet；查询类参数（--list*/--help/--install）
+            # 不分发 applet，按无可执行命令处理。
             i += 1
-            # Skip flags like `-k 1` or `-s TERM` and the duration arg.
+            if i < len(tokens) and tokens[i] == "--":
+                i += 1
+            if i >= len(tokens):
+                continue
+            nxt = tokens[i]
+            if (
+                nxt.startswith("--list")
+                or nxt == "--help"
+                or nxt == "--install"
+                or nxt.startswith("--install=")
+            ):
+                return "", [], has_timeout, False, env_unparsed
+            continue
+        if base in ("timeout", "gtimeout"):
+            i += 1
+            # 跳过选项：`--` 结束选项；`-k`/`-s`/`--kill-after`/`--signal` 消耗下一 token，
+            # 紧贴写法（-k5/-sTERM）与 `=` 写法（--kill-after=5）只消耗自身。
             while i < len(tokens) and tokens[i].startswith("-"):
-                if tokens[i] in ("-k", "-s", "--kill-after", "--signal") and i + 1 < len(tokens):
-                    i += 2
+                flag = tokens[i]
+                if flag == "--":
+                    i += 1
+                    break
+                if flag in ("-k", "-s", "--kill-after", "--signal"):
+                    i += 2 if i + 1 < len(tokens) else 1
                 else:
                     i += 1
-            if i < len(tokens):
+            if i >= len(tokens):
+                continue
+            duration = tokens[i]
+            if _TIMEOUT_DURATION_RE.match(duration):
                 i += 1
+                try:
+                    value = float(duration.rstrip("smhdSMHD"))
+                except ValueError:
+                    value = 0.0
+                # 只有有限正时长才满足硬超时要求；0/非有限的消耗但不置位（OR 累积）。
+                if math.isfinite(value) and value > 0:
+                    has_timeout = True
+            elif _NONFINITE_TIMEOUT_RE.match(duration):
+                i += 1
+            # 否则是缺失时长（`timeout curl ...`）：不消耗、不置位，下一轮把 curl 当命令词。
             continue
         if base in PREFIX_WRAPPERS:
             i += 1
@@ -2372,7 +2802,7 @@ def scan_secrets(texts: Iterable[str], location: str, rule_id: str, category: st
                 if m.group(0) in SECRET_PLACEHOLDERS:
                     continue
                 if label in ENTROPY_LABELS:
-                    value = m.group(1)
+                    value = m.group(1) if m.group(1) is not None else m.group(2)
                     if PLACEHOLDER_VALUE_RE.match(value) or _shannon_entropy(value) < 3.5:
                         continue
                 return Decision(
@@ -2405,12 +2835,87 @@ def _split_git_global_args(cwd: str, args: List[str]) -> Tuple[str, int]:
     return target_cwd, i
 
 
-def _has_force_flag(args: List[str]) -> bool:
-    """`--force` 或单横线短选项簇里的 `f`；双横线参数中的字母 f（如 `--exclude=eff`）不算。"""
-    return any(a == "--force" or (a.startswith("-") and not a.startswith("--") and "f" in a) for a in args)
+def _git_long_option(arg: str, long_options: Tuple[str, ...]) -> Optional[str]:
+    """把 `--name[=value]`（精确或 git 风格唯一前缀）解析为已知长选项名。"""
+    if not arg.startswith("--") or arg == "--":
+        return None
+    name = arg[2:].split("=", 1)[0]
+    if not name:
+        return None
+    if name in long_options:
+        return name
+    matches = [opt for opt in long_options if opt.startswith(name)]
+    return matches[0] if len(matches) == 1 else None
 
 
-def _scan_git_commit_diff(cwd: str, args: List[str]) -> Optional[Decision]:
+def _git_scan_options(
+    args: List[str],
+    long_options: Tuple[str, ...],
+    value_long: Tuple[str, ...] = (),
+    value_short: str = "",
+) -> Tuple[List[str], List[str], List[str], int]:
+    """解析 `--` 之前的选项：返回 (长选项名, 短选项字母, 位置参数, `--` 下标)。"""
+    longs: List[str] = []
+    shorts: List[str] = []
+    positionals: List[str] = []
+    i = 0
+    n = len(args)
+    while i < n:
+        arg = args[i]
+        if REDIRECT_TOKEN_RE.fullmatch(arg):
+            i += 2
+            continue
+        if REDIRECT_PREFIX_RE.match(arg):
+            i += 1
+            continue
+        if arg == "--":
+            return longs, shorts, positionals, i
+        if arg.startswith("--"):
+            name = _git_long_option(arg, long_options)
+            if name is not None:
+                longs.append(name)
+                if name in value_long and "=" not in arg and i + 1 < n:
+                    i += 1
+            i += 1
+            continue
+        if arg.startswith("-") and arg != "-":
+            letters = arg[1:]
+            j = 0
+            while j < len(letters):
+                ch = letters[j]
+                shorts.append(ch)
+                if ch in value_short:
+                    if j == len(letters) - 1 and i + 1 < n:
+                        i += 1
+                    break
+                j += 1
+            i += 1
+            continue
+        positionals.append(arg)
+        i += 1
+    return longs, shorts, positionals, -1
+
+
+def _git_non_redirect_args(args: List[str]) -> List[str]:
+    """去掉重定向 token 及其目标，只留下可作参数/路径的 token。"""
+    out: List[str] = []
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if REDIRECT_TOKEN_RE.fullmatch(arg):
+            i += 2
+            continue
+        if REDIRECT_PREFIX_RE.match(arg):
+            i += 1
+            continue
+        out.append(arg)
+        i += 1
+    return out
+
+
+def _scan_git_commit_diff(
+    cwd: str, args: List[str], ctx: Optional[_EvalContext] = None
+) -> Optional[Decision]:
     """Scan staged (and `-a` / path-specified) diffs before `git commit`."""
     target_cwd, i = _split_git_global_args(cwd, args)
 
@@ -2449,6 +2954,17 @@ def _scan_git_commit_diff(cwd: str, args: List[str]) -> Optional[Decision]:
         diff_cmds.append(["git", "-C", target_cwd, "diff"])
 
     for dcmd in diff_cmds:
+        if ctx is not None:
+            remaining = ctx.remaining()
+            if remaining <= 0:
+                return _deny(
+                    "无法完成 git 提交前的暂存变更密钥扫描（超出时间预算），已阻断。",
+                    "git.commit_scan_failed",
+                    "git",
+                )
+            timeout = min(4.0, remaining)
+        else:
+            timeout = 4.0
         try:
             proc = subprocess.run(
                 dcmd,
@@ -2457,7 +2973,7 @@ def _scan_git_commit_diff(cwd: str, args: List[str]) -> Optional[Decision]:
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                timeout=4,
+                timeout=timeout,
                 check=False,
             )
         except (OSError, subprocess.SubprocessError):
@@ -2486,73 +3002,150 @@ def _scan_git_commit_diff(cwd: str, args: List[str]) -> Optional[Decision]:
 
 def _git_staged_only(sub_args: List[str]) -> bool:
     """`git restore --staged` 只动暂存区（可逆），未带 `--worktree` 时不碰工作区。"""
-    staged = worktree = False
-    for arg in sub_args:
-        if arg == "--staged":
-            staged = True
-        elif arg == "--worktree":
-            worktree = True
-        elif arg.startswith("-") and not arg.startswith("--"):
-            staged = staged or "S" in arg[1:]
-            worktree = worktree or "W" in arg[1:]
+    longs, shorts, _, _ = _git_scan_options(
+        sub_args, GIT_RESTORE_LONG_OPTIONS, GIT_RESTORE_VALUE_LONG_OPTIONS, "sU"
+    )
+    staged = "staged" in longs or "S" in shorts
+    worktree = "worktree" in longs or "W" in shorts
     return staged and not worktree
 
 
-def _git_wide_discard(sub: str, sub_args: List[str]) -> bool:
-    """是否整仓级丢弃工作区修改：`-f` 或整仓路径；`restore --staged` 例外。"""
-    if sub == "restore" and _git_staged_only(sub_args):
-        return False
-    return _has_force_flag(sub_args) or _git_whole_tree_path(sub_args)
-
-
-def _git_whole_tree_path(sub_args: List[str]) -> bool:
-    """`. `、`./`、`:/` 等整仓级路径参数（`--` 前后的位置参数都计入）。"""
-    return any(
-        arg in GIT_WHOLE_TREE_PATHS or arg.startswith(":/")
-        for arg in sub_args
-        if not arg.startswith("-")
+def _git_ref_exists(
+    repo_cwd: str, ref: str, ctx: Optional[_EvalContext] = None
+) -> bool:
+    """只读 `git rev-parse --verify` 能证明 `<ref>^{commit}` 时，才视为可切分支的 ref。"""
+    proc = _run_git_ro(
+        repo_cwd, ["rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], ctx=ctx
     )
+    return proc is not None and proc.returncode == 0
 
 
-def _check_git_action(args: List[str], cwd: str) -> Optional[Decision]:
+def _git_discard_worktree(
+    sub: str, sub_args: List[str], cwd: str, ctx: Optional[_EvalContext] = None
+) -> bool:
+    """是否丢弃工作区修改：restore 非纯 staged；switch/checkout 强切；checkout 裸 pathspec。"""
+    if sub == "restore":
+        return not _git_staged_only(sub_args)
+    if sub == "switch":
+        longs, shorts, _, _ = _git_scan_options(
+            sub_args, GIT_SWITCH_LONG_OPTIONS, GIT_SWITCH_VALUE_LONG_OPTIONS, "cC"
+        )
+        return "force" in longs or "discard-changes" in longs or "f" in shorts
+    if sub == "checkout":
+        longs, shorts, positionals, dash = _git_scan_options(
+            sub_args, GIT_CHECKOUT_LONG_OPTIONS, GIT_CHECKOUT_VALUE_LONG_OPTIONS, "bBU"
+        )
+        if dash >= 0 and _git_non_redirect_args(sub_args[dash + 1 :]):
+            return True
+        if "force" in longs or "f" in shorts:
+            return True
+        path_mode = set(longs).intersection(GIT_CHECKOUT_PATH_OPTIONS) or set(shorts).intersection(("2", "3", "p"))
+        if path_mode or len(positionals) >= 2:
+            return True
+        if len(positionals) == 1:
+            # 不用 cwd 下文件是否存在来放行：worktree/env 改写可绕过；只有 git 证明是 ref 才放行。
+            return not _git_ref_exists(cwd, positionals[0], ctx=ctx)
+        return False
+    return False
+
+
+def _check_git_action(
+    args: List[str], cwd: str, ctx: Optional[_EvalContext] = None
+) -> Optional[Decision]:
     """Return a Decision for git subcommands, or None when no rule applies."""
-    _, i = _split_git_global_args(cwd, args)
+    target_cwd, i = _split_git_global_args(cwd, args)
     if i >= len(args):
         return None
 
     sub = args[i]
     sub_args = args[i + 1 :]
 
-    # commit 只落本地、不影响远端，不触发确认；仅保留提交前的密钥扫描。
+    # commit 的密钥扫描命中仍优先 deny；未命中则确认（须用户明确要求，§7）。
     if sub == "commit":
-        return _scan_git_commit_diff(cwd, args)
+        hit = _scan_git_commit_diff(cwd, args, ctx=ctx)
+        if hit is not None:
+            return hit
+        return _ask(
+            "执行 `git commit` 须在用户明确要求时提交，请确认（§7）。", "git.commit", "git"
+        )
 
     if sub == "push":
         return _ask("执行 `git push` 须经用户明确要求或确认（§7）。", "git.push", "git")
 
-    if sub == "reset" and "--hard" in sub_args:
-        return _ask("执行 `git reset --hard` 会丢弃未提交改动，请确认（§1）。", "git.reset_hard", "git")
+    if sub == "reset":
+        longs, _, _, _ = _git_scan_options(
+            sub_args, GIT_RESET_LONG_OPTIONS, GIT_RESET_VALUE_LONG_OPTIONS, "U"
+        )
+        if "hard" in longs:
+            return _ask("执行 `git reset --hard` 会丢弃未提交改动，请确认（§1）。", "git.reset_hard", "git")
+
+    if sub == "rebase":
+        return _ask("执行 `git rebase` 会改写提交历史，请确认（§1）。", "git.rebase", "git")
+
+    if sub == "filter-branch":
+        return _ask(
+            "执行 `git filter-branch` 会批量改写提交历史，请确认（§1）。",
+            "git.filter_branch",
+            "git",
+        )
+
+    if sub == "update-ref":
+        longs, shorts, _, _ = _git_scan_options(
+            sub_args, GIT_UPDATE_REF_LONG_OPTIONS, (), "m"
+        )
+        if "delete" in longs or "d" in shorts:
+            return _ask(
+                "执行 `git update-ref -d/--delete` 会删除引用，请确认（§1）。",
+                "git.update_ref_delete",
+                "git",
+            )
+
+    if sub == "worktree" and sub_args and sub_args[0] == "remove":
+        longs, shorts, _, _ = _git_scan_options(
+            sub_args[1:], GIT_WORKTREE_REMOVE_LONG_OPTIONS
+        )
+        if "force" in longs or "f" in shorts:
+            return _ask(
+                "执行 `git worktree remove --force/-f` 会强制删除工作树，请确认（§1）。",
+                "git.worktree_remove_force",
+                "git",
+            )
 
     if sub == "clean":
-        has_force = _has_force_flag(sub_args)
-        has_dry = any(
-            a == "--dry-run" or (a.startswith("-") and not a.startswith("--") and "n" in a)
-            for a in sub_args
+        longs, shorts, _, _ = _git_scan_options(
+            sub_args, GIT_CLEAN_LONG_OPTIONS, GIT_CLEAN_VALUE_LONG_OPTIONS, "e"
         )
+        has_force = "force" in longs or "f" in shorts
+        has_dry = "dry-run" in longs or "n" in shorts
         if has_force and not has_dry:
             return _ask("执行 `git clean -f` 会永久删除未跟踪文件，请确认（§1）。", "git.clean_force", "git")
 
-    # 单文件丢弃与切分支可逆，只有整仓级丢弃（`.`/`./`/`:/`/`-f`）才需确认。
-    if sub in ("checkout", "restore") and _git_wide_discard(sub, sub_args):
+    # restore 只要会改工作区就确认（纯 --staged/-S 可逆放行）；switch/checkout 的强切、
+    # 整树路径与裸 pathspec 同样会丢弃工作区修改，统一确认（§1）。
+    if sub in ("checkout", "restore", "switch") and _git_discard_worktree(
+        sub, sub_args, target_cwd, ctx=ctx
+    ):
         return _ask(
-            f"执行 `git {sub}` 整仓丢弃工作区修改不可逆，请确认（§1）。", "git.discard_wide", "git"
+            f"执行 `git {sub}` 会丢弃工作区修改且不可逆，请确认（§1）。",
+            "git.discard_worktree",
+            "git",
         )
 
     if sub == "stash" and any(a in ("drop", "clear") for a in sub_args):
         return _ask("执行 `git stash drop/clear` 不可逆，请确认（§1）。", "git.stash_drop", "git")
 
-    if sub == "branch" and "-D" in sub_args:
-        return _ask("执行 `git branch -D` 会强制删除分支，请确认（§1）。", "git.branch_delete", "git")
+    if sub == "branch":
+        longs, shorts, _, _ = _git_scan_options(
+            sub_args, GIT_BRANCH_LONG_OPTIONS, GIT_BRANCH_VALUE_LONG_OPTIONS, "u"
+        )
+        if "D" in shorts or (
+            ("delete" in longs or "d" in shorts) and ("force" in longs or "f" in shorts)
+        ):
+            return _ask(
+                "执行 `git branch -D/--delete --force` 会强制删除分支，请确认（§1）。",
+                "git.branch_delete",
+                "git",
+            )
 
     return None
 
@@ -2577,24 +3170,44 @@ def _is_temp_subpath(resolved_path: str) -> bool:
     return any(_rel_subpath(resolved_path, r) is not None for r in RM_TEMP_ROOTS)
 
 
-def _run_git_ro(repo_root: str, git_args: List[str]) -> Optional[subprocess.CompletedProcess[str]]:
-    """Run a read-only git query with short timeout; returns None on error/timeout."""
+def _run_git_ro(
+    repo_root: str, git_args: List[str], ctx: Optional[_EvalContext] = None
+) -> Optional[subprocess.CompletedProcess[str]]:
+    """Run a read-only git query with short timeout; returns None on error/timeout/预算耗尽。"""
+    cache_key = (repo_root, tuple(git_args))
+    if ctx is not None:
+        if cache_key in ctx.git_cache:
+            return ctx.git_cache[cache_key]
+        remaining = ctx.remaining()
+        if remaining <= 0:
+            return None
+        timeout = min(2.0, remaining)
+    else:
+        timeout = 2.0
     try:
-        return subprocess.run(
+        proc: Optional[subprocess.CompletedProcess[str]] = subprocess.run(
             ["git", "-C", repo_root, *git_args],
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=2,
+            timeout=timeout,
             check=False,
         )
     except (OSError, subprocess.SubprocessError):
-        return None
+        proc = None
+    if ctx is not None:
+        ctx.git_cache[cache_key] = proc
+    return proc
 
 
-def _is_git_safe_rm_target(target_real: str, exists: bool, is_dir: bool) -> bool:
+def _is_git_safe_rm_target(
+    target_real: str,
+    exists: bool,
+    is_dir: bool,
+    ctx: Optional[_EvalContext] = None,
+) -> bool:
     """In Git repos, allow `.gitignore`-only targets and clean tracked single files."""
     probe = target_real if (exists and is_dir) else os.path.dirname(target_real)
     while probe and not os.path.isdir(probe):
@@ -2605,8 +3218,11 @@ def _is_git_safe_rm_target(target_real: str, exists: bool, is_dir: bool) -> bool
     if not probe or not os.path.isdir(probe):
         return False
 
-    top = _run_git_ro(probe, ["rev-parse", "--show-toplevel"])
-    if top is None or top.returncode != 0:
+    top = _run_git_ro(probe, ["rev-parse", "--show-toplevel"], ctx=ctx)
+    if top is None:
+        # git 不可用、超时或预算耗尽：无法证明目标安全，按高危确认（fail-closed）。
+        return False
+    if top.returncode != 0:
         # Outside a Git repo, deleting an existing single file/symlink inside cwd is bounded.
         return exists and not is_dir
 
@@ -2618,22 +3234,26 @@ def _is_git_safe_rm_target(target_real: str, exists: bool, is_dir: bool) -> bool
     if ".git" in repo_rel_posix.split("/"):
         return False
 
-    ign = _run_git_ro(repo_root, ["check-ignore", "-q", "--", repo_rel_posix])
+    ign = _run_git_ro(repo_root, ["check-ignore", "-q", "--", repo_rel_posix], ctx=ctx)
     if ign is None:
         return False
     if ign.returncode == 0:
         if not is_dir:
             return True
-        ls = _run_git_ro(repo_root, ["ls-files", "--", repo_rel_posix])
-        st = _run_git_ro(repo_root, ["status", "--porcelain", "--untracked-files=all", "--", repo_rel_posix])
+        ls = _run_git_ro(repo_root, ["ls-files", "--", repo_rel_posix], ctx=ctx)
+        st = _run_git_ro(
+            repo_root,
+            ["status", "--porcelain", "--untracked-files=all", "--", repo_rel_posix],
+            ctx=ctx,
+        )
         return (
             ls is not None and ls.returncode == 0 and not ls.stdout.strip()
             and st is not None and st.returncode == 0 and not st.stdout.strip()
         )
 
     if exists and not is_dir:
-        ls = _run_git_ro(repo_root, ["ls-files", "--", repo_rel_posix])
-        st = _run_git_ro(repo_root, ["status", "--porcelain", "--", repo_rel_posix])
+        ls = _run_git_ro(repo_root, ["ls-files", "--", repo_rel_posix], ctx=ctx)
+        st = _run_git_ro(repo_root, ["status", "--porcelain", "--", repo_rel_posix], ctx=ctx)
         return (
             ls is not None and ls.returncode == 0 and bool(ls.stdout.strip())
             and st is not None and st.returncode == 0 and not st.stdout.strip()
@@ -2669,11 +3289,12 @@ def _allow_config() -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def _confirm_exempt(rule_id: str) -> bool:
+def _confirm_exempt(rule_id: str, ctx: Optional[_EvalContext] = None) -> bool:
     """`confirm_exempt` 命中：精确规则、`category`、`category.*` 或 `*`（保护规则永不免）。"""
     if rule_id in EXEMPT_PROTECTED_RULES:
         return False
-    entries = _allow_config().get("confirm_exempt")
+    config = ctx.get_allow_config() if ctx is not None else _allow_config()
+    entries = config.get("confirm_exempt")
     if not isinstance(entries, list):
         return False
     category = rule_id.split(".", 1)[0]
@@ -2830,8 +3451,9 @@ def _apply_confirm_exempt(
     cmd: str,
     cwd: str,
     pending_audits: Optional[List[Tuple[Decision, str, str]]] = None,
+    ctx: Optional[_EvalContext] = None,
 ) -> Optional[Decision]:
-    if decision is None or decision.decision != "force_ask" or not _confirm_exempt(decision.rule_id):
+    if decision is None or decision.decision != "force_ask" or not _confirm_exempt(decision.rule_id, ctx=ctx):
         return decision
     if pending_audits is None:
         _audit_exempt(decision, cmd, cwd)
@@ -2846,10 +3468,15 @@ def _flush_exempt_audits(pending_audits: List[Tuple[Decision, str, str]]) -> Non
         _audit_exempt(decision, cmd, cwd)
 
 
-def _rm_allow_prefixes() -> Tuple[str, ...]:
+def _rm_allow_prefixes(ctx: Optional[_EvalContext] = None) -> Tuple[str, ...]:
     """读取 `rm_allow_prefixes`：绝对目录前缀，删其内部跳过确认；`~` 按当前 HOME 展开。"""
-    raw = _allow_config().get("rm_allow_prefixes")
+    if ctx is not None and ctx.rm_allow_prefixes is not None:
+        return ctx.rm_allow_prefixes
+    config = ctx.get_allow_config() if ctx is not None else _allow_config()
+    raw = config.get("rm_allow_prefixes")
     if not isinstance(raw, list):
+        if ctx is not None:
+            ctx.rm_allow_prefixes = ()
         return ()
     home_real = os.path.realpath(os.path.expanduser("~"))
     prefixes: List[str] = []
@@ -2867,10 +3494,18 @@ def _rm_allow_prefixes() -> Tuple[str, ...]:
         if _has_credential_path(resolved):
             continue
         prefixes.append(resolved)
-    return tuple(prefixes)
+    result = tuple(prefixes)
+    if ctx is not None:
+        ctx.rm_allow_prefixes = result
+    return result
 
 
-def _rm_target_is_disposable(target: str, cwd: str, tilde_known: bool = True) -> bool:
+def _rm_target_is_disposable(
+    target: str,
+    cwd: str,
+    tilde_known: bool = True,
+    ctx: Optional[_EvalContext] = None,
+) -> bool:
     """临时目录、缓存/构建产物、空目录、`.gitignore` 干净目录、干净受控单文件、白名单前缀可放行。"""
     if not target:
         return False
@@ -2905,9 +3540,11 @@ def _rm_target_is_disposable(target: str, cwd: str, tilde_known: bool = True) ->
 
     if ".git" in target_real.replace(os.sep, "/").split("/"):
         return False
-    if _has_credential_path(target) or _has_credential_path(target_real):
+    if _has_credential_path(target, cwd=cwd, tilde_known=tilde_known) or _has_credential_path(
+        target_real, cwd=cwd, tilde_known=tilde_known
+    ):
         return False
-    if any(_rel_subpath(target_real, p) is not None for p in _rm_allow_prefixes()):
+    if any(_rel_subpath(target_real, p) is not None for p in _rm_allow_prefixes(ctx)):
         return True  # 白名单只覆盖前缀内部：删前缀目录本身仍须确认
     if _is_temp_subpath(target_real):
         return True
@@ -2930,7 +3567,7 @@ def _rm_target_is_disposable(target: str, cwd: str, tilde_known: bool = True) ->
         except OSError:
             return False
 
-    return _is_git_safe_rm_target(target_real, exists=exists, is_dir=is_dir)
+    return _is_git_safe_rm_target(target_real, exists=exists, is_dir=is_dir, ctx=ctx)
 
 
 def _describe_rm_target(target: str, cwd: str, tilde_known: bool) -> str:
@@ -2955,7 +3592,12 @@ def _describe_rm_target(target: str, cwd: str, tilde_known: bool) -> str:
     return f"{shown}（{kind}）"
 
 
-def _check_rm_force(args: List[str], cwd: str, tilde_known: bool = True) -> Optional[Decision]:
+def _check_rm_force(
+    args: List[str],
+    cwd: str,
+    tilde_known: bool = True,
+    ctx: Optional[_EvalContext] = None,
+) -> Optional[Decision]:
     # `-r`/`-R` 本身就是递归删除；`-f` 只关掉交互提示，不能作为放行依据。
     has_r = any(a == "--recursive" or (a.startswith("-") and not a.startswith("--") and ("r" in a or "R" in a)) for a in args)
     if not has_r:
@@ -2979,7 +3621,9 @@ def _check_rm_force(args: List[str], cwd: str, tilde_known: bool = True) -> Opti
             targets.append(arg)
 
     # 全部目标都是可控安全路径才放行，防止 `rm -rf .tmp-a /etc` 夹带。
-    if targets and all(_rm_target_is_disposable(t, cwd, tilde_known) for t in targets):
+    if targets and all(
+        _rm_target_is_disposable(t, cwd, tilde_known, ctx=ctx) for t in targets
+    ):
         return None
     reason = "执行递归删除 `rm -r`/`rm -rf` 属于不可逆高危操作，请确认（§1）。"
     if targets:
@@ -2990,18 +3634,92 @@ def _check_rm_force(args: List[str], cwd: str, tilde_known: bool = True) -> Opti
     return _ask(reason, "destructive.rm_rf", "destructive")
 
 
-def _check_find_delete(args: List[str]) -> Optional[Decision]:
-    """`find -delete` 与 `-exec rm` 等同批量删除，不能因不写 rm 就放行。"""
-    for index, arg in enumerate(args):
-        if arg == "-delete" or (arg in ("-exec", "-execdir") and index + 1 < len(args)):
-            follow = os.path.basename(args[index + 1]) if arg != "-delete" else ""
-            if arg == "-delete" or follow in ("rm", "rmdir", "shred"):
-                return _ask(
+def _check_find_delete(
+    args: List[str],
+    cwd: str,
+    tilde_known: bool = True,
+    pending_audits: Optional[List[Tuple[Decision, str, str]]] = None,
+    _depth: int = 0,
+    _ctx: Optional[_EvalContext] = None,
+) -> Optional[Decision]:
+    """`find -delete` 与 `-exec/-execdir/-ok/-okdir` 等同批量删除，不能因不写 rm 就放行。
+
+    循环扫描全部参数（不因首个 `-exec` 停止）；shell/eval/su 的 exec 命令用
+    `shlex.join` 保留 argv 边界后递归评估。
+    """
+    best: Optional[Decision] = None
+    index = 0
+    while index < len(args):
+        if _ctx is not None and _ctx.remaining() <= 0:
+            return best or _ask(
+                "命令静态检查超出时间预算（6s），无法完成扫描，请确认（fail-closed）。",
+                "hook.budget_exceeded",
+                "hook",
+            )
+        arg = args[index]
+        index += 1
+        if arg == "-delete":
+            hit = _ask(
+                "`find -delete` / `-exec rm` 会批量删除文件，请确认（§1）。",
+                "destructive.find_delete",
+                "destructive",
+            )
+            if best is None:
+                best = hit
+            continue
+        if arg not in ("-exec", "-execdir", "-ok", "-okdir"):
+            continue
+        exec_tokens: List[str] = []
+        while index < len(args) and args[index] not in (";", "+"):
+            exec_tokens.append(args[index])
+            index += 1
+        if index < len(args):
+            index += 1
+        if not exec_tokens:
+            continue
+        exec_base, _exec_args, _, _, exec_unparsed = _unwrap_prefixes(list(exec_tokens))
+        if exec_unparsed:
+            hit = _ask(
+                "`find -exec` 中的 `env -S` 变量展开/转义无法静态解析，实际命令无法确认，请确认（§3/§4）。",
+                "wrapper.env_split_unparsed",
+                "wrapper",
+            )
+        elif not exec_base:
+            continue
+        elif exec_base in ("rm", "rmdir", "shred") or "$" in exec_base or "`" in exec_base:
+            hit = _ask(
+                "`find -delete` / `-exec rm` 会批量删除文件，请确认（§1）。",
+                "destructive.find_delete",
+                "destructive",
+            )
+        elif exec_base in SHELL_C_CMDS or exec_base in ("eval", "su"):
+            nested = evaluate_command(
+                shlex.join(exec_tokens),
+                cwd=cwd,
+                check_stdin=False,
+                report_fix=False,
+                tilde_known=tilde_known,
+                pending_audits=pending_audits,
+                _depth=_depth + 1,
+                _ctx=_ctx,
+            )
+            if nested is None:
+                continue
+            if nested.decision == "deny":
+                return nested
+            if nested.decision == "force_ask" and nested.category == "destructive":
+                hit = _ask(
                     "`find -delete` / `-exec rm` 会批量删除文件，请确认（§1）。",
                     "destructive.find_delete",
                     "destructive",
                 )
-    return None
+            else:
+                hit = nested
+        else:
+            continue
+        if best is None:
+            best = hit
+    return best
 
 
 def _check_network_timeout(cmd: str, args: List[str], has_timeout_wrapper: bool) -> Optional[Decision]:
@@ -3016,7 +3734,12 @@ def _check_network_timeout(cmd: str, args: List[str], has_timeout_wrapper: bool)
             "network",
         )
     if cmd == "wget":
-        if any(a in ("-T", "--timeout") or a.startswith("--timeout=") for a in args):
+        if any(
+            a in ("-T", "--timeout")
+            or a.startswith("--timeout=")
+            or (a.startswith("-T") and a[2:].isdigit())
+            for a in args
+        ):
             return None
         return _deny(
             "网络命令 `wget` 必须显式设置硬超时（如 `-T 10` 或外层 `timeout`/`gtimeout`）（§2）。",
@@ -3030,7 +3753,12 @@ def _check_network_timeout(cmd: str, args: List[str], has_timeout_wrapper: bool)
             "network",
         )
     if cmd == "nc":
-        if any(a in ("-w", "-G") for a in args):
+        if any(
+            a in ("-w", "-G")
+            or (a.startswith("-w") and a[2:].isdigit())
+            or (a.startswith("-G") and a[2:].isdigit())
+            for a in args
+        ):
             return None
         return _deny(
             "网络探测 `nc` 必须设置超时（`-w <秒>` 或外层 `timeout`/`gtimeout`）（§2）。",
@@ -3519,8 +4247,11 @@ def _inline_code_hit(base: str, args: List[str]) -> bool:
     )
 
 
-def _shell_c_scripts(args: List[str], *, su: bool = False) -> List[str]:
-    """Extract getopt-style `-c` command strings without confusing long options or option values."""
+def _shell_c_scripts(args: List[str], *, su: bool = False, fish: bool = False) -> List[str]:
+    """Extract getopt-style `-c` command strings without confusing long options or option values.
+
+    `fish=True` additionally recognizes fish's `--command`/`--command=` forms.
+    """
     scripts: List[str] = []
     value_options = {"s"} if su else {"o", "O"}
     index = 0
@@ -3530,11 +4261,11 @@ def _shell_c_scripts(args: List[str], *, su: bool = False) -> List[str]:
         if arg == "--":
             break
         if arg.startswith("--"):
-            if su and arg == "--command":
+            if (su or fish) and arg == "--command":
                 if index < len(args):
                     scripts.append(args[index])
                     index += 1
-            elif su and arg.startswith("--command="):
+            elif (su or fish) and arg.startswith("--command="):
                 scripts.append(arg.split("=", 1)[1])
             elif not su and arg in {"--rcfile", "--init-file"} and index < len(args):
                 index += 1
@@ -3576,6 +4307,8 @@ def evaluate_command(
     report_fix: bool = True,
     tilde_known: bool = True,
     pending_audits: Optional[List[Tuple[Decision, str, str]]] = None,
+    _depth: int = 0,
+    _ctx: Optional[_EvalContext] = None,
 ) -> Optional[Decision]:
     """Evaluate a shell command; returns a Decision (deny | force_ask) or None.
 
@@ -3585,7 +4318,14 @@ def evaluate_command(
     内层片段，拿它替换整条命令会丢掉外层包装（`bash -c '…'`、`echo $(…)`），因此不附 `fixed_command`。
     `tilde_known=False` 表示外层已改写 HOME 或换用户执行，`~` 不再静态展开，递归片段继承该标记。
     `pending_audits` 收集 `confirm_exempt` 的审计记录；由 evaluate_payload 在最终允许执行时统一落盘。
+    `_depth` 限制嵌套评估深度（超过 `MAX_EVAL_DEPTH` fail-closed）；`_ctx` 在一次请求的递归间共享
+    6s 预算与只读缓存。
     """
+    _ctx = _ctx or _EvalContext()
+    if _depth > MAX_EVAL_DEPTH:
+        return _ask(
+            "命令嵌套过深无法静态确认，请确认（§3）。", "wrapper.recursion_limit", "wrapper"
+        )
     stripped = cmd.strip()
     if not stripped:
         return None
@@ -3671,10 +4411,21 @@ def evaluate_command(
             if weak is None:
                 weak = decision
             return
-        decision = _apply_confirm_exempt(decision, stripped, cwd, pending_audits)
+        decision = _apply_confirm_exempt(
+            decision, stripped, cwd, pending_audits, ctx=_ctx
+        )
         if decision is None:
             return
         if decision.decision == "deny" or best is None:
+            best = decision
+        elif (
+            best.decision == "force_ask"
+            and decision.decision == "force_ask"
+            and best.category == "wrapper"
+            and decision.category != "wrapper"
+        ):
+            # 具体操作（rm/git/credential/network）优先于泛化 wrapper 提示，避免
+            # 动态命令词抢走真正应告知用户的规则身份。
             best = decision
 
     def scan_group_fragment(fragment: str) -> bool:
@@ -3682,6 +4433,15 @@ def evaluate_command(
         audit_start = len(pending_audits) if pending_audits is not None else 0
         probe = _strip_single_quotes(fragment)
         for sub in _iter_substitutions(probe) + _iter_process_substitutions(probe):
+            if _ctx.remaining() <= 0:
+                record(
+                    _ask(
+                        "命令静态检查超出时间预算（6s），无法完成扫描，请确认（fail-closed）。",
+                        "hook.budget_exceeded",
+                        "hook",
+                    )
+                )
+                return False
             record(
                 evaluate_command(
                     sub,
@@ -3690,6 +4450,8 @@ def evaluate_command(
                     report_fix=False,
                     tilde_known=tilde_known,
                     pending_audits=pending_audits,
+                    _depth=_depth + 1,
+                    _ctx=_ctx,
                 )
             )
             if best is not None and best.decision == "deny":
@@ -3701,7 +4463,9 @@ def evaluate_command(
             item[0].rule_id == "credential.dir"
             for item in pending_audits[audit_start:]
         )
-        if not already_logged and _has_credential_path(fragment):
+        if not already_logged and _has_credential_path(
+            fragment, cwd=cwd, tilde_known=tilde_known
+        ):
             record(
                 _ask(
                     "命令涉及敏感凭据目录（如 `.ssh`/`.aws`/`.gnupg`），须由用户明确授权（§3）。",
@@ -3714,6 +4478,15 @@ def evaluate_command(
     # 未加引号定界符的 heredoc 正文仍是数据，只有其中的替换会被执行。
     for heredoc_body in unquoted_heredoc_bodies:
         for inner in _iter_substitutions(heredoc_body):
+            if _ctx.remaining() <= 0:
+                record(
+                    _ask(
+                        "命令静态检查超出时间预算（6s），无法完成扫描，请确认（fail-closed）。",
+                        "hook.budget_exceeded",
+                        "hook",
+                    )
+                )
+                return merge_weak(best)
             record(
                 evaluate_command(
                     inner,
@@ -3722,6 +4495,8 @@ def evaluate_command(
                     report_fix=False,
                     tilde_known=tilde_known,
                     pending_audits=pending_audits,
+                    _depth=_depth + 1,
+                    _ctx=_ctx,
                 )
             )
             if best is not None and best.decision == "deny":
@@ -3764,7 +4539,25 @@ def evaluate_command(
 
     pending_case_pattern = False
     pending_pattern_prefix = ""
+    _token_cache: dict = {}
+
+    def segment_tokens(seg: str) -> List[str]:
+        """同一段命令只分词一次（重定向标签预检与主检查共用）；调用方需自行复制再解包。"""
+        cached = _token_cache.get(seg)
+        if cached is None:
+            cached = _tokenize(seg)
+            _token_cache[seg] = cached
+        return cached
+
     for stmt_idx, stmt in enumerate(statements):
+        if _ctx.remaining() <= 0:
+            return merge_weak(
+                _deny(
+                    "命令静态检查超出时间预算（6s），已阻断（fail-closed）。",
+                    "hook.budget_exceeded",
+                    "hook",
+                )
+            )
         stmt_no_comments = _strip_comments(stmt).strip()
         if not stmt_no_comments:
             continue
@@ -3831,9 +4624,17 @@ def evaluate_command(
 
         # `</dev/null` 落在管道非首段的输入型命令上，等于把上一段输出丢掉并读到 EOF。
         for seg_idx, seg in enumerate(pipe_segments):
+            if _ctx.remaining() <= 0:
+                return merge_weak(
+                    _deny(
+                        "命令静态检查超出时间预算（6s），已阻断（fail-closed）。",
+                        "hook.budget_exceeded",
+                        "hook",
+                    )
+                )
             if seg_idx == 0:
                 continue
-            label = _pipe_redirect_label(seg)
+            label = _pipe_redirect_label(seg, segment_tokens(seg))
             if label:
                 fixed_stmt = rewrite_parse_fixed(
                     stmt,
@@ -3866,6 +4667,14 @@ def evaluate_command(
                 break
 
         for seg_idx, seg in enumerate(pipe_segments):
+            if _ctx.remaining() <= 0:
+                return merge_weak(
+                    _deny(
+                        "命令静态检查超出时间预算（6s），已阻断（fail-closed）。",
+                        "hook.budget_exceeded",
+                        "hook",
+                    )
+                )
             redirect_env = _env_redirect_target(seg)
             if redirect_env:
                 record(
@@ -3909,6 +4718,8 @@ def evaluate_command(
                         report_fix=False,
                         tilde_known=tilde_known,
                         pending_audits=pending_audits,
+                        _depth=_depth + 1,
+                        _ctx=_ctx,
                     )
                 )
                 if best is not None and best.decision == "deny":
@@ -3926,6 +4737,8 @@ def evaluate_command(
                         report_fix=False,
                         tilde_known=tilde_known,
                         pending_audits=pending_audits,
+                        _depth=_depth + 1,
+                        _ctx=_ctx,
                     )
                 )
                 if best is not None and best.decision == "deny":
@@ -3943,13 +4756,15 @@ def evaluate_command(
                         report_fix=False,
                         tilde_known=tilde_known,
                         pending_audits=pending_audits,
+                        _depth=_depth + 1,
+                        _ctx=_ctx,
                     )
                 )
                 if best is not None and best.decision == "deny":
                     return merge_weak(best)
                 continue
 
-            tokens = _tokenize(seg)
+            tokens = list(segment_tokens(seg))
             head_token = tokens[0].lstrip("({!") if tokens else ""
             condition_stmt = any(
                 head_token == keyword or head_token.startswith(keyword + "(")
@@ -3983,10 +4798,19 @@ def evaluate_command(
             seg_has_stdin = bool(
                 STDIN_REDIRECTION_RE.search(_mask_substitutions(_mask_quotes(seg)))
             )
+            # 命令词本身来自变量/命令替换时无法静态确认实际执行什么；fail-closed 交给用户确认。
+            if "$" in base or "`" in base:
+                record(
+                    _ask(
+                        "命令词含变量展开或命令替换，实际执行的命令无法静态确认，请确认（§3）。",
+                        "wrapper.dynamic_command",
+                        "wrapper",
+                    )
+                )
 
-            # Recursively check `sh -c` / `bash -lc` / `zsh -ec` inner script.
-            if base in ("sh", "bash", "zsh"):
-                for script in _shell_c_scripts(args):
+            # Recursively check `sh -c` / `bash -lc` / `zsh -ec` / `fish -c` inner script.
+            if base in SHELL_C_CMDS:
+                for script in _shell_c_scripts(args, fish=(base == "fish")):
                     record(
                         evaluate_command(
                             script,
@@ -3995,10 +4819,40 @@ def evaluate_command(
                             report_fix=False,
                             tilde_known=tilde_known and not QUOTED_TILDE_RE.search(seg),
                             pending_audits=pending_audits,
+                            _depth=_depth + 1,
+                            _ctx=_ctx,
                         )
                     )
                     if best is not None and best.decision == "deny":
                         return merge_weak(best)
+
+            if base == "eval":
+                eval_args = list(args)
+                while eval_args and eval_args[0] == "--":
+                    eval_args.pop(0)
+                # shell 的 `eval` 把参数按空格拼回一个字符串再重新解析（不是 argv 直传）。
+                record(
+                    evaluate_command(
+                        " ".join(eval_args),
+                        cwd=cwd,
+                        check_stdin=check_stdin and not seg_has_stdin and seg_idx == 0,
+                        report_fix=False,
+                        tilde_known=tilde_known and not QUOTED_TILDE_RE.search(seg),
+                        pending_audits=pending_audits,
+                        _depth=_depth + 1,
+                        _ctx=_ctx,
+                    )
+                )
+                if best is not None and best.decision == "deny":
+                    return merge_weak(best)
+                if best is None and any("$" in a or "`" in a for a in eval_args):
+                    record(
+                        _ask(
+                            "`eval` 参数含变量展开或命令替换，实际命令无法静态确认，请确认（§3）。",
+                            "wrapper.dynamic_command",
+                            "wrapper",
+                        )
+                    )
 
             if base == "su":
                 for script in _shell_c_scripts(args, su=True):
@@ -4010,6 +4864,8 @@ def evaluate_command(
                             report_fix=False,
                             tilde_known=False,
                             pending_audits=pending_audits,
+                            _depth=_depth + 1,
+                            _ctx=_ctx,
                         )
                     )
                     if best is not None and best.decision == "deny":
@@ -4119,7 +4975,11 @@ def evaluate_command(
 
             # Sensitive credential directory check (allow `ssh -i` / `scp -i` / `ssh-add` / `ssh-keygen`).
             key_command = (base in ("ssh", "scp") and "-i" in args) or base in ("ssh-add", "ssh-keygen")
-            if _has_credential_path(seg) and not key_command:
+            seg_tilde_known = tilde_known and not QUOTED_TILDE_RE.search(seg)
+            if (
+                _has_credential_path(seg, cwd=cwd, tilde_known=seg_tilde_known)
+                and not key_command
+            ):
                 record(
                     _ask(
                         "命令涉及敏感凭据目录（如 `.ssh`/`.aws`/`.gnupg`），须由用户明确授权（§3）。",
@@ -4129,19 +4989,26 @@ def evaluate_command(
                 )
 
             if base == "git":
-                record(_check_git_action(args, cwd))
+                record(_check_git_action(args, cwd, ctx=_ctx))
                 if best is not None and best.decision == "deny":
                     return merge_weak(best)
 
             if base == "rm":
                 record(
-                    _check_rm_force(
-                        args, cwd, tilde_known and not QUOTED_TILDE_RE.search(seg)
-                    )
+                    _check_rm_force(args, cwd, seg_tilde_known, ctx=_ctx)
                 )
 
             if base == "find":
-                record(_check_find_delete(args))
+                record(
+                    _check_find_delete(
+                        args,
+                        cwd,
+                        tilde_known=tilde_known,
+                        pending_audits=pending_audits,
+                        _depth=_depth,
+                        _ctx=_ctx,
+                    )
+                )
 
             record(_check_release_action(base, args))
 
@@ -4155,35 +5022,94 @@ def evaluate_command(
     return merge_weak(best)
 
 
-def _extract_write_texts(payload: dict) -> Tuple[str, List[str]]:
-    """Extract (target_path, texts) from common write/edit tool payload shapes."""
-    args = payload.get("toolCall", {}).get("args")
-    if not isinstance(args, dict):
-        args = payload.get("input") if isinstance(payload.get("input"), dict) else {}
+WRITE_TOOL_NAMES = {
+    "write_file",
+    "edit_file",
+    "write_to_file",
+    "replace_file_content",
+    "multi_replace_file_content",
+    "write",
+    "edit",
+}
+COMMAND_TOOL_NAMES = {
+    "run_command",
+    "bash",
+    "sh",
+    "shell",
+    "execute_command",
+    "exec_command",
+    "terminal",
+    "command",
+    "run_shell_command",
+}
+NON_COMMAND_TOOL_NAMES = {
+    "read_file",
+    "view_file",
+    "view_file_outline",
+    "view_code_item",
+    "list_dir",
+    "find_by_name",
+    "grep_search",
+    "glob",
+    "grep",
+    "ls",
+    "read",
+    "search_web",
+    "web_search",
+    "command_status",
+    "ask_question",
+    "update_steps",
+}
+WRITE_CONTENT_KEYS = ("Content", "ReplacementContent", "Replacement", "CodeContent", "content", "newText")
+WRITE_CHUNK_KEYS = ("ReplacementChunks", "edits", "Edits", "chunks")
+WRITE_CHUNK_TEXT_KEYS = ("ReplacementContent", "newText", "Replacement", "Content", "content")
 
-    path = str(args.get("Path") or args.get("TargetFile") or args.get("path") or "目标文件")
+
+def _extract_write_texts(payload: dict) -> Tuple[Optional[str], List[str], bool]:
+    """Extract (target_path, texts, has_content_field) from common write/edit payload shapes."""
+    args = payload.get("toolCall", {}).get("args") if isinstance(payload.get("toolCall"), dict) else None
+    if not isinstance(args, dict):
+        args = payload.get("input") if isinstance(payload.get("input"), dict) else None
+    if not isinstance(args, dict):
+        args = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
+    if not isinstance(args, dict):
+        args = {}
+
+    path: Optional[str] = None
+    for key in ("Path", "TargetFile", "path", "file_path", "target_file"):
+        val = args.get(key)
+        if isinstance(val, str) and val.strip():
+            path = val
+            break
     texts: List[str] = []
-    for key in ("Content", "ReplacementContent", "Replacement", "CodeContent", "content", "newText"):
+    has_content_field = False
+    for key in WRITE_CONTENT_KEYS:
         val = args.get(key)
         if isinstance(val, str):
+            has_content_field = True
             texts.append(val)
-    for list_key in ("ReplacementChunks", "edits"):
+    for list_key in WRITE_CHUNK_KEYS:
         chunks = args.get(list_key)
         if isinstance(chunks, list):
             for item in chunks:
                 if isinstance(item, dict):
-                    for sub_key in ("ReplacementContent", "newText"):
-                        if isinstance(item.get(sub_key), str):
-                            texts.append(item[sub_key])
-    return path, texts
+                    for sub_key in WRITE_CHUNK_TEXT_KEYS:
+                        val = item.get(sub_key)
+                        if isinstance(val, str):
+                            has_content_field = True
+                            texts.append(val)
+    return path, texts, has_content_field
 
 
-def _extract_command(payload: dict) -> str:
+def _extract_command(payload: dict) -> Optional[str]:
     tool_call = payload.get("toolCall")
     if isinstance(tool_call, dict):
         args = tool_call.get("args")
-        if isinstance(args, dict) and isinstance(args.get("CommandLine"), str):
-            return args["CommandLine"]
+        if isinstance(args, dict):
+            for key in ("CommandLine", "command"):
+                val = args.get(key)
+                if isinstance(val, str):
+                    return val
     tool_input = payload.get("tool_input")
     if isinstance(tool_input, dict) and isinstance(tool_input.get("command"), str):
         return tool_input["command"]
@@ -4192,58 +5118,113 @@ def _extract_command(payload: dict) -> str:
         return inp["command"]
     if isinstance(payload.get("command"), str):
         return payload["command"]
-    return ""
+    return None
 
 
-def evaluate_payload(payload: dict) -> Optional[Decision]:
-    tool_name = str(
-        (payload.get("toolCall") or {}).get("name")
-        or payload.get("toolName")
-        or ""
-    ).lower()
-    cwd = str(payload.get("cwd") or os.getcwd())
-
-    if tool_name in (
-        "write_file",
-        "edit_file",
-        "write_to_file",
-        "replace_file_content",
-        "multi_replace_file_content",
-        "write",
-        "edit",
-    ):
-        path, texts = _extract_write_texts(payload)
-        hit = scan_secrets(texts, f"写入内容（{os.path.basename(path)}）", "secret.write_content", "secret")
-        if hit:
-            return hit
-        if _has_credential_path(path):
-            return _apply_confirm_exempt(
-                _ask(
-                    "写入涉及敏感凭据目录（如 `.ssh`/`.aws`/`.gnupg`），须由用户明确授权（§3）。",
-                    "credential.dir",
-                    "credential",
-                ),
-                f"write {path}",
-                cwd,
-            )
-        if ENV_FILE_RE.search(path):
-            return _apply_confirm_exempt(
-                _ask(
-                    "写入环境变量文件可能落入凭据，请确认（§4）。",
-                    "credential.env_write",
-                    "credential",
-                ),
-                f"write {path}",
-                cwd,
-            )
-        return None
-
-    cmd = _extract_command(payload)
+def _evaluate_command_with_audits(cmd: str, cwd: str, ctx: _EvalContext) -> Optional[Decision]:
     pending_audits: List[Tuple[Decision, str, str]] = []
-    decision = evaluate_command(cmd, cwd=cwd, pending_audits=pending_audits)
+    decision = evaluate_command(cmd, cwd=cwd, pending_audits=pending_audits, _ctx=ctx)
     if decision is None:
         _flush_exempt_audits(pending_audits)
     return decision
+
+
+def evaluate_payload(
+    payload: dict, _ctx: Optional[_EvalContext] = None
+) -> Optional[Decision]:
+    """按工具名四分（写类/命令类/已知只读/缺失或未知）并 fail-closed 处理畸形载荷。"""
+    _ctx = _ctx or _EvalContext()
+    tool_call = payload.get("toolCall")
+    tool_call = tool_call if isinstance(tool_call, dict) else {}
+    tool_name = str(tool_call.get("name") or payload.get("toolName") or "").lower()
+    cwd = str(payload.get("cwd") or os.getcwd())
+
+    if tool_name in WRITE_TOOL_NAMES:
+        path, texts, has_content_field = _extract_write_texts(payload)
+        if path is None and not has_content_field:
+            return _deny(
+                f"写入工具 `{tool_name}` 缺少路径与内容字段（fail-closed）。",
+                "hook.invalid_payload",
+                "hook",
+            )
+        hit = scan_secrets(
+            texts,
+            f"写入内容（{os.path.basename(path) if path else tool_name}）",
+            "secret.write_content",
+            "secret",
+        )
+        if hit:
+            return hit
+        if path is not None:
+            if _has_credential_path(path, cwd=cwd):
+                return _apply_confirm_exempt(
+                    _ask(
+                        "写入涉及敏感凭据目录（如 `.ssh`/`.aws`/`.gnupg`），须由用户明确授权（§3）。",
+                        "credential.dir",
+                        "credential",
+                    ),
+                    f"write {path}",
+                    cwd,
+                    ctx=_ctx,
+                )
+            env_target = bool(ENV_FILE_RE.search(path))
+            if not env_target:
+                resolved = _resolve_path_with_suffix(path, cwd, True)
+                env_target = bool(resolved and ENV_FILE_RE.search(resolved))
+            if env_target:
+                return _apply_confirm_exempt(
+                    _ask(
+                        "写入环境变量文件可能落入凭据，请确认（§4）。",
+                        "credential.env_write",
+                        "credential",
+                    ),
+                    f"write {path}",
+                    cwd,
+                    ctx=_ctx,
+                )
+        return None
+
+    if tool_name in COMMAND_TOOL_NAMES:
+        cmd = _extract_command(payload)
+        if cmd is None or not cmd.strip():
+            return _deny(
+                f"命令工具 `{tool_name}` 缺少命令或命令为空（fail-closed）。",
+                "hook.invalid_payload",
+                "hook",
+            )
+        return _evaluate_command_with_audits(cmd, cwd, _ctx)
+
+    if tool_name in NON_COMMAND_TOOL_NAMES:
+        return None
+
+    if not tool_name:
+        cmd = _extract_command(payload)
+        if cmd is None:
+            return _deny(
+                "Hook 输入缺少工具名与命令字段（fail-closed）。",
+                "hook.invalid_payload",
+                "hook",
+            )
+        if not cmd.strip():
+            return _deny(
+                "Hook 输入命令为空（fail-closed）。", "hook.invalid_payload", "hook"
+            )
+        return _evaluate_command_with_audits(cmd, cwd, _ctx)
+
+    cmd = _extract_command(payload)
+    if cmd is None:
+        return _deny(
+            f"未识别的工具 `{tool_name}` 且无命令字段（fail-closed）。",
+            "hook.invalid_payload",
+            "hook",
+        )
+    if not cmd.strip():
+        return _deny(
+            f"未识别的工具 `{tool_name}` 命令为空（fail-closed）。",
+            "hook.invalid_payload",
+            "hook",
+        )
+    return _evaluate_command_with_audits(cmd, cwd, _ctx)
 
 
 def _emit(mode: str, decision: Optional[Decision]) -> int:
@@ -4269,11 +5250,26 @@ def _emit(mode: str, decision: Optional[Decision]) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Non-interactive & safety command check for DSH payloads")
     parser.add_argument("--mode", choices=("json", "exit2"), default="json")
+    parser.add_argument("--host", choices=("dsh", "antigravity", "opencode"), default="dsh")
     args = parser.parse_args()
 
     try:
-        raw = sys.stdin.read()
-        payload = json.loads(raw) if raw.strip() else {}
+        raw = sys.stdin.read(MAX_STDIN_BYTES + 1)
+        if len(raw) > MAX_STDIN_BYTES:
+            return _emit(
+                args.mode,
+                _deny(
+                    f"Hook 输入超过 {MAX_STDIN_BYTES} 字节上限（fail-closed）。",
+                    "hook.invalid_payload",
+                    "hook",
+                ),
+            )
+        if not raw.strip():
+            return _emit(
+                args.mode,
+                _deny("Hook 输入为空（fail-closed）。", "hook.invalid_payload", "hook"),
+            )
+        payload = json.loads(raw)
         if not isinstance(payload, dict):
             return _emit(args.mode, _deny("Hook 输入必须是 JSON 对象（fail-closed）。", "hook.invalid_payload", "hook"))
         return _emit(args.mode, evaluate_payload(payload))

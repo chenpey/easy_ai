@@ -15,7 +15,7 @@ bash scripts/check.sh
 ```text
 tests/
 ├── README.md                    # 维护材料总览
-├── test_models_config.py        # scripts/models.py 的 schema、来源选择与 CLI resolve（pytest；被测 models.py 零第三方依赖）
+├── test_models_config.py        # scripts/models.py 的 schema/validator 与解析（pytest；被测 models.py 零第三方依赖）
 └── test_skill_version.py        # scripts/skill_version.py 的版本提取门禁（PyYAML）
 ```
 

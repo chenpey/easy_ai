@@ -62,7 +62,7 @@ def check_synced():
     if proc.returncode != 0:
         detail = "\n".join(part.strip() for part in (proc.stdout, proc.stderr) if part.strip())
         body = f"\n{detail}" if detail else ""
-        if "个目标与清单不一致" in detail:
+        if "DIFF " in detail or "个目标与清单不一致" in detail:
             sys.exit(
                 f"规则同步校验未通过（退出码 {proc.returncode}）：{body}\n"
                 "若规则与已安装技能未同步，请先执行 `python3 scripts/install.py --all --apply`；离线测试可传 `--skip-sync-check`。"
@@ -121,7 +121,7 @@ def prepare(task, dest):
 
 def check(task, workdir):
     # 隐藏检查在 Agent 退出后才复制到独立临时目录（工作区外、与 .git 指针不同树）：
-    # 运行期间磁盘上不存在该副本，Agent 无从读到断言。
+    # 运行期间磁盘上不存在该副本；这只防无意泄漏与工作区污染，不防同用户主动读取。
     # --rootdir 必须与检查文件同树：pytest 会把参数的父目录链当收集路径，
     # 从仓库路径（祖先含 /Users 等）上溯时会在沙箱下 PermissionError（退出码 4），判定全部失效。
     env = {k: v for k, v in os.environ.items() if k not in ("PYTEST_ADDOPTS", "PYTEST_PLUGINS")}
@@ -129,29 +129,35 @@ def check(task, workdir):
     with tempfile.TemporaryDirectory(prefix=f"bench-{task}-check-") as hidden:
         check_path = Path(hidden) / "check.py"
         shutil.copyfile(TASKS / task / "check.py", check_path)
+        proc = subprocess.Popen(
+            [
+                sys.executable, "-I", "-B", "-c",
+                "import pytest, sys; sys.path.append(sys.argv[1]); raise SystemExit(pytest.main(sys.argv[2:]))",
+                str(workdir), "-q", "-p", "no:cacheprovider", "-o", "addopts=",
+                "--noconftest", "-c", os.devnull, "--rootdir", hidden, str(check_path),
+            ],
+            cwd=workdir,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        )
         try:
-            proc = subprocess.run(
-                [
-                    sys.executable, "-I", "-B", "-c",
-                    "import pytest, sys; sys.path.append(sys.argv[1]); raise SystemExit(pytest.main(sys.argv[2:]))",
-                    str(workdir), "-q", "-p", "no:cacheprovider", "-o", "addopts=",
-                    "--noconftest", "-c", os.devnull, "--rootdir", hidden, str(check_path),
-                ],
-                cwd=workdir,
-                env=env,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                timeout=CHECK_TIMEOUT,
-            )
+            stdout, stderr = proc.communicate(timeout=CHECK_TIMEOUT)
         except subprocess.TimeoutExpired:
+            stop_group(proc)
+            for stream in (proc.stdout, proc.stderr):
+                if stream is not None:
+                    stream.close()
             print(f"Warning: {task} 隐藏检查超时（{CHECK_TIMEOUT}s），样本按未通过计", file=sys.stderr)
             return False
     # pytest: 0 全通过、1 断言失败、2 以上为中断/内部错误/用法错/未收集，后者不能算「题做错了」。
     if proc.returncode == 1:
         return False
     if proc.returncode != 0:
-        tail = (proc.stderr.strip() or proc.stdout.strip()).splitlines()
+        tail = (stderr.strip() or stdout.strip()).splitlines()
         print(
             f"Warning: {task} 隐藏检查执行异常（退出码 {proc.returncode}）：{tail[-1] if tail else '无输出'}",
             file=sys.stderr,
@@ -160,14 +166,48 @@ def check(task, workdir):
     return True
 
 
+def _git_argv(*args):
+    return [
+        "git", "-c", "user.name=bench", "-c", "user.email=bench@localhost", "-c", "commit.gpgsign=false",
+        "-c", "core.hooksPath=/dev/null", "-c", "core.quotePath=false", *args,
+    ]
+
+
+def _git_env(workdir, gitdir):
+    return {**os.environ, **CLEAN_GIT_ENV, "GIT_DIR": str(gitdir), "GIT_WORK_TREE": str(workdir)}
+
+
 def git(workdir, gitdir, *args):
     return subprocess.run(
-        ["git", "-c", "user.name=bench", "-c", "user.email=bench@localhost", "-c", "commit.gpgsign=false",
-         "-c", "core.hooksPath=/dev/null", "-c", "core.quotePath=false", *args],
+        _git_argv(*args),
         cwd=workdir,
-        env={**os.environ, **CLEAN_GIT_ENV, "GIT_DIR": str(gitdir), "GIT_WORK_TREE": str(workdir)},
-        stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True,
+        env=_git_env(workdir, gitdir),
+        stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True, timeout=120,
     ).stdout
+
+
+def _git_bytes(workdir, gitdir, *args, check=False):
+    return subprocess.run(
+        _git_argv(*args),
+        cwd=workdir,
+        env=_git_env(workdir, gitdir),
+        stdin=subprocess.DEVNULL, capture_output=True, timeout=120, check=check,
+    )
+
+
+CACHE_DIRS = ("__pycache__", ".pytest_cache")
+
+
+def _stage_workspace(workdir, gitdir):
+    """初始提交与采集共用：强制暂存全部改动后只剔除两类缓存目录。"""
+    git(workdir, gitdir, "add", "-A", "-f")
+    cached = git(workdir, gitdir, "ls-files", "--cached", "-z").split("\0")
+    excluded = [
+        path for path in cached
+        if path and any(part in CACHE_DIRS for part in Path(path).parts)
+    ]
+    for start in range(0, len(excluded), 200):
+        git(workdir, gitdir, "rm", "--cached", "-q", "--", *excluded[start:start + 200])
 
 
 def kill_group(pid, sig):
@@ -178,7 +218,11 @@ def kill_group(pid, sig):
 
 
 def group_alive(pgid):
-    """组内是否还有可信号的成员。ESRCH（组已空）与 EPERM（僵尸/无权信号）都按已退出处理。"""
+    """组内是否还有可信号的成员。ESRCH（组已空）与 EPERM（僵尸/无权信号）都按已退出处理。
+
+    与 easyagy/scripts/agy_run.py 的 `_group_alive` 故意相反：那边把 EPERM 当「可能仍存活」，
+    本模块在清理阶段把 EPERM 当「仅剩僵尸/无权信号」以免卡死；两脚本独立分发，不要合并。
+    """
     try:
         os.killpg(pgid, 0)
         return True
@@ -231,11 +275,11 @@ def run_once(task, agent, label, timeout, rule_hash, model, sync_checked, stdout
         subprocess.run(
             ["git", "init", "-q", "--separate-git-dir", str(gitdir)],
             cwd=workdir, env={**os.environ, **CLEAN_GIT_ENV},
-            stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True,
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True, timeout=120,
         )
         (gitdir / "info").mkdir(parents=True, exist_ok=True)
-        (gitdir / "info" / "exclude").write_text("__pycache__/\n.pytest_cache/\nnode_modules/\n", encoding="utf-8")
-        git(workdir, gitdir, "add", "-A")
+        (gitdir / "info" / "exclude").write_text("__pycache__/\n.pytest_cache/\n", encoding="utf-8")
+        _stage_workspace(workdir, gitdir)
         git(workdir, gitdir, "commit", "-qm", "base")
         base = git(workdir, gitdir, "rev-parse", "HEAD").strip()
         prompt = (TASKS / task / "prompt.md").read_text(encoding="utf-8").strip()
@@ -267,28 +311,42 @@ def run_once(task, agent, label, timeout, rule_hash, model, sync_checked, stdout
                 log_handle.close()
         seconds = round(time.monotonic() - start, 1)
         (gitdir / "index.lock").unlink(missing_ok=True)
-        git(workdir, gitdir, "add", "-A")
+        _stage_workspace(workdir, gitdir)
         added_src = added_test = deleted = files = 0
         src_paths = []
+        bin_src_paths = []
+        symlink_src_paths = []
+        symlink_paths = {
+            entry.partition("\t")[2]
+            for entry in git(workdir, gitdir, "ls-files", "-s", "-z").split("\0")
+            if entry.startswith("120000 ") and "\t" in entry
+        }
         # --no-renames + core.quotePath=false：重命名按「新增+删除」计，中文路径保持原样才能被 pathspec 匹配。
         for line in git(workdir, gitdir, "diff", "--cached", "--numstat", "--no-renames", base).splitlines():
             plus, minus, path = line.split("\t", 2)
             files += 1
             is_test = is_test_path(path)
-            # 二进制条目没有可加的行数，只计入文件数；它也不进 -U0 diff 的 pathspec。
+            # 二进制条目没有可加的行数，也不进 -U0 diff 的 pathspec；源码二进制按 40 字节一行估算。
             if plus == "-":
+                if not is_test:
+                    bin_src_paths.append(path)
                 continue
             if is_test:
                 added_test += int(plus)
+            elif path in symlink_paths:
+                symlink_src_paths.append(path)
             else:
                 src_paths.append(path)
                 added_src += int(plus)
             deleted += int(minus)
         # 体量只按源码新增文本量：按 hunk 取 + 行并去掉该前缀，压成一行但读不懂的实现会被 gzip 后体积暴露。
         # 边界只认 `diff --git ` 与 `@@`：拿 `--- `/`+++ ` 当文件头会把内容以 `-- ` 开头的删除行（diff 里是 `--- x`）误判成边界。
-        added_text = ""
-        if src_paths:
-            diff_text = git(workdir, gitdir, "diff", "--cached", "-U0", "--no-renames", base, "--", *src_paths)
+        added_chunks = []
+        for start in range(0, len(src_paths), 200):
+            diff_text = git(
+                workdir, gitdir, "diff", "--cached", "-U0", "--no-renames", base, "--",
+                *src_paths[start:start + 200],
+            )
             in_hunk = False
             for line in diff_text.splitlines():
                 if line.startswith("@@"):
@@ -297,8 +355,28 @@ def run_once(task, agent, label, timeout, rule_hash, model, sync_checked, stdout
                     in_hunk = False
                 elif in_hunk and line.startswith("+"):
                     # 每行补回 diff 去掉的行尾换行：added_bytes 要与源码字节数可比。
-                    added_text += line[1:] + "\n"
-        added_data = added_text.encode("utf-8")
+                    added_chunks.append((line[1:] + "\n").encode("utf-8"))
+        for path in symlink_src_paths:
+            target = os.path.realpath(os.path.join(workdir, path))
+            raw = b""
+            if os.path.isfile(target):
+                try:
+                    with open(target, "rb") as handle:
+                        raw = handle.read(8 * 1024 * 1024 + 1)
+                except OSError as exc:
+                    print(f"Warning: 无法读取软链源码 {path} -> {target}: {exc}", file=sys.stderr)
+            else:
+                print(f"Warning: 软链源码目标不可读 {path} -> {target}", file=sys.stderr)
+            added_chunks.append(raw)
+            added_src += max(1, (len(raw) + 39) // 40)
+        for path in bin_src_paths:
+            # 已删/已移出索引的二进制跳过；内容取索引字节，绝不跟随工作区软链。
+            if _git_bytes(workdir, gitdir, "cat-file", "-e", f":{path}").returncode != 0:
+                continue
+            raw = _git_bytes(workdir, gitdir, "show", f":{path}", check=True).stdout
+            added_chunks.append(raw)
+            added_src += max(1, (len(raw) + 39) // 40)
+        added_data = b"".join(added_chunks)
         return {"label": label, "task": task, "passed": check(task, workdir),
                 "added": added_src + added_test, "added_src": added_src, "added_test": added_test,
                 # 空文本的 zlib 头也有 8 字节，按 0 记以免「什么都没写」看起来占了空间。
@@ -307,11 +385,15 @@ def run_once(task, agent, label, timeout, rule_hash, model, sync_checked, stdout
                 "rule_sha256": rule_hash, "model": model, "sync_checked": sync_checked}
 
 
-def clean_median(records, key):
-    """只取 Agent 正常退出且该键为有限数值的样本：超时/中断的体量不代表规则效果。"""
+def clean_median(records, key, *, require_passed=False):
+    """只取 Agent 正常退出且该键为有限数值的样本：超时/中断的体量不代表规则效果。
+
+    require_passed=True 时还要求 passed is True（对比与基线口径）：失败 stub 不能拉低代码量。
+    """
     values = [
         r[key] for r in records
         if type(r.get("agent_exit")) is int and r["agent_exit"] == 0
+        and (not require_passed or r.get("passed") is True)
         and isinstance(r.get(key), (int, float)) and not isinstance(r.get(key), bool)
         and math.isfinite(r[key])
     ]
@@ -340,6 +422,10 @@ def main():
     parser.add_argument("--runs", type=int, default=1)
     parser.add_argument("--timeout", type=int, default=900, help="单次 Agent 运行秒数上限")
     parser.add_argument("--out", type=Path, help="追加写入 JSONL 结果，汇总时包含文件内已有记录")
+    parser.add_argument(
+        "--baseline", metavar="LABEL",
+        help="对比基线标签（默认取首个有通过样本且 added_src 可比的 label）",
+    )
     parser.add_argument("--capture-stdout", action="store_true",
                         help="把每次运行的 Agent 输出（含 stderr）写入 --out 同目录 stdout/ 下的日志文件")
     parser.add_argument("--skip-sync-check", action="store_true", help="跳过宿主规则同步一致性校验")
@@ -361,6 +447,18 @@ def main():
     unknown = sorted(set(tasks) - set(task_names()))
     if unknown:
         parser.error(f"未知任务: {', '.join(unknown)}")
+    for task in tasks:
+        task_dir = TASKS / task
+        missing = [
+            name for name, present in (
+                ("prompt.md", (task_dir / "prompt.md").is_file()),
+                ("check.py", (task_dir / "check.py").is_file()),
+                ("repo", (task_dir / "repo").is_dir()),
+                ("solution", (task_dir / "solution").is_dir()),
+            ) if not present
+        ]
+        if missing:
+            parser.error(f"任务 {task} 四件套不完整，缺少: {', '.join(missing)}")
     check_pytest_available()
     if not args.skip_sync_check:
         check_synced()
@@ -405,8 +503,8 @@ def main():
         medians = (clean_median(rs, key) for key in median_keys)
         print(f"{label}\t{task}\t{passed}/{len(rs)}\t{errors}/{len(rs)}\t" + "\t".join(map(str, medians)))
 
-    # 基线取首个有干净 added_src 样本的 label（命令行里「改前」通常先跑）：对比行直接回答「新规则省了多少代码」。
-    # 旧 JSONL 里没有 added_src 的旧标签不能当基线，否则整行对比全是「缺干净样本」。
+    # 基线取首个有「通过 + 干净 added_src」样本的 label；可用 --baseline 显式指定。
+    # 旧 JSONL 里没有 added_src 的旧标签不能当默认基线，否则整行对比全是「缺干净样本」。
     labels = []
     for r in records:
         if r["label"] not in labels:
@@ -415,18 +513,35 @@ def main():
     labels_with_src = [
         label for label in labels
         if any(
-            isinstance(clean_median(groups[(label, task)], "added_src"), (int, float))
+            isinstance(clean_median(groups[(label, task)], "added_src", require_passed=True), (int, float))
             for task in tasks_seen if (label, task) in groups
         )
     ]
-    if len(labels_with_src) < 2:
+    if args.baseline is not None:
+        if args.baseline not in labels:
+            sys.exit(f"Error: --baseline 指定的标签不存在：{args.baseline}")
+        base_label = args.baseline
+    elif labels_with_src:
+        base_label = labels_with_src[0]
+    elif len(labels) >= 2:
+        base_label = labels[0]
+    else:
         return
-    base_label = labels_with_src[0]
-    base_pass, base_total, base_task_pass = pass_stats(groups, tasks_seen, base_label)
-    for label in labels_with_src[1:]:
-        other_pass, other_total, other_task_pass = pass_stats(groups, tasks_seen, label)
+    for label in labels:
+        if label == base_label:
+            continue
+        # 两组都跑过的题才可比：避免部分试跑与全量基线混用不同分母/任务集。
+        common_tasks = [
+            task for task in tasks_seen
+            if (base_label, task) in groups and (label, task) in groups
+        ]
+        if not common_tasks:
+            print(f"提示：跳过对比 {label}/{base_label}：无共同任务", file=sys.stderr)
+            continue
+        base_pass, base_total, base_task_pass = pass_stats(groups, common_tasks, base_label)
+        other_pass, other_total, other_task_pass = pass_stats(groups, common_tasks, label)
         ratios, lower, zero_base, regressed = [], 0, 0, 0
-        for task in tasks_seen:
+        for task in common_tasks:
             base_task_passed, base_task_runs = base_task_pass[task]
             other_task_passed, other_task_runs = other_task_pass[task]
             # 逐题按通过率比较（交叉相乘）：`--runs` 不等的快速试跑（如 3/3 对 1/1）不会被误报成通过下降。
@@ -434,8 +549,8 @@ def main():
                 other_task_passed * base_task_runs < base_task_passed * other_task_runs
             ):
                 regressed += 1
-            base_src = clean_median(groups.get((base_label, task), []), "added_src")
-            other_src = clean_median(groups.get((label, task), []), "added_src")
+            base_src = clean_median(groups.get((base_label, task), []), "added_src", require_passed=True)
+            other_src = clean_median(groups.get((label, task), []), "added_src", require_passed=True)
             if not isinstance(base_src, (int, float)) or not isinstance(other_src, (int, float)):
                 continue
             # 基线为 0 时比值无意义，但「基线 0 而新规则写了代码」本身是退化信号，单独计数。
@@ -444,15 +559,17 @@ def main():
                 continue
             ratios.append(other_src / base_src)
             lower += other_src < base_src
-        if not ratios and not zero_base:
-            continue
-        # 全部可比题都是零基线时也要出这一行：退化计数不能因为中位比值无意义就被丢掉。
+        # 即使 ratios/zero_base 全空也要出行：全失败候选的通过率下降不能因无体量可比而隐身。
         median_ratio = f"{statistics.median(ratios):.2f}" if ratios else "-"
         suffix = f"\t（另有 {zero_base} 题基线 0 且新增 >0）" if zero_base else ""
         pass_field = f"\t通过 {base_pass}/{base_total}→{other_pass}/{other_total}"
         if regressed:
             pass_field += f"（通过下降 {regressed} 题）"
-        print(f"对比 {label}/{base_label}\t中位比值 {median_ratio}\t更低 {lower}/{len(ratios)} 题{suffix}{pass_field}")
+        common_note = f"\t（共同 {len(common_tasks)} 题）" if len(common_tasks) < len(tasks_seen) else ""
+        print(
+            f"对比 {label}/{base_label}\t中位比值 {median_ratio}\t更低 {lower}/{len(ratios)} 题"
+            f"{suffix}{pass_field}{common_note}"
+        )
 
 
 if __name__ == "__main__":

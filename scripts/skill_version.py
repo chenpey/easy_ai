@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Print the ``metadata.version`` of a ``SKILL.md`` frontmatter using PyYAML."""
+"""Validate a ``SKILL.md`` frontmatter and print its ``metadata.version``."""
 
 from __future__ import annotations
 
@@ -11,10 +11,14 @@ import yaml
 
 FRONTMATTER_RE = re.compile(r"\A---\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", re.DOTALL)
 VERSION_RE = re.compile(r"\d+\.\d+\.\d+")
+TOP_LEVEL_KEYS = frozenset(
+    {"name", "description", "license", "compatibility", "allowed-tools", "metadata"}
+)
+DESCRIPTION_MAX = 1024
 
 
 class FrontmatterError(ValueError):
-    """The frontmatter cannot provide a single metadata.version."""
+    """The frontmatter is invalid or cannot provide a single metadata.version."""
 
 
 class StrictLoader(yaml.SafeLoader):
@@ -33,8 +37,8 @@ class StrictLoader(yaml.SafeLoader):
         return super().construct_mapping(node, deep=deep)
 
 
-def read_version(path: Path) -> str:
-    """Return the frontmatter metadata.version of ``path`` or raise."""
+def read_frontmatter(path: Path) -> dict:
+    """Return the YAML mapping in ``path``'s frontmatter or raise."""
     content = path.read_text(encoding="utf-8")
     match = FRONTMATTER_RE.match(content)
     if match is None:
@@ -44,11 +48,16 @@ def read_version(path: Path) -> str:
     except FrontmatterError:
         raise
     except yaml.YAMLError as error:
-        raise FrontmatterError(f"frontmatter 不是合法 YAML: {error}") from error
+        raise FrontmatterError(f"{path} frontmatter 不是合法 YAML: {error}") from error
     except (RecursionError, ValueError) as error:
-        raise FrontmatterError(f"frontmatter 不是合法 YAML: {error}") from error
+        raise FrontmatterError(f"{path} frontmatter 不是合法 YAML: {error}") from error
     if not isinstance(data, dict):
-        raise FrontmatterError("frontmatter 必须是 YAML 映射")
+        raise FrontmatterError(f"{path} frontmatter 必须是 YAML 映射")
+    return data
+
+
+def extract_version(data: dict, path: Path) -> str:
+    """Return metadata.version from a parsed frontmatter mapping or raise."""
     metadata = data.get("metadata")
     if not isinstance(metadata, dict):
         raise FrontmatterError(f"{path} frontmatter 缺少 metadata 映射")
@@ -61,16 +70,47 @@ def read_version(path: Path) -> str:
     return version
 
 
+def read_version(path: Path) -> str:
+    """Return the frontmatter metadata.version of ``path`` or raise."""
+    return extract_version(read_frontmatter(path), path)
+
+
+def validate_skill(path: Path) -> tuple[str, int]:
+    """校验 Agent Skills frontmatter 契约；返回 (version, description 字符数)。"""
+    data = read_frontmatter(path)
+    unknown = set(data) - TOP_LEVEL_KEYS
+    if unknown:
+        raise FrontmatterError(f"{path} frontmatter 含未知顶层字段: {sorted(unknown)}")
+    if data.get("name") != path.parent.name:
+        raise FrontmatterError(f"{path} frontmatter 中的 name 必须为 {path.parent.name}")
+    desc = data.get("description")
+    if not isinstance(desc, str) or not desc.strip():
+        raise FrontmatterError(f"{path} frontmatter 缺少非空 description")
+    if len(desc) > DESCRIPTION_MAX:
+        raise FrontmatterError(
+            f"{path} description 长度不合规 ({len(desc)} > {DESCRIPTION_MAX})"
+        )
+    return extract_version(data, path), len(desc)
+
+
 def main(argv: list) -> int:
-    if len(argv) != 1:
-        print("用法: skill_version.py <SKILL.md>", file=sys.stderr)
+    validate = argv[:1] == ["--validate"]
+    args = argv[1:] if validate else argv
+    if len(args) != 1:
+        print("用法: skill_version.py [--validate] <SKILL.md>", file=sys.stderr)
         return 2
+    path = Path(args[0])
     try:
-        version = read_version(Path(argv[0]))
+        if validate:
+            version, desc_len = validate_skill(path)
+            print(f"description 长度: {desc_len} 字符 (上限 {DESCRIPTION_MAX})")
+            print(f"OK: {path} frontmatter 校验通过")
+            print(f"OK: {path} metadata.version = {version} (scripts/skill_version.py)")
+        else:
+            print(read_version(path))
     except (OSError, UnicodeError, FrontmatterError) as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1
-    print(version)
     return 0
 
 

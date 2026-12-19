@@ -8,11 +8,15 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import pytest
 
 SCRIPT = Path(__file__).resolve().parent / "check_command.py"
+# 进程内直接调 evaluate_payload 时使用的显式 cwd：不存在、不含任何敏感内容，
+# 避免相对路径的 realpath 复查读到测试运行目录的真实文件。
+_SAFE_CWD = "/agent-hooks-test-cwd"
 # 默认把 HOME 指向不存在的非临时目录：本机 `~/.config/agent-hooks/allow.json` 不得影响用例，
 # `~/…` 也不会因落在临时目录而被自动放行。
 def _isolated_home() -> Path:
@@ -31,16 +35,25 @@ def _isolated_home() -> Path:
 _ISOLATED_HOME = _isolated_home()
 
 
+@pytest.fixture(autouse=True)
+def _isolate_home(monkeypatch: pytest.MonkeyPatch) -> None:
+    """进程内 helper（evaluate_payload/evaluate_command）不得读到真实 HOME 的 allow.json。"""
+    monkeypatch.setenv("HOME", str(_ISOLATED_HOME))
+
+
 def run_hook(
     payload: object,
     mode: str | None = "json",
     raw_input: str | None = None,
     env: dict[str, str] | None = None,
+    host: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     stdin_text = raw_input if raw_input is not None else json.dumps(payload)
     argv = [sys.executable, str(SCRIPT)]
     if mode is not None:
         argv += ["--mode", mode]
+    if host is not None:
+        argv += ["--host", host]
     if env is None:
         env = dict(os.environ, HOME=str(_ISOLATED_HOME))
     return subprocess.run(
@@ -50,6 +63,7 @@ def run_hook(
         capture_output=True,
         check=False,
         env=env,
+        timeout=30,
     )
 
 
@@ -261,7 +275,7 @@ def test_inline_script_literal_prefilter() -> None:
         assert proc.stdout.strip() == "", cmd
 
 
-def test_git_commit_needs_no_confirmation() -> None:
+def test_git_commit_requires_confirmation() -> None:
     for command in (
         "git commit -m 'msg' </dev/null",
         "git commit -m 'fix; vi mode' </dev/null",
@@ -273,7 +287,13 @@ def test_git_commit_needs_no_confirmation() -> None:
     ):
         proc = run_hook({"toolCall": {"name": "run_command", "args": {"CommandLine": command}}})
         assert proc.returncode == 0, command
-        assert proc.stdout.strip() == "", command
+        data = json.loads(proc.stdout)
+        assert (data["decision"], data["rule_id"], data["category"]) == (
+            "force_ask",
+            "git.commit",
+            "git",
+        ), command
+        assert "§7" in data["reason"], command
 
 
 @pytest.mark.parametrize(
@@ -291,15 +311,19 @@ def test_git_commit_needs_no_confirmation() -> None:
         "rm -rf /var/folders/ab/cdef123/T/tmp.xyz </dev/null",
         "rm -rf /private/var/folders/ab/cdef123/T/tmp.xyz </dev/null",
         "cd /tmp/work && rm -rf out-dir </dev/null",
-        "git checkout -- app.py </dev/null",
-        "git checkout main </dev/null",
+        "git checkout HEAD </dev/null",
         "git checkout -b feature </dev/null",
-        "git restore app.py </dev/null",
+        "git switch main </dev/null",
+        "git switch -c feature </dev/null",
+        "git switch --create feature main </dev/null",
+        "git switch -- --force main </dev/null",
         "git restore --staged app.py </dev/null",
         "git restore -S . </dev/null",
-        "git restore --staged --worktree app.py </dev/null",
+        "git restore --staged -sWIP app.py </dev/null",
+        "git restore --staged -s HEAD app.py </dev/null",
+        "git restore --staged --source=WIP app.py </dev/null",
+        "git restore --staged -- -W </dev/null",
         "rm -rf -- .tmp-x </dev/null",
-        "(git checkout -- app.py) </dev/null",
         "(rm -rf .tmp-x) </dev/null",
     ],
 )
@@ -327,17 +351,210 @@ def test_bounded_scope_needs_no_confirmation(cmd: str) -> None:
         "rm -rf ../build </dev/null",
         "rm -rf ../../other-repo/dist </dev/null",
         "rm -rf .tmp-a -- -important </dev/null",
+    ],
+)
+def test_wide_scope_rm_still_requires_confirmation(cmd: str) -> None:
+    proc = run_hook({"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}})
+    assert json.loads(proc.stdout)["decision"] == "force_ask"
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
         "git checkout -- . </dev/null",
         "git checkout . </dev/null",
         "git checkout -f main </dev/null",
+        "git checkout --force main </dev/null",
+        "git checkout -- app.py </dev/null",
+        "(git checkout -- app.py) </dev/null",
+        "git checkout HEAD app.py </dev/null",
+        "git checkout --ours app.py </dev/null",
+        "git checkout --theirs app.py </dev/null",
+        "git checkout '*.py' </dev/null",
+        "git checkout src/app.py </dev/null",
+        "git checkout --pathspec-from-file=list.txt </dev/null",
+        "git checkout --pathspec-from-file list.txt </dev/null",
+        "git checkout --pathspec-file-nul </dev/null",
+        "git checkout --ignore-skip-worktree-bits </dev/null",
+        "git checkout -p </dev/null",
+        "git checkout --patch </dev/null",
+        "git checkout --ours </dev/null",
+        "git -C wt checkout -p </dev/null",
+        "git switch -f main </dev/null",
+        "git switch --force main </dev/null",
+        "git switch --discard-changes main </dev/null",
+        "git switch --discard main </dev/null",
+        "git switch --discard-c main </dev/null",
+        "git switch -qf main </dev/null",
         "git restore . </dev/null",
         "git restore --force . </dev/null",
         "git restore -W . </dev/null",
+        "git restore app.py </dev/null",
+        "git restore --staged --worktree app.py </dev/null",
+        "git restore -S -W app.py </dev/null",
+        "git restore --staged --workt app.py </dev/null",
+        "git restore --workt app.py </dev/null",
     ],
 )
-def test_wide_scope_discard_still_requires_confirmation(cmd: str) -> None:
+def test_worktree_discard_requires_confirmation(cmd: str) -> None:
     proc = run_hook({"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}})
-    assert json.loads(proc.stdout)["decision"] == "force_ask"
+    assert proc.returncode == 0, cmd
+    data = json.loads(proc.stdout)
+    assert (data["decision"], data["rule_id"], data["category"]) == (
+        "force_ask",
+        "git.discard_worktree",
+        "git",
+    ), cmd
+
+
+def test_checkout_single_positional_uses_ref_resolution(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True)
+    (repo / "unique.txt").write_text("x\n", encoding="utf-8")
+    subprocess.run(["git", "add", "unique.txt"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "branch", "feature/x"], cwd=repo, check=True)
+    subprocess.run(["git", "update-ref", "refs/remotes/origin/main", "HEAD"], cwd=repo, check=True)
+    # 让 @{-1} 指向 feature/x。
+    subprocess.run(["git", "switch", "-q", "feature/x"], cwd=repo, check=True)
+    subprocess.run(["git", "switch", "-q", "main"], cwd=repo, check=True)
+    other = tmp_path / "other"
+    other.mkdir()
+
+    def hook_cmd(cmd: str, cwd: Path) -> dict | None:
+        proc = run_hook(
+            {
+                "cwd": str(cwd),
+                "toolCall": {"name": "run_command", "args": {"CommandLine": cmd}},
+            }
+        )
+        assert proc.returncode == 0, proc.stderr
+        return json.loads(proc.stdout) if proc.stdout.strip() else None
+
+    for cmd in (
+        "git checkout main </dev/null",
+        "git checkout origin/main </dev/null",
+        "git checkout feature/x </dev/null",
+        "git checkout @{-1} </dev/null",
+        "git checkout -t origin/main </dev/null",
+        "git checkout --detach main </dev/null",
+        "git checkout HEAD </dev/null",
+        "git checkout -b newbranch </dev/null",
+        "git checkout -b newbranch main </dev/null",
+        "git checkout --conflict merge main </dev/null",
+        "git checkout main -- </dev/null",
+    ):
+        assert hook_cmd(cmd, repo) is None, cmd
+
+    for cmd, cwd in (
+        ("git checkout unique.txt </dev/null", repo),
+        ("git checkout unique.txt </dev/null", other),
+        (f"git -C {repo} checkout unique.txt </dev/null", other),
+        (f"git --work-tree={repo} checkout unique.txt </dev/null", repo),
+        (f"env -C {repo} git checkout unique.txt </dev/null", other),
+        (
+            f"GIT_DIR={repo}/.git GIT_WORK_TREE={repo} git checkout unique.txt </dev/null",
+            other,
+        ),
+    ):
+        data = hook_cmd(cmd, cwd)
+        assert data is not None, (cmd, cwd)
+        assert (data["decision"], data["rule_id"]) == ("force_ask", "git.discard_worktree"), cmd
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "git clean -f </dev/null",
+        "git clean -fd </dev/null",
+        "git clean -f -enode_modules </dev/null",
+        "git clean -f -e node_modules </dev/null",
+        "git clean -f -e -n </dev/null",
+    ],
+)
+def test_git_clean_force_option_clusters_require_confirmation(cmd: str) -> None:
+    proc = run_hook({"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}})
+    assert proc.returncode == 0, cmd
+    data = json.loads(proc.stdout)
+    assert (data["decision"], data["rule_id"]) == ("force_ask", "git.clean_force"), cmd
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "git clean -n </dev/null",
+        "git clean -nfd </dev/null",
+        "git clean --dry-run -f </dev/null",
+        "git clean --dry -f </dev/null",
+        "git clean -n -e node_modules </dev/null",
+    ],
+)
+def test_git_clean_dry_run_is_allowed(cmd: str) -> None:
+    proc = run_hook({"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}})
+    assert proc.returncode == 0, cmd
+    assert proc.stdout.strip() == "", cmd
+
+
+@pytest.mark.parametrize(
+    "cmd, rule_id",
+    [
+        ("git rebase main </dev/null", "git.rebase"),
+        ("git rebase -i HEAD~2 </dev/null", "git.rebase"),
+        ("git rebase --onto main feature </dev/null", "git.rebase"),
+        ("git rebase --continue </dev/null", "git.rebase"),
+        ("git rebase --abort </dev/null", "git.rebase"),
+        ("git filter-branch --tree-filter 'true' HEAD </dev/null", "git.filter_branch"),
+        ("git update-ref -d refs/heads/old </dev/null", "git.update_ref_delete"),
+        ("git update-ref --delete refs/heads/old </dev/null", "git.update_ref_delete"),
+        ("git update-ref -dm reason refs/heads/old </dev/null", "git.update_ref_delete"),
+        ("git update-ref -mreason -d refs/heads/old </dev/null", "git.update_ref_delete"),
+        ("git worktree remove -f ../wt </dev/null", "git.worktree_remove_force"),
+        ("git worktree remove --force ../wt </dev/null", "git.worktree_remove_force"),
+        ("git worktree remove --forc ../wt </dev/null", "git.worktree_remove_force"),
+    ],
+)
+def test_history_and_worktree_guards_force_ask(cmd: str, rule_id: str) -> None:
+    proc = run_hook({"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}})
+    assert proc.returncode == 0, proc.stderr
+    data = json.loads(proc.stdout)
+    assert (data["decision"], data["rule_id"], data["category"]) == (
+        "force_ask",
+        rule_id,
+        "git",
+    ), cmd
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "git status --short </dev/null",
+        "git log --oneline -5 </dev/null",
+        "git diff --stat </dev/null",
+        "git show HEAD </dev/null",
+        "git rev-parse HEAD </dev/null",
+        "git branch --list </dev/null",
+        "git worktree list </dev/null",
+        "git worktree remove ../wt </dev/null",
+        "git worktree remove --no-force ../wt </dev/null",
+        "git worktree remove --force-with-lease ../wt </dev/null",
+        "git worktree remove -- --force </dev/null",
+        "git update-ref refs/heads/keep HEAD </dev/null",
+        "git update-ref -mdelete refs/heads/keep HEAD </dev/null",
+        "git update-ref -m delete refs/heads/keep HEAD </dev/null",
+        "git reset --keep HEAD~1 </dev/null",
+        "git reset -- --hard </dev/null",
+        "git stash list </dev/null",
+        "ls </dev/null",
+        "echo hi </dev/null",
+    ],
+)
+def test_read_only_git_and_unrelated_commands_are_allowed(cmd: str) -> None:
+    proc = run_hook({"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}})
+    assert proc.returncode == 0, cmd
+    assert proc.stdout.strip() == "", cmd
 
 
 def test_deny_overrides_force_ask() -> None:
@@ -478,6 +695,36 @@ def test_explicit_json_mode_emits_json_decision(cmd: str, expected: str) -> None
     proc = run_hook({"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}}, mode="json")
     assert proc.returncode == 0
     assert json.loads(proc.stdout)["decision"] == expected
+
+
+def test_host_antigravity_keeps_json_decisions() -> None:
+    push = run_hook(
+        {"toolCall": {"name": "run_command", "args": {"CommandLine": "git push origin main </dev/null"}}},
+        host="antigravity",
+    )
+    assert push.returncode == 0
+    assert push.stderr.strip() == ""
+    push_data = json.loads(push.stdout)
+    assert (push_data["decision"], push_data["rule_id"]) == ("force_ask", "git.push")
+
+    vim = run_hook(
+        {"toolCall": {"name": "run_command", "args": {"CommandLine": "vim </dev/null"}}},
+        host="antigravity",
+    )
+    assert vim.returncode == 0
+    assert vim.stderr.strip() == ""
+    assert json.loads(vim.stdout)["decision"] == "deny"
+
+
+def test_opencode_input_command_payload_is_parsed() -> None:
+    proc = run_hook(
+        {"input": {"command": "git push origin main </dev/null"}},
+        host="opencode",
+    )
+    assert proc.returncode == 0
+    assert proc.stderr.strip() == ""
+    data = json.loads(proc.stdout)
+    assert (data["decision"], data["rule_id"]) == ("force_ask", "git.push")
 
 
 def test_invalid_mode_is_rejected() -> None:
@@ -1001,7 +1248,8 @@ def test_git_commit_message_is_not_treated_as_pathspec(tmp_path: Path) -> None:
         plain = run_hook(
             {"cwd": str(tmp_path), "toolCall": {"name": "run_command", "args": {"CommandLine": command}}}
         )
-        assert plain.stdout.strip() == "", command
+        data = json.loads(plain.stdout)
+        assert (data["decision"], data["rule_id"]) == ("force_ask", "git.commit"), command
 
     # `-a` really does commit the worktree, so it must still be scanned.
     staged = run_hook(
@@ -1097,6 +1345,46 @@ def test_multi_replace_file_content_scans_replacement_chunks() -> None:
     )
     data = json.loads(proc.stdout)
     assert data["decision"] == "deny"
+    assert fake_ghp not in data["reason"]
+
+
+def test_antigravity_edit_file_scans_edits_replacement() -> None:
+    fake_ghp = "ghp_" + "A" * 36
+    proc = run_hook(
+        {
+            "toolCall": {
+                "name": "edit_file",
+                "args": {
+                    "Path": "app.py",
+                    "Edits": [{"Target": "TOKEN = ''", "Replacement": f"TOKEN = '{fake_ghp}'\n"}],
+                },
+            }
+        },
+        host="antigravity",
+    )
+    assert proc.returncode == 0
+    assert proc.stderr.strip() == ""
+    data = json.loads(proc.stdout)
+    assert (data["decision"], data["rule_id"]) == ("deny", "secret.write_content")
+    assert fake_ghp not in data["reason"]
+
+
+def test_antigravity_edit_file_input_fallback_scans_edits_replacement() -> None:
+    fake_ghp = "ghp_" + "A" * 36
+    proc = run_hook(
+        {
+            "toolName": "edit_file",
+            "input": {
+                "Path": "app.py",
+                "Edits": [{"Target": "TOKEN = ''", "Replacement": f"TOKEN = '{fake_ghp}'\n"}],
+            },
+        },
+        host="antigravity",
+    )
+    assert proc.returncode == 0
+    assert proc.stderr.strip() == ""
+    data = json.loads(proc.stdout)
+    assert (data["decision"], data["rule_id"]) == ("deny", "secret.write_content")
     assert fake_ghp not in data["reason"]
 
 
@@ -1960,10 +2248,34 @@ def test_confirm_exempt_config_is_fail_safe(tmp_path: Path) -> None:
 # --- audit-fixes-20261218: shell pre-scanner boundary regressions -----------
 
 
+_GUARD_MODULE = None
+
+
+def _guard():
+    global _GUARD_MODULE
+    if _GUARD_MODULE is None:
+        _GUARD_MODULE = _load_guard_module()
+    return _GUARD_MODULE
+
+
 def _decision(cmd: str) -> dict | None:
-    proc = run_hook({"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}})
-    assert proc.returncode == 0, proc.stderr
-    return json.loads(proc.stdout) if proc.stdout.strip() else None
+    """进程内评估：显式安全 cwd、每次全新 _EvalContext（不读真实 HOME/不共享预算缓存）。"""
+    mod = _guard()
+    decision = mod.evaluate_payload(
+        {"cwd": _SAFE_CWD, "toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}},
+        _ctx=mod._EvalContext(),
+    )
+    if decision is None:
+        return None
+    data = {
+        "decision": decision.decision,
+        "reason": decision.reason,
+        "rule_id": decision.rule_id,
+        "category": decision.category,
+    }
+    if decision.fixed_command:
+        data["fixed_command"] = decision.fixed_command
+    return data
 
 
 @pytest.mark.parametrize(
@@ -3510,3 +3822,538 @@ def test_group_fragment_and_inline_code_detect_bare_uppercase_credential_dir() -
         "force_ask",
         "credential.inline_code",
     ), inline
+
+
+# --- audit-fix-20261219 W2: fail-closed payload, wrappers, credentials, budget ---------
+
+
+def _evaluate(payload: dict):
+    mod = _guard()
+    return mod.evaluate_payload(payload, _ctx=mod._EvalContext())
+
+
+def _cmd_decision(cmd: str, cwd: str = _SAFE_CWD):
+    decision = _evaluate(
+        {"cwd": cwd, "toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}}
+    )
+    if decision is None:
+        return None
+    return (decision.decision, decision.rule_id)
+
+
+@pytest.mark.parametrize("raw", ["", "   \n", "\n\t"])
+def test_cli_empty_stdin_fails_closed(raw: str) -> None:
+    proc = run_hook(None, raw_input=raw)
+    assert proc.returncode == 0, proc.stderr
+    data = json.loads(proc.stdout)
+    assert (data["decision"], data["rule_id"]) == ("deny", "hook.invalid_payload")
+
+
+def test_cli_empty_stdin_exit2_mode_reports_stderr() -> None:
+    proc = run_hook(None, mode="exit2", raw_input="")
+    assert proc.returncode == 2
+    assert proc.stdout.strip() == ""
+    assert "Hook" in proc.stderr
+
+
+def test_cli_oversized_stdin_and_non_object_json_fail_closed() -> None:
+    oversized = "x" * (10 * 1024 * 1024 + 1)
+    proc = run_hook(None, raw_input=oversized)
+    assert proc.returncode == 0, proc.stderr
+    data = json.loads(proc.stdout)
+    assert (data["decision"], data["rule_id"]) == ("deny", "hook.invalid_payload")
+
+    for raw in ("[]", "null", '"text"', "123"):
+        proc = run_hook(None, raw_input=raw)
+        assert proc.returncode == 0, raw
+        data = json.loads(proc.stdout)
+        assert (data["decision"], data["rule_id"]) == ("deny", "hook.invalid_payload"), raw
+
+
+def test_cli_missing_command_and_write_payload_fail_closed() -> None:
+    missing = run_hook({"toolCall": {"name": "run_command", "args": {}}})
+    assert missing.returncode == 0, missing.stderr
+    data = json.loads(missing.stdout)
+    assert (data["decision"], data["rule_id"]) == ("deny", "hook.invalid_payload")
+    assert "run_command" in data["reason"]
+
+    empty_write = run_hook({"toolCall": {"name": "write", "args": {}}})
+    data = json.loads(empty_write.stdout)
+    assert (data["decision"], data["rule_id"]) == ("deny", "hook.invalid_payload")
+    assert "write" in data["reason"]
+
+    # 合法空 Content 与仅含合法 Path 的写工具载荷放行。
+    for args in ({"Path": "notes.md", "Content": ""}, {"Path": "notes.md"}):
+        ok = run_hook({"toolCall": {"name": "write_file", "args": args}})
+        assert ok.returncode == 0, ok.stderr
+        assert ok.stdout.strip() == "", args
+
+
+def test_tool_name_four_way_classification_matrix() -> None:
+    mod = _guard()
+    for name in sorted(mod.WRITE_TOOL_NAMES):
+        ok = _evaluate({"toolCall": {"name": name, "args": {"Path": "notes.md", "Content": ""}}})
+        assert ok is None, name
+        missing = _evaluate({"toolCall": {"name": name, "args": {}}})
+        assert missing is not None, name
+        assert (missing.decision, missing.rule_id) == ("deny", "hook.invalid_payload"), name
+        assert name in missing.reason, (name, missing.reason)
+
+    for name in sorted(mod.COMMAND_TOOL_NAMES):
+        ok = _evaluate(
+            {
+                "toolCall": {
+                    "name": name,
+                    "args": {"CommandLine": "git push origin main </dev/null"},
+                }
+            }
+        )
+        assert ok is not None and (ok.decision, ok.rule_id) == ("force_ask", "git.push"), name
+        for args in ({}, {"CommandLine": ""}, {"CommandLine": "   "}):
+            missing = _evaluate({"toolCall": {"name": name, "args": args}})
+            assert missing is not None, (name, args)
+            assert (missing.decision, missing.rule_id) == ("deny", "hook.invalid_payload"), (
+                name,
+                args,
+            )
+            assert name in missing.reason, (name, missing.reason)
+
+    for name in sorted(mod.NON_COMMAND_TOOL_NAMES):
+        assert _evaluate({"toolCall": {"name": name, "args": {}}}) is None, name
+
+    for payload in (
+        {"command": "git push origin main </dev/null"},
+        {"input": {"command": "git push origin main </dev/null"}},
+        {"tool_input": {"command": "git push origin main </dev/null"}},
+        {"toolCall": {"args": {"CommandLine": "git push origin main </dev/null"}}},
+        {"toolCall": {"args": {"command": "git push origin main </dev/null"}}},
+    ):
+        decision = _evaluate(payload)
+        assert decision is not None, payload
+        assert (decision.decision, decision.rule_id) == ("force_ask", "git.push"), payload
+
+    for payload in ({}, {"command": ""}, {"toolCall": {"name": "run_command", "args": {"CommandLine": 7}}}):
+        decision = _evaluate(payload)
+        assert decision is not None, payload
+        assert (decision.decision, decision.rule_id) == ("deny", "hook.invalid_payload"), payload
+
+    unknown_missing = _evaluate({"toolCall": {"name": "mystery_tool", "args": {}}})
+    assert unknown_missing is not None
+    assert (unknown_missing.decision, unknown_missing.rule_id) == (
+        "deny",
+        "hook.invalid_payload",
+    )
+    assert "mystery_tool" in unknown_missing.reason
+
+    unknown_cmd = _evaluate(
+        {"toolCall": {"name": "mystery_tool", "args": {"CommandLine": "git push origin main </dev/null"}}}
+    )
+    assert unknown_cmd is not None and (unknown_cmd.decision, unknown_cmd.rule_id) == (
+        "force_ask",
+        "git.push",
+    )
+
+    unknown_empty = _evaluate({"toolCall": {"name": "mystery_tool", "args": {"command": "  "}}})
+    assert unknown_empty is not None and unknown_empty.rule_id == "hook.invalid_payload"
+    assert "mystery_tool" in unknown_empty.reason
+
+    # toolCall 不是对象时不能崩；顶层 command 仍按无名命令评估。
+    assert _evaluate({"toolCall": "oops", "command": "echo hi </dev/null"}) is None
+    assert _evaluate({"toolCall": {"name": "READ_FILE", "args": {}}}) is None
+
+
+@pytest.mark.parametrize(
+    "cmd, rule_id",
+    [
+        ("eval git push origin main </dev/null", "git.push"),
+        ("eval -- git push origin main </dev/null", "git.push"),
+        ("eval rm -rf . </dev/null", "destructive.rm_rf"),
+        ("busybox rm -rf . </dev/null", "destructive.rm_rf"),
+        ("busybox -- rm -rf . </dev/null", "destructive.rm_rf"),
+        ("busybox sh -c 'git push origin main' </dev/null", "git.push"),
+        ("busybox env rm -rf . </dev/null", "destructive.rm_rf"),
+        ("dash -c 'git push origin main' </dev/null", "git.push"),
+        ("ash -c 'git push origin main' </dev/null", "git.push"),
+        ("ksh -c 'git push origin main' </dev/null", "git.push"),
+        ("zsh -c 'git push origin main' </dev/null", "git.push"),
+        ("fish -c 'git push origin main' </dev/null", "git.push"),
+        ("fish --command 'git push origin main' </dev/null", "git.push"),
+        ("fish --command='git push origin main' </dev/null", "git.push"),
+    ],
+)
+def test_wrapper_eval_busybox_and_shells_reach_real_command(cmd: str, rule_id: str) -> None:
+    assert _cmd_decision(cmd) == ("force_ask", rule_id), cmd
+
+
+def test_busybox_query_options_do_not_create_phantom_commands() -> None:
+    for cmd in ("busybox --list </dev/null", "busybox --help </dev/null", "busybox --install </dev/null"):
+        assert _cmd_decision(cmd) is None, cmd
+
+
+@pytest.mark.parametrize("exempt", [["wrapper"], ["wrapper.*"], ["*"]])
+def test_dynamic_command_and_recursion_limit_cannot_be_exempted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, exempt: list[str]
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    _write_allow_config(home, json.dumps({"confirm_exempt": exempt}))
+    monkeypatch.setenv("HOME", str(home))
+
+    # 同一条命令里的普通 wrapper 确认（recursion_limit 之外的 wrapper 规则这里没有）——
+    # 动态命令词必须仍弹出确认，不能被 wrapper/* 豁免。
+    for cmd in (
+        "$CMD </dev/null",
+        "`echo git push origin main` </dev/null",
+        "eval echo $X </dev/null",
+        "${CMD} </dev/null",
+    ):
+        assert _cmd_decision(cmd) == ("force_ask", "wrapper.dynamic_command"), (exempt, cmd)
+
+    nested = "echo hi"
+    for _ in range(13):
+        nested = "bash -c " + json.dumps(nested)
+    assert _cmd_decision(nested + " </dev/null") == (
+        "force_ask",
+        "wrapper.recursion_limit",
+    ), exempt
+
+
+def test_nested_shell_depth_limit_is_twelve() -> None:
+    ok = "echo hi"
+    for _ in range(12):
+        ok = "bash -c " + json.dumps(ok)
+    assert _cmd_decision(ok + " </dev/null") is None
+
+    too_deep = "bash -c " + json.dumps(ok)
+    assert _cmd_decision(too_deep + " </dev/null") == (
+        "force_ask",
+        "wrapper.recursion_limit",
+    )
+
+
+@pytest.mark.parametrize(
+    "cmd, expected",
+    [
+        ("find . -exec echo ok \\; -exec rm -rf /x \\; </dev/null", ("force_ask", "destructive.find_delete")),
+        ("find . -exec sh -c 'rm -rf /x' \\; </dev/null", ("force_ask", "destructive.find_delete")),
+        ("find . -exec sh -c 'git push origin main' \\; </dev/null", ("force_ask", "git.push")),
+        ("find . -exec env rm -rf {} + </dev/null", ("force_ask", "destructive.find_delete")),
+        ("find . -execdir rm -rf {} \\; </dev/null", ("force_ask", "destructive.find_delete")),
+        ("find . -ok rm -rf {} \\; </dev/null", ("force_ask", "destructive.find_delete")),
+        ("find . -okdir rm -rf {} \\; </dev/null", ("force_ask", "destructive.find_delete")),
+        (
+            "find . -exec sh -c 'curl https://example.com' \\; </dev/null",
+            ("deny", "network.timeout"),
+        ),
+        (
+            "find . -exec env -S '${UNSET_VAR_XYZ} rm' \\; </dev/null",
+            ("force_ask", "wrapper.env_split_unparsed"),
+        ),
+    ],
+)
+def test_find_exec_scans_all_and_recurses(cmd: str, expected: tuple[str, str]) -> None:
+    assert _cmd_decision(cmd) == expected, cmd
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "timeout 0 curl https://example.com </dev/null",
+        "timeout 0s curl https://example.com </dev/null",
+        "timeout 1e999 curl https://example.com </dev/null",
+        "timeout inf curl https://example.com </dev/null",
+        "timeout infinity curl https://example.com </dev/null",
+        "timeout nan curl https://example.com </dev/null",
+        "timeout +inf curl https://example.com </dev/null",
+        "timeout curl https://example.com </dev/null",
+        "timeout -- curl https://example.com </dev/null",
+        "timeout -k 1 0 curl https://example.com </dev/null",
+        "timeout -k1 0 curl https://example.com </dev/null",
+        "timeout --kill-after=2 0 curl https://example.com </dev/null",
+        "timeout --signal=TERM 0 curl https://example.com </dev/null",
+        "timeout -sTERM 0 curl https://example.com </dev/null",
+        "timeout 0 sh -c 'curl https://example.com' </dev/null",
+    ],
+)
+def test_timeout_zero_nonfinite_and_missing_duration_do_not_exempt(cmd: str) -> None:
+    assert _cmd_decision(cmd) == ("deny", "network.timeout"), cmd
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "timeout 5 curl https://example.com </dev/null",
+        "timeout 5s curl https://example.com </dev/null",
+        "timeout -k 1 5 curl https://example.com </dev/null",
+        "timeout -k1 5 curl https://example.com </dev/null",
+        "timeout --kill-after=1 --signal=TERM 5 curl https://example.com </dev/null",
+        "timeout 5 timeout 0 curl https://example.com </dev/null",
+        "timeout 0 timeout 5 curl https://example.com </dev/null",
+        "timeout inf timeout 5 curl https://example.com </dev/null",
+        "gtimeout 5 curl https://example.com </dev/null",
+    ],
+)
+def test_timeout_positive_duration_or_nested_or_remains_allowed(cmd: str) -> None:
+    assert _cmd_decision(cmd) is None, cmd
+
+
+def test_credential_brace_expansion_and_symlinked_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    (home / ".ssh").mkdir(parents=True)
+    (home / ".ssh" / "id_rsa").write_text("dummy\n", encoding="utf-8")
+    (home / "work" / "proj").mkdir(parents=True)
+    os.symlink(str(home / ".ssh"), str(home / "link"))
+    os.symlink(str(home / "work" / "proj"), str(home / "projlink"))
+    os.symlink(str(home / ".ssh"), str(tmp_path / "ssh_alias"))
+    monkeypatch.setenv("HOME", str(home))
+
+    for cmd in (
+        "cat ~/.{ssh,aws}/id_rsa </dev/null",
+        "cat ~/{.ssh,.aws}/id_rsa </dev/null",
+        "cat ~/.ss{,h}/id_rsa </dev/null",
+        "cat ~/link/id_rsa </dev/null",
+        "cat ~/link/nonexistent </dev/null",
+        "cat ssh_alias/id_rsa </dev/null",
+    ):
+        assert _cmd_decision(cmd, cwd=str(tmp_path)) == ("force_ask", "credential.dir"), cmd
+    # 单段软链（没有 `/`）也要经 lstat→realpath 复查。
+    assert _cmd_decision("cat ssh_alias </dev/null", cwd=str(tmp_path)) == (
+        "force_ask",
+        "credential.dir",
+    )
+    # 普通目录软链不指向凭据目录，必须放行。
+    assert _cmd_decision("cat ~/projlink/readme.txt </dev/null", cwd=str(tmp_path)) is None
+
+
+def test_credential_probe_limits_fail_closed_and_plain_words_do_not(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+
+    benign = [f"~/none/benign{i}" for i in range(64)]
+    assert _cmd_decision("echo " + " ".join(benign)) is None
+    # 第 65 个路径形态候选超限：不是靠 realpath 找到凭据，而是探测上限本身 fail-closed。
+    assert _cmd_decision("echo " + " ".join(benign + ["~/none/benign64"])) == (
+        "force_ask",
+        "credential.dir",
+    )
+    # 70 个纯词只计入 lstat 预算（上限 256），不得误报。
+    assert _cmd_decision("echo " + " ".join(f"word{i}" for i in range(70))) is None
+    # 256 个裸词 + echo 自身 = 257 次 lstat：超限 fail-closed。
+    assert _cmd_decision("echo " + " ".join(f"w{i}" for i in range(256))) == (
+        "force_ask",
+        "credential.dir",
+    )
+
+
+def test_credential_brace_expansion_truncation_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    many = ",".join([f"a{i}" for i in range(32)] + [".ssh"])
+    for cmd in (
+        "cat ~/{x,y}/{p,q}/{.ssh,.aws}/id_rsa </dev/null",
+        "cat ~/{" + many + "}/id_rsa </dev/null",
+        "cat ~/{x,y}/{.ssh,.aws}/id_rsa </dev/null",
+    ):
+        assert _decision(cmd) is not None, cmd
+        decision = _decision(cmd)
+        assert decision is not None, cmd
+        assert (decision["decision"], decision["rule_id"]) == (
+            "force_ask",
+            "credential.dir",
+        ), (cmd, decision)
+    for cmd in (
+        "cat ~/{a,b}/file </dev/null",
+        "cat ~/{x,y}/plain/file </dev/null",
+    ):
+        assert _decision(cmd) is None, cmd
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "git branch -D feat",
+        "git branch --delete --force feat",
+        "git branch -d -f feat",
+        "git branch -df feat",
+        "git branch --delete -f feat",
+        "git branch -f -d feat",
+        "git branch --del --forc feat",
+    ],
+)
+def test_git_branch_force_delete_requires_confirmation(cmd: str) -> None:
+    assert _cmd_decision(cmd) == ("force_ask", "git.branch_delete"), cmd
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "git branch -d feat",
+        "git branch --delete feat",
+        "git branch --list",
+        "git branch -- -D",
+        "git branch -- --delete --force",
+        "git stash pop </dev/null",
+        "git stash list </dev/null",
+    ],
+)
+def test_git_branch_non_force_and_positionals_after_dashdash_are_allowed(cmd: str) -> None:
+    assert _cmd_decision(cmd) is None, cmd
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "wget -T10 https://example.com </dev/null",
+        "wget -T 10 https://example.com </dev/null",
+        "nc -w5 example.com 80 </dev/null",
+        "nc -w 5 example.com 80 </dev/null",
+        "nc -G5 example.com 80 </dev/null",
+        "nc -G 5 example.com 80 </dev/null",
+    ],
+)
+def test_tight_network_timeout_options_are_recognized(cmd: str) -> None:
+    assert _cmd_decision(cmd) is None, cmd
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "wget https://example.com </dev/null",
+        "wget -Tfoo https://example.com </dev/null",
+        "nc example.com 80 </dev/null",
+        "nc -wfoo example.com 80 </dev/null",
+    ],
+)
+def test_network_timeout_options_still_fail_closed_when_invalid(cmd: str) -> None:
+    assert _cmd_decision(cmd) == ("deny", "network.timeout"), cmd
+
+
+def test_encrypted_private_key_and_unquoted_high_entropy_secret_are_denied() -> None:
+    for text in (
+        "-----BEGIN ENCRYPTED PRIVATE KEY-----",
+        "-----BEGIN RSA PRIVATE KEY-----",
+    ):
+        assert _cmd_decision(f"echo '{text}' </dev/null") == ("deny", "secret.command"), text
+
+    high = "aB3xY7kLp9Qm2Ws5Zt8Rf4Vh6Jd1Nc0E"
+    assert _cmd_decision(f"echo token={high} </dev/null") == ("deny", "secret.command")
+
+    # 占位词与低熵值仍不误报（保留 placeholder/entropy 门）。
+    assert _cmd_decision(f"echo token=example{high} </dev/null") is None
+    assert _cmd_decision("echo password=" + "a" * 32 + " </dev/null") is None
+
+    decision = _evaluate(
+        {"toolCall": {"name": "write", "args": {"Path": "cfg.py", "Content": f"token={high}\n"}}}
+    )
+    assert decision is not None and (decision.decision, decision.rule_id) == (
+        "deny",
+        "secret.write_content",
+    )
+
+
+def test_run_git_ro_timeout_is_bounded_by_remaining_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mod = _load_guard_module()
+    ctx = mod._EvalContext()
+    ctx.deadline = time.monotonic() + 0.25
+    seen: list[float] = []
+
+    def fake_run(argv, **kwargs):
+        seen.append(kwargs.get("timeout"))
+        raise mod.subprocess.TimeoutExpired(argv, kwargs.get("timeout"))
+
+    monkeypatch.setattr(mod.subprocess, "run", fake_run)
+    assert mod._run_git_ro("/tmp", ["status"], ctx=ctx) is None
+    assert seen and 0 < seen[0] <= 0.25, seen
+    # 同一 ctx 内的 git 查询结果被缓存（包括 None），不会触发第二次子进程。
+    assert mod._run_git_ro("/tmp", ["status"], ctx=ctx) is None
+    assert len(seen) == 1
+    # 预算耗尽直接返回 None（调用方 fail-closed），不再起子进程。
+    ctx.deadline = time.monotonic() - 1
+    ctx.git_cache.clear()
+    assert mod._run_git_ro("/tmp", ["status"], ctx=ctx) is None
+    assert len(seen) == 1
+
+
+def test_scan_git_commit_diff_timeout_and_exhaustion_fail_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mod = _load_guard_module()
+    ctx = mod._EvalContext()
+    ctx.deadline = time.monotonic() + 0.3
+    seen: list[float] = []
+
+    def fake_run(argv, **kwargs):
+        seen.append(kwargs.get("timeout"))
+        return mod.subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(mod.subprocess, "run", fake_run)
+    assert mod._scan_git_commit_diff("/tmp", ["git", "commit", "-m", "x"], ctx=ctx) is None
+    assert seen and 0 < seen[0] <= 0.3, seen
+
+    calls: list[object] = []
+
+    def should_not_run(argv, **kwargs):
+        calls.append(argv)
+        raise AssertionError("subprocess must not run after budget exhaustion")
+
+    monkeypatch.setattr(mod.subprocess, "run", should_not_run)
+    exhausted = mod._EvalContext()
+    exhausted.deadline = time.monotonic() - 1
+    decision = mod._scan_git_commit_diff(
+        "/tmp", ["git", "commit", "-m", "x"], ctx=exhausted
+    )
+    assert decision is not None
+    assert (decision.decision, decision.rule_id) == ("deny", "git.commit_scan_failed")
+    assert calls == []
+
+
+def test_evaluate_command_budget_exhausted_fails_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mod = _load_guard_module()
+    fresh = mod._EvalContext()
+    assert 0 < fresh.remaining() <= 6.0
+    ctx = mod._EvalContext()
+    ctx.deadline = time.monotonic() - 1
+    decision = mod.evaluate_command("echo hi </dev/null", cwd=_SAFE_CWD, _ctx=ctx)
+    assert decision is not None
+    assert (decision.decision, decision.rule_id) == ("deny", "hook.budget_exceeded")
+
+
+def test_allow_config_is_cached_per_request_context(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mod = _load_guard_module()
+    home = tmp_path / "home"
+    home.mkdir()
+    _write_allow_config(home, json.dumps({"confirm_exempt": ["credential.*"]}))
+    monkeypatch.setenv("HOME", str(home))
+    reads: list[object] = []
+    original = mod._allow_config
+
+    def counting_read():
+        reads.append(1)
+        return original()
+
+    monkeypatch.setattr(mod, "_allow_config", counting_read)
+    ctx = mod._EvalContext()
+    decision = mod.evaluate_command(
+        "rm -rf /agent-hooks-nonexistent-forbidden </dev/null", cwd=str(tmp_path), _ctx=ctx
+    )
+    assert decision is not None and decision.rule_id == "destructive.rm_rf"
+    assert len(reads) == 1, reads
+    # 下一次请求使用新的 ctx（没有模块级全局缓存），重新读取。
+    ctx2 = mod._EvalContext()
+    decision2 = mod.evaluate_command(
+        "rm -rf /agent-hooks-nonexistent-forbidden </dev/null", cwd=str(tmp_path), _ctx=ctx2
+    )
+    assert decision2 is not None and decision2.rule_id == "destructive.rm_rf"
+    assert len(reads) == 2, reads
