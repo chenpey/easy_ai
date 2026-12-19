@@ -50,6 +50,11 @@ EXIT_TIMEOUT = 124
 EFFORTS = ("none", "low", "medium", "high", "xhigh", "max")
 EFFORT_SUFFIXES = ("none", "low", "medium", "high", "xhigh", "max")
 
+# Untrusted stream fields are bounded before printing so a single event cannot
+# make progress output unbounded.  events.ndjson still keeps the raw lines.
+_DISPLAY_TEXT_LIMIT = 200
+_NON_JSON_IMMEDIATE_WARNINGS = 3
+
 RESULT_DRAIN_SECONDS = 3.0
 RESULT_STOP_GRACE_SECONDS = 2.0
 RESULT_KILL_WAIT_SECONDS = 1.0
@@ -216,6 +221,26 @@ def clock(seconds: float) -> str:
 def _safe_text(text: str) -> str:
     """Keep progress output one line per event; escape controls from untrusted stream values."""
     return "".join(ch if ch.isprintable() else repr(ch)[1:-1] for ch in text)
+
+
+def _bounded_text(value: Any, limit: int = _DISPLAY_TEXT_LIMIT) -> str:
+    """Return safe one-line display text bounded to about ``limit`` chars."""
+    text = _safe_text(str(value))
+    if len(text) <= limit:
+        return text
+    return "%s... [truncated; %d chars total]" % (text[:limit], len(text))
+
+
+def _bounded_repr(value: Any, limit: int = _DISPLAY_TEXT_LIMIT) -> str:
+    """repr() an untrusted value after bounding its text, keeping one escape."""
+    if isinstance(value, str):
+        if len(value) > limit:
+            value = "%s... [truncated; %d chars total]" % (value[:limit], len(value))
+        return repr(value)
+    text = repr(value)
+    if len(text) > limit:
+        return "%s... [truncated; %d chars total]" % (text[:limit], len(text))
+    return text
 
 
 def say(message: str) -> None:
@@ -925,6 +950,10 @@ def _new_state(
         "events": 0,
         "conversation_id": None,
         "non_string_cid_warned": False,
+        "non_json_ignored": 0,
+        "non_json_warned": 0,
+        "non_json_reported": 0,
+        "warning_stats": {},
         "last_usage": None,
         "result_structured_nonfinite": False,
         "stderr_tail": deque(maxlen=30),
@@ -954,10 +983,90 @@ def _new_state(
 
 
 def _warn(state: Dict[str, Any], message: str, init: bool = False) -> None:
+    message = _truncate_error(message)
     state["warnings"].append(message)
     if init:
         state["init"]["warnings"].append(message)
     say("[easyagy] WARN %s" % message)
+
+
+def _warn_non_json_line(state: Dict[str, Any], line_len: int) -> None:
+    total = state.get("non_json_ignored", 0) + 1
+    state["non_json_ignored"] = total
+    warned = state.get("non_json_warned", 0)
+    if warned < _NON_JSON_IMMEDIATE_WARNINGS:
+        state["non_json_warned"] = warned + 1
+        state["non_json_reported"] = state.get("non_json_reported", 0) + 1
+        _warn(state, "non-JSON stdout line ignored (%d chars)" % line_len)
+    # Additional non-JSON lines are only counted; heartbeat/finalize summarize.
+
+
+def _report_non_json_progress(state: Dict[str, Any]) -> None:
+    total = state.get("non_json_ignored", 0)
+    reported = state.get("non_json_reported", 0)
+    if total <= reported:
+        return
+    say(
+        "[easyagy] WARN %d more non-JSON stdout lines ignored (%d total)"
+        % (total - reported, total)
+    )
+    state["non_json_reported"] = total
+
+
+def _final_non_json_summary(state: Dict[str, Any]) -> Optional[str]:
+    total = state.get("non_json_ignored", 0)
+    warned = state.get("non_json_warned", 0)
+    if total <= warned:
+        return None
+    return (
+        "non-JSON stdout summary: %d lines ignored "
+        "(%d suppressed after first %d immediate warnings)"
+        % (total, total - warned, warned)
+    )
+
+
+def _warn_limited(
+    state: Dict[str, Any], category: str, message: str, init: bool = False
+) -> None:
+    """Keep the first 3 warnings per category; count the rest for summary."""
+    stats = state.setdefault("warning_stats", {})
+    entry = stats.get(category)
+    if entry is None:
+        entry = {"total": 0, "warned": 0, "reported": 0}
+        stats[category] = entry
+    entry["total"] += 1
+    if entry["warned"] < _NON_JSON_IMMEDIATE_WARNINGS:
+        entry["warned"] += 1
+        entry["reported"] += 1
+        _warn(state, message, init=init)
+
+
+def _report_limited_warning_progress(state: Dict[str, Any]) -> None:
+    for category, entry in state.get("warning_stats", {}).items():
+        total = entry.get("total", 0)
+        reported = entry.get("reported", 0)
+        if total <= reported:
+            continue
+        say(
+            "[easyagy] WARN %d more %s warnings (%d total)"
+            % (total - reported, category, total)
+        )
+        entry["reported"] = total
+
+
+def _final_limited_warning_summaries(state: Dict[str, Any]) -> List[str]:
+    summaries = []
+    for category, entry in state.get("warning_stats", {}).items():
+        total = entry.get("total", 0)
+        warned = entry.get("warned", 0)
+        if total <= warned:
+            continue
+        summaries.append(
+            "%s summary: %d total "
+            "(%d suppressed after first %d immediate warnings)"
+            % (category, total, total - warned, warned)
+        )
+    return summaries
 
 
 def _record_reader_error(state: Dict[str, Any], message: str) -> None:
@@ -997,7 +1106,11 @@ def _note_conversation_id(
 def _observe_init(obj: Dict[str, Any], state: Dict[str, Any]) -> None:
     init_state = state["init"]
     if init_state["seen"]:
-        _warn(state, "duplicate init event ignored")
+        _warn_limited(
+            state,
+            "duplicate init event ignored",
+            "duplicate init event ignored",
+        )
         return
     init_state["seen"] = True
     _note_conversation_id(state, obj.get("conversation_id", _MISSING))
@@ -1044,8 +1157,8 @@ def _observe_init(obj: Dict[str, Any], state: Dict[str, Any]) -> None:
     init_state["checked"] = bool(permission_valid and tools_valid)
 
     if not permission_valid:
-        message = "init permission_mode is %r, expected 'request-review'" % (
-            permission_mode,
+        message = "init permission_mode is %s, expected 'request-review'" % (
+            _bounded_repr(permission_mode),
         )
         _warn(state, message, init=True)
         if state["fatal_error"] is None:
@@ -1054,8 +1167,8 @@ def _observe_init(obj: Dict[str, Any], state: Dict[str, Any]) -> None:
     say(
         "[easyagy] INIT conversation=%s permission=%s tools=%s"
         % (
-            state["conversation_id"] or "?",
-            permission_mode,
+            _bounded_text(state["conversation_id"] or "?"),
+            _bounded_text(permission_mode),
             init_state["tool_count"]
             if init_state["tool_count"] is not None
             else "?",
@@ -1071,7 +1184,11 @@ def _observe_result(
 ) -> None:
     state["result_structured_nonfinite"] = bool(structured_nonfinite)
     if state["result"] is not None:
-        _warn(state, "multiple result events; last one wins")
+        _warn_limited(
+            state,
+            "multiple result events; last one wins",
+            "multiple result events; last one wins",
+        )
     payload = obj.get("result")
     if isinstance(payload, dict):
         result = dict(payload)
@@ -1088,8 +1205,9 @@ def _observe_result(
             "response": response,
             "error": "malformed result payload",
         }
-        _warn(
+        _warn_limited(
             state,
+            "result payload is not an object",
             "result payload is not an object (type=%s); marked ERROR"
             % type(payload).__name__,
         )
@@ -1104,7 +1222,10 @@ def _observe_result(
     status = result.get("status")
     say(
         "[easyagy %s] RESULT status=%s"
-        % (clock(time.monotonic() - start), status if isinstance(status, str) else "?")
+        % (
+            clock(time.monotonic() - start),
+            _bounded_text(status) if isinstance(status, str) else "?",
+        )
     )
 
 
@@ -1113,7 +1234,7 @@ def _describe_step(step: Dict[str, Any]) -> str:
     for field in ("step_index", "state", "step_type", "tool_name"):
         value = step.get(field)
         if value not in (None, ""):
-            parts.append("%s=%s" % (field, value))
+            parts.append("%s=%s" % (field, _bounded_text(value)))
     return " ".join(parts) or "step"
 
 
@@ -1131,16 +1252,27 @@ def _print_result_brief(final: Dict[str, Any]) -> None:
         if "verdict" in out:
             findings = out.get("findings")
             count = len(findings) if isinstance(findings, list) else "?"
-            summary = " verdict=%s findings=%s" % (out.get("verdict"), count)
+            summary = " verdict=%s findings=%s" % (
+                _bounded_text(out.get("verdict")),
+                count,
+            )
         elif "title" in out:
-            summary = " title=%r" % (out.get("title"),)
-    say("[easyagy] FINISHED status=%s%s" % (status, summary))
+            summary = " title=%s" % _bounded_repr(out.get("title"))
+    say(
+        "[easyagy] FINISHED status=%s%s"
+        % (_bounded_text(status), summary)
+    )
 
 
 def _truncate_error(text: str) -> str:
-    if len(text) <= 1000:
+    limit = 1000
+    if len(text) <= limit:
         return text
-    return text[:1000] + "... [truncated; %d characters total]" % len(text)
+    marker = "... [truncated; %d characters total] ..." % len(text)
+    keep = max(0, limit - len(marker))
+    head = (keep + 1) // 2
+    tail = keep - head
+    return text[:head] + marker + (text[-tail:] if tail else "")
 
 
 def _print_heartbeat(
@@ -1289,7 +1421,8 @@ def _schema_errors(instance: Any, schema: Any, path: str = "$") -> List[str]:
             errors.append("%s: enum must be an array" % path)
         elif not any(_json_equal(instance, item) for item in enum):
             errors.append(
-                "%s: value %r is not one of %r" % (path, instance, enum)
+                "%s: value %s is not one of %s"
+                % (path, _bounded_repr(instance), _bounded_repr(enum))
             )
 
     if isinstance(instance, dict):
@@ -1303,7 +1436,8 @@ def _schema_errors(instance: Any, schema: Any, path: str = "$") -> List[str]:
                 for name in required:
                     if name not in instance:
                         errors.append(
-                            "%s: missing required property %r" % (path, name)
+                            "%s: missing required property %s"
+                            % (path, _bounded_repr(name))
                         )
         props = schema.get("properties", {})
         if not isinstance(props, dict):
@@ -1320,7 +1454,8 @@ def _schema_errors(instance: Any, schema: Any, path: str = "$") -> List[str]:
             for name in instance:
                 if name not in props:
                     errors.append(
-                        "%s: unexpected additional property %r" % (path, name)
+                        "%s: unexpected additional property %s"
+                        % (path, _bounded_repr(name))
                     )
         elif isinstance(additional, dict):
             for name in instance:
@@ -1329,7 +1464,7 @@ def _schema_errors(instance: Any, schema: Any, path: str = "$") -> List[str]:
                         _schema_errors(
                             instance[name],
                             additional,
-                            "%s.%s" % (path, name),
+                            "%s.%s" % (path, _bounded_text(name)),
                         )
                     )
     elif "required" in schema or "properties" in schema:
@@ -1468,11 +1603,12 @@ def execute(proc: subprocess.Popen, state: Dict[str, Any]) -> None:
         try:
             obj = json.loads(line, parse_constant=_reject_json_constant)
         except (ValueError, RecursionError):
-            _warn(state, "non-JSON stdout line ignored (%d chars)" % len(line))
+            _warn_non_json_line(state, len(line))
             return False
         if not isinstance(obj, dict):
-            _warn(
+            _warn_limited(
                 state,
+                "non-object stdout JSON line ignored",
                 "non-object stdout JSON line ignored (type=%s)"
                 % type(obj).__name__,
             )
@@ -1486,16 +1622,18 @@ def execute(proc: subprocess.Popen, state: Dict[str, Any]) -> None:
         obj, had_nonfinite, had_surrogate = _sanitize_json_value(obj)
         event = obj.get("event")
         if had_surrogate:
-            _warn(
+            _warn_limited(
                 state,
+                "replaced lone UTF-16 surrogate(s) with U+FFFD",
                 "replaced lone UTF-16 surrogate(s) with U+FFFD in %s event"
-                % (event or "unknown"),
+                % _bounded_text(event or "unknown"),
             )
         if had_nonfinite and event != "result":
-            _warn(
+            _warn_limited(
                 state,
+                "ignored non-finite float event",
                 "ignored %s event with non-finite float (overflow)"
-                % (event or "unknown"),
+                % _bounded_text(event or "unknown"),
             )
             return False
         _note_conversation_id(state, obj.get("conversation_id", _MISSING))
@@ -1504,8 +1642,9 @@ def execute(proc: subprocess.Popen, state: Dict[str, Any]) -> None:
         elif event == "step_update":
             step = obj.get("step_update")
             if not isinstance(step, dict):
-                _warn(
+                _warn_limited(
                     state,
+                    "step_update payload is not an object",
                     "step_update payload is not an object (type=%s); ignored"
                     % type(step).__name__,
                 )
@@ -1522,8 +1661,8 @@ def execute(proc: subprocess.Popen, state: Dict[str, Any]) -> None:
                 usage_state = state["last_usage"]
                 if isinstance(usage_state, dict) and usage_state:
                     suffix = " in=%s out=%s" % (
-                        usage_state.get("input_tokens", "?"),
-                        usage_state.get("output_tokens", "?"),
+                        _bounded_text(usage_state.get("input_tokens", "?")),
+                        _bounded_text(usage_state.get("output_tokens", "?")),
                     )
                 say(
                     "[easyagy %s] %s%s"
@@ -1532,8 +1671,9 @@ def execute(proc: subprocess.Popen, state: Dict[str, Any]) -> None:
                 last_step_text = description
         elif event == "result":
             if had_nonfinite:
-                _warn(
+                _warn_limited(
                     state,
+                    "result event contained non-finite float",
                     "result event contained non-finite float (overflow); "
                     "replaced with null",
                 )
@@ -1574,6 +1714,8 @@ def execute(proc: subprocess.Popen, state: Dict[str, Any]) -> None:
         nonlocal next_heartbeat, next_stall
         if now >= next_heartbeat:
             _print_heartbeat(now, start, last_event, state, last_step_text)
+            _report_non_json_progress(state)
+            _report_limited_warning_progress(state)
             next_heartbeat = now + heartbeat_s
         if next_stall is not None and now >= next_stall:
             say(
@@ -1845,7 +1987,7 @@ def _emit_final(final: Dict[str, Any], state: Dict[str, Any], pending_from: int)
             error = "status=%s" % status
         say("[easyagy] error=%s" % _truncate_error(str(error)))
     for message in state["warnings"][pending_from:]:
-        say("[easyagy] WARN %s" % message)
+        say("[easyagy] WARN %s" % _truncate_error(str(message)))
     say("[easyagy] result=%s" % os.path.join(state["run_dir"], "final.json"))
     say("[easyagy] meta=%s" % os.path.join(state["run_dir"], "meta.json"))
 
@@ -1873,11 +2015,13 @@ def _finalize(state: Dict[str, Any]) -> int:
         or start_failed is not None
     ):
         warnings.append(
-            "additional runner internal error: %s" % internal_error
+            _truncate_error("additional runner internal error: %s" % internal_error)
         )
     if start_failed is not None and cancel_signal is not None:
         warnings.append(
-            "start failure also recorded before cancellation: %s" % start_failed
+            _truncate_error(
+                "start failure also recorded before cancellation: %s" % start_failed
+            )
         )
 
     if cancel_signal is not None:
@@ -1955,15 +2099,23 @@ def _finalize(state: Dict[str, Any]) -> int:
                 if len(schema_errors) > 5:
                     detail += "; ... and %d more" % (len(schema_errors) - 5)
                 warnings.append(
-                    "SUCCESS result structured_output does not match the schema: "
-                    "%s; structured_output_valid=false; inspect response manually"
-                    % detail
+                    _truncate_error(
+                        "SUCCESS result structured_output does not match the schema: "
+                        "%s; structured_output_valid=false; inspect response manually"
+                        % detail
+                    )
                 )
         else:
             warnings.append(
                 "SUCCESS result has no structured_output object; "
                 "structured_output_valid=false; inspect response manually"
             )
+
+    non_json_summary = _final_non_json_summary(state)
+    if non_json_summary is not None:
+        warnings.append(non_json_summary)
+    for summary in _final_limited_warning_summaries(state):
+        warnings.append(_truncate_error(summary))
 
     if cancel_signal is not None:
         code = 128 + int(cancel_signal)
@@ -2017,7 +2169,9 @@ def _finalize(state: Dict[str, Any]) -> int:
         _publish_final(state["dirfd"], final)
     except Exception as exc:
         detail = "%s: %s" % (type(exc).__name__, exc)
-        warnings.append("final.json publish failed: %s" % detail)
+        warnings.append(
+            _truncate_error("final.json publish failed: %s" % detail)
+        )
         meta["runner_exit_code"] = EXIT_ERROR
         meta["final_status"] = "ERROR"
         meta["structured_output_valid"] = False
@@ -2479,7 +2633,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 state["stderr_fh"] = _open_text_file_new(dirfd, "stderr.log")
                 _create_text_file(dirfd, "meta.json", _json_text(state["meta"]))
                 resume_suffix = (
-                    " resume=%s" % args.resume_conversation
+                    " resume=%s" % _bounded_text(args.resume_conversation)
                     if args.resume_conversation
                     else ""
                 )
@@ -2488,10 +2642,10 @@ def main(argv: Optional[List[str]] = None) -> int:
                     "allow_credits=%s%s"
                     % (
                         args.mode,
-                        args.model or "agy-default",
-                        args.effort or "agy-default",
-                        _normalise_duration(args.timeout),
-                        _normalise_duration(args.grace),
+                        _bounded_text(args.model or "agy-default"),
+                        _bounded_text(args.effort or "agy-default"),
+                        _bounded_text(_normalise_duration(args.timeout)),
+                        _bounded_text(_normalise_duration(args.grace)),
                         str(bool(args.allow_credits)).lower(),
                         resume_suffix,
                     )

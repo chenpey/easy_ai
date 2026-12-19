@@ -11,14 +11,19 @@
 from __future__ import annotations
 
 import argparse
+import heapq
+import io
 import os
 import re
 import subprocess
 import sys
 import time
+from collections.abc import Iterator
 from pathlib import Path
 
 MAX_FILES = 2000
+# shortcut: 候选堆上限 10000（5×MAX_FILES），更大仓库需提高上限或改为流式索引
+MAX_CANDIDATES = MAX_FILES * 5
 TOTAL_BUDGET = 0.95
 GIT_TIMEOUT = 1.0
 MAX_DEPTH = 4
@@ -41,11 +46,23 @@ PATTERNS = {
     "go": (r"^func\s+(?:\([^)]*\)\s*)?([A-Z]\w*)", r"^type\s+([A-Z]\w*)"),
     "rs": (r"^pub\s+(?:async\s+)?(?:fn|struct|enum|trait|type)\s+(\w+)",),
     "rb": (r"^\s*(?:def|class|module)\s+([A-Za-z][\w.]*)",),
-    "jvm": (r"^\s*(?:public\s+)?(?:static\s+)?(?:final\s+)?(?:class|interface|enum|record)\s+(\w+)",),
+    "jvm": (r"^\s*(?:(?:public|protected|private|static|final|abstract|sealed|non-sealed|strictfp)\s+)*(?:class|interface|enum|record)\s+([A-Za-z_$][\w$]*)",),
+    "kt": (
+        r"^\s*(?:[a-z]+\s+)*fun\s+(?!interface\b)(?:<[^>]+>\s*)?(?:[A-Za-z_][\w.]*\.)?([A-Za-z_]\w*)",
+        r"^\s*(?:[a-z]+\s+)*(?:class|interface|object)\s+([A-Za-z_]\w*)",
+        r"^\s*(?:[a-z]+\s+)*typealias\s+([A-Za-z_]\w*)",
+    ),
+    "swift": (
+        r"^\s*(?:[a-z]+\s+)*func\s+([A-Za-z_]\w*)",
+        r"^\s*(?:[a-z]+\s+)*(?:class|struct|enum|protocol|actor)\s+(?!func\b)([A-Za-z_]\w*)",
+        r"^\s*(?:[a-z]+\s+)*typealias\s+([A-Za-z_]\w*)",
+    ),
+    "cs": (r"^\s*(?:(?:public|private|protected|internal|static|sealed|abstract|partial|readonly|ref|unsafe|new)\s+)*(?:record\s+struct|record\s+class|class|interface|enum|record|struct)\s+([A-Za-z_]\w*)",),
+    "php": (r"^\s*(?:(?:public|protected|private|static|final|abstract)\s+)*(?:function|class|interface|trait|enum)\s+&?([A-Za-z_]\w*)",),
 }
 LANG = {"py": "py", "js": "js", "jsx": "js", "mjs": "js", "cjs": "js", "ts": "js", "tsx": "js",
-        "go": "go", "rs": "rs", "rb": "rb", "java": "jvm", "kt": "jvm", "swift": "jvm",
-        "cs": "jvm", "php": "jvm"}
+        "go": "go", "rs": "rs", "rb": "rb", "java": "jvm", "cs": "cs", "kt": "kt",
+        "swift": "swift", "php": "php"}
 
 
 def git(root: str, timeout: float, *args: str) -> subprocess.CompletedProcess[str]:
@@ -55,10 +72,53 @@ def git(root: str, timeout: float, *args: str) -> subprocess.CompletedProcess[st
     )
 
 
+def is_candidate(path: str) -> bool:
+    return (
+        os.path.splitext(path)[1].lstrip(".") in LANG
+        and path.count("/") <= MAX_DEPTH
+        and not SAFE_PATH.search(path)
+        and not SKIP_DIR.search(path)
+        and not SKIP_FILE.search(path)
+    )
+
+
+def priority_key(path: str) -> tuple[bool, str]:
+    return (not SHARED.search(path), path)
+
+
+def walk_files(root: str, deadline: float) -> Iterator[str]:
+    for base, dirs, files in os.walk(root):
+        rel = os.path.relpath(base, root)
+        depth = 0 if rel == "." else rel.count(os.sep) + 1
+        if depth > MAX_DEPTH:
+            dirs[:] = []
+            continue
+        if time.monotonic() > deadline:
+            break
+        dirs[:] = (
+            sorted(d for d in dirs if not d.startswith(".") and not SKIP_DIR.search(d + "/"))
+            if depth < MAX_DEPTH else []
+        )
+        for name in sorted(files):
+            if time.monotonic() > deadline:
+                return
+            path = os.path.relpath(os.path.join(base, name), root).replace(os.sep, "/")
+            if is_candidate(path):
+                yield path
+
+
 def list_files(root: str, deadline: float) -> list[str]:
     def call(*args: str) -> subprocess.CompletedProcess[str]:
         timeout = max(0.05, min(GIT_TIMEOUT, deadline - time.monotonic()))
         return git(root, timeout, *args)
+
+    def git_paths(stdout: str) -> Iterator[str]:
+        for line in io.StringIO(stdout):
+            if time.monotonic() > deadline:
+                break
+            path = line.rstrip("\r\n")
+            if path and is_candidate(path):
+                yield path
 
     try:
         # 根在仓库内即可用 git：git ls-files 在子目录里只列当前目录下、路径相对 cwd 的文件。
@@ -67,20 +127,12 @@ def list_files(root: str, deadline: float) -> list[str]:
             listed = call("ls-files", "--cached", "--others", "--exclude-standard")
             # 返回 0 但为空说明子树内容全被忽略：仍按 git 结果返回，不能再退到 os.walk。
             if listed.returncode == 0:
-                return [line for line in listed.stdout.splitlines() if line][: MAX_FILES * 5]
+                # 先过滤与按优先级选前 MAX_CANDIDATES，避免原始截断漏掉后出现的共享目录。
+                return heapq.nsmallest(MAX_CANDIDATES, git_paths(listed.stdout), key=priority_key)
     except (OSError, subprocess.SubprocessError):
         pass
-    # 非 git 仓库，或含未跟踪文件的独立目录：限深限量遍历，到总体时限即收手。
-    found: list[str] = []
-    for base, dirs, files in os.walk(root):
-        depth = base[len(root):].count(os.sep)
-        if depth >= MAX_DEPTH or time.monotonic() > deadline or len(found) >= MAX_FILES * 5:
-            dirs[:] = []
-            continue
-        dirs[:] = sorted(d for d in dirs if not d.startswith(".") and not SKIP_DIR.search(d + "/"))
-        for name in sorted(files):
-            found.append(os.path.relpath(os.path.join(base, name), root).replace(os.sep, "/"))
-    return found
+    # 非 git 仓库，或含未跟踪文件的独立目录：限深遍历，到总体时限即收手。
+    return heapq.nsmallest(MAX_CANDIDATES, walk_files(root, deadline), key=priority_key)
 
 
 def names_in(path: str, text: str) -> list[str]:
@@ -98,11 +150,8 @@ def names_in(path: str, text: str) -> list[str]:
 def build_map(root: str, budget: int, deadline: float) -> str:
     files = [
         path for path in list_files(root, deadline)
-        if os.path.splitext(path)[1].lstrip(".") in LANG and not SAFE_PATH.search(path)
-        and not SKIP_DIR.search(path) and not SKIP_FILE.search(path)
-        and not os.path.islink(os.path.join(root, path))
+        if not os.path.islink(os.path.join(root, path))
     ][:MAX_FILES]
-    files.sort(key=lambda path: (not SHARED.search(path), path))
     per_dir: dict[str, list[list[str]]] = {}
     for path in files:
         if time.monotonic() > deadline:

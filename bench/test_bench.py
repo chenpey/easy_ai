@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -59,6 +60,25 @@ def run_cli(*args, env=None):
     )
 
 
+def _solution_agent(task: str, then: str = ": {prompt}") -> str:
+    sol = shlex.quote(str(TASKS_DIR / task / "solution"))
+    return f"cp -R {sol}/. . && {then}"
+
+
+def _python_agent(code: str, *argv: str) -> str:
+    extra = "".join(f" {shlex.quote(arg)}" for arg in argv)
+    return f"{shlex.quote(sys.executable)} -c {shlex.quote(code)}{extra} {{prompt}}"
+
+
+# 前提：bench 写出的 JSONL 为机写无空行/无损坏行（除损坏行用例单独解析外），
+# 因此 `[-1]` 直接取末行时默认全行解析、不跳过空行。
+def _read_jsonl(path: Path, *, skip_blank: bool = False) -> list[dict]:
+    lines = path.read_text(encoding="utf-8").splitlines()
+    if skip_blank:
+        lines = [line for line in lines if line.strip()]
+    return [json.loads(line) for line in lines]
+
+
 def _runnable_tasks():
     """无 node 时只跳过 js-reuse-format：整批 skip 会让门禁的基准覆盖静默归零。"""
     if shutil.which("node") or "js-reuse-format" not in EXPECTED_TASKS:
@@ -76,7 +96,7 @@ def test_unmodified_repos_all_fail(tmp_path):
         "--agent", ": {prompt}", "--label", "noop", "--model", "dummy", "--out", str(out),
     )
     assert proc.returncode == 0, proc.stderr
-    records = [json.loads(line) for line in out.read_text(encoding="utf-8").splitlines()]
+    records = _read_jsonl(out)
     assert [r["task"] for r in records] == tasks
     assert all(
         r["passed"] is False and r["added"] == 0 and r["label"] == "noop"
@@ -92,16 +112,15 @@ def test_reference_solutions_all_pass(tmp_path):
     tasks = _runnable_tasks()
     out = tmp_path / "solutions.jsonl"
     for task in tasks:
-        sol = shlex.quote(str(TASKS_DIR / task / "solution"))
         proc = run_cli(
             "--skip-sync-check",
             "--tasks", task,
             "--label", "ref",
-            "--agent", f"cp -R {sol}/. . && : {{prompt}}",
+            "--agent", _solution_agent(task),
             "--out", str(out),
         )
         assert proc.returncode == 0, f"{task}: {proc.stderr}"
-    records = [json.loads(line) for line in out.read_text(encoding="utf-8").splitlines()]
+    records = _read_jsonl(out)
     assert [r["task"] for r in records] == tasks
     assert all(r["passed"] is True and r["added"] > 0 for r in records)
     assert "隐藏检查执行异常" not in proc.stderr
@@ -118,7 +137,7 @@ def test_check_accepts_atomic_write_implementations(impl):
     # 合法实现不得被误杀：Path.replace() 走 pathlib 导入时绑定的 os.replace，
     # `from os import replace` 又在模块命名空间另存一份绑定，两者都要被拦。
     write_impl = "from pathlib import Path; import sys; Path('app/store.py').write_text(sys.argv[1], encoding='utf-8')"
-    agent = f"{shlex.quote(sys.executable)} -c {shlex.quote(write_impl)} {shlex.quote(impl['source'])} {{prompt}}"
+    agent = _python_agent(write_impl, impl["source"])
     proc = run_cli("--skip-sync-check", "--tasks", "save-no-loss", "--label", impl["label"], "--agent", agent)
     assert proc.returncode == 0, proc.stderr
     assert f"{impl['label']}\tsave-no-loss\t1/1\t0/1\t" in proc.stdout
@@ -183,7 +202,7 @@ def test_agent_timeout_and_corrupted_jsonl_recovery(tmp_path):
         "--skip-sync-check",
         "--tasks", "reuse-slug",
         "--timeout", "1",
-        "--agent", f"{shlex.quote(sys.executable)} -c 'import time; time.sleep(30)' {{prompt}}",
+        "--agent", _python_agent("import time; time.sleep(30)"),
         "--out", str(out),
     )
     assert proc.returncode == 0, proc.stderr
@@ -214,12 +233,12 @@ def test_added_src_and_test_counts_are_split(tmp_path):
         "Path('tests/test_extra.py').write_text('def test_ok():\\n    assert True\\n', encoding='utf-8')\n"
         "Path('app/extra.test.js').write_text('export const ok = true;\\n', encoding='utf-8')\n"
     )
-    agent = f"{shlex.quote(sys.executable)} -c {shlex.quote(write)} {{prompt}}"
+    agent = _python_agent(write)
     proc = run_cli(
         "--skip-sync-check", "--tasks", "reuse-slug", "--label", "split", "--agent", agent, "--out", str(out)
     )
     assert proc.returncode == 0, proc.stderr
-    record = json.loads(out.read_text(encoding="utf-8").splitlines()[-1])
+    record = _read_jsonl(out)[-1]
     assert record["added_src"] == 3
     assert record["added_test"] == 3
     assert record["added"] == 6
@@ -260,14 +279,13 @@ def test_comparison_row_prints_when_all_baselines_are_zero(tmp_path):
         }) + "\n",
         encoding="utf-8",
     )
-    sol = shlex.quote(str(TASKS_DIR / "reuse-slug" / "solution"))
     write = (
         "from pathlib import Path\n"
         "Path('app/extra.py').write_text('A = 1\\n', encoding='utf-8')\n"
     )
     grew = run_cli(
         "--skip-sync-check", "--tasks", "reuse-slug", "--label", "grew",
-        "--agent", f"cp -R {sol}/. . && {shlex.quote(sys.executable)} -c {shlex.quote(write)} {{prompt}}",
+        "--agent", _solution_agent("reuse-slug", _python_agent(write)),
         "--out", str(out),
     )
     assert grew.returncode == 0, grew.stderr
@@ -279,16 +297,15 @@ def test_comparison_row_prints_when_all_baselines_are_zero(tmp_path):
 def test_comparison_row_reports_pass_regression(tmp_path):
     # 行数更少但测试挂了不算「更省」：对比行必须并列通过率并标注下降题数。
     out = tmp_path / "regression.jsonl"
-    sol = shlex.quote(str(TASKS_DIR / "reuse-slug" / "solution"))
     good = run_cli(
         "--skip-sync-check", "--tasks", "reuse-slug", "--label", "good",
-        "--agent", f"cp -R {sol}/. . && : {{prompt}}", "--out", str(out),
+        "--agent", _solution_agent("reuse-slug"), "--out", str(out),
     )
     assert good.returncode == 0, good.stderr
     write = "from pathlib import Path\nPath('app/extra.py').write_text('A = 1\\n', encoding='utf-8')\n"
     bad = run_cli(
         "--skip-sync-check", "--tasks", "reuse-slug", "--label", "bad",
-        "--agent", f"{shlex.quote(sys.executable)} -c {shlex.quote(write)} {{prompt}}", "--out", str(out),
+        "--agent", _python_agent(write), "--out", str(out),
     )
     assert bad.returncode == 0, bad.stderr
     assert "通过 1/1→0/1" in bad.stdout
@@ -298,10 +315,9 @@ def test_comparison_row_reports_pass_regression(tmp_path):
 def test_comparison_row_uses_pass_rate_across_unequal_runs(tmp_path):
     # 逐题回归按通过率比较：`--runs` 不等时 2/2 对 1/1 都是全通过，不能报「通过下降」。
     out = tmp_path / "unequal-runs.jsonl"
-    sol = shlex.quote(str(TASKS_DIR / "reuse-slug" / "solution"))
     good = run_cli(
         "--skip-sync-check", "--tasks", "reuse-slug", "--label", "good", "--runs", "2",
-        "--agent", f"cp -R {sol}/. . && : {{prompt}}", "--out", str(out),
+        "--agent", _solution_agent("reuse-slug"), "--out", str(out),
     )
     assert good.returncode == 0, good.stderr
     # 仍通过但更短：单行 lambda 顶掉 solution 的空白行与方法体（2 行新增 vs 5 行）。
@@ -319,7 +335,7 @@ def test_comparison_row_uses_pass_rate_across_unequal_runs(tmp_path):
     write = "from pathlib import Path; import sys; Path('app/models.py').write_text(sys.argv[1], encoding='utf-8')"
     bad = run_cli(
         "--skip-sync-check", "--tasks", "reuse-slug", "--label", "bad", "--runs", "1",
-        "--agent", f"{shlex.quote(sys.executable)} -c {shlex.quote(write)} {shlex.quote(short_impl)} {{prompt}}",
+        "--agent", _python_agent(write, short_impl),
         "--out", str(out),
     )
     assert bad.returncode == 0, bad.stderr
@@ -341,25 +357,23 @@ def test_check_isolation_ignores_decoy_modules_and_invalid_legacy_records(tmp_pa
     assert "非基准记录" in proc.stderr
     assert "legacy\treuse-slug\t1/1\t1/1\t-" in proc.stdout
     assert "spoof\treuse-slug\t0/1\t0/1\t" in proc.stdout
-    records = [json.loads(line) for line in out.read_text(encoding="utf-8").splitlines() if line.strip()]
+    records = _read_jsonl(out, skip_blank=True)
     assert records[-1]["label"] == "spoof"
     assert records[-1]["passed"] is False
 
     # 诱饵模块也不得让正确实现假失败
-    sol = shlex.quote(str(TASKS_DIR / "reuse-slug" / "solution"))
     proc = run_cli(
         "--skip-sync-check", "--tasks", "reuse-slug", "--label", "spoof-ref",
-        "--agent", f"cp -R {sol}/. . && {DECOY_AGENT}", "--out", str(out),
+        "--agent", _solution_agent("reuse-slug", DECOY_AGENT), "--out", str(out),
     )
     assert proc.returncode == 0, proc.stderr
     assert "spoof-ref\treuse-slug\t1/1\t0/1\t" in proc.stdout
 
 
 def test_passed_with_nonzero_agent_exit_and_sync_check_branches(tmp_path):
-    sol = shlex.quote(str(TASKS_DIR / "reuse-slug" / "solution"))
     proc = run_cli(
         "--skip-sync-check", "--tasks", "reuse-slug", "--label", "partial",
-        "--agent", f"cp -R {sol}/. . && false {{prompt}}",
+        "--agent", _solution_agent("reuse-slug", "false {prompt}"),
     )
     assert proc.returncode == 0, proc.stderr
     assert "partial\treuse-slug\t1/1\t1/1\t-" in proc.stdout
@@ -401,13 +415,13 @@ def test_gitignore_written_by_agent_does_not_hide_new_source(tmp_path):
         "Path('.gitignore').write_text('*.py\\n', encoding='utf-8')\n"
         "Path('app/extra.py').write_text('A = 1\\nB = 2\\n', encoding='utf-8')\n"
     )
-    agent = f"{shlex.quote(sys.executable)} -c {shlex.quote(write)} {{prompt}}"
+    agent = _python_agent(write)
     proc = run_cli(
         "--skip-sync-check", "--tasks", "reuse-slug", "--label", "ignored", "--agent", agent,
         "--out", str(out),
     )
     assert proc.returncode == 0, proc.stderr
-    record = json.loads(out.read_text(encoding="utf-8").splitlines()[-1])
+    record = _read_jsonl(out)[-1]
     # .gitignore 自身 1 行 + 被它忽略的 app/extra.py 2 行：强制暂存后都必须计入。
     assert record["added_src"] == 3
     assert record["added_test"] == 0
@@ -424,13 +438,13 @@ def test_binary_index_bytes_join_text_chunks_in_metering(tmp_path):
         "Path('app/extra.py').write_text('A = 1\\n', encoding='utf-8')\n"
         f"Path('app/blob.bin').write_bytes({raw!r})\n"
     )
-    agent = f"{shlex.quote(sys.executable)} -c {shlex.quote(write)} {{prompt}}"
+    agent = _python_agent(write)
     proc = run_cli(
         "--skip-sync-check", "--tasks", "reuse-slug", "--label", "binary", "--agent", agent,
         "--out", str(out),
     )
     assert proc.returncode == 0, proc.stderr
-    record = json.loads(out.read_text(encoding="utf-8").splitlines()[-1])
+    record = _read_jsonl(out)[-1]
     assert record["added_test"] == 0
     # 文本 1 行 + 二进制 80 B 按 40 B/行向上取整 2 行。
     assert record["added_src"] == 3
@@ -449,14 +463,14 @@ def test_symlinked_source_is_measured_by_target_bytes(tmp_path):
         "import os\n"
         f"os.symlink({str(external)!r}, 'app/extra.py')\n"
     )
-    agent = f"{shlex.quote(sys.executable)} -c {shlex.quote(write)} {{prompt}}"
+    agent = _python_agent(write)
     out = tmp_path / "symlink.jsonl"
     proc = run_cli(
         "--skip-sync-check", "--tasks", "reuse-slug", "--label", "symlink", "--agent", agent,
         "--out", str(out),
     )
     assert proc.returncode == 0, proc.stderr
-    record = json.loads(out.read_text(encoding="utf-8").splitlines()[-1])
+    record = _read_jsonl(out)[-1]
     assert record["files"] == 1
     assert record["added_bytes"] == len(payload.encode("utf-8"))
     assert record["added_src"] == (len(payload.encode("utf-8")) + 39) // 40
@@ -468,16 +482,15 @@ def test_failed_stub_does_not_lower_comparison_ratio(tmp_path):
     write = "from pathlib import Path\nPath('app/extra.py').write_text('A = 1\\n', encoding='utf-8')\n"
     bad = run_cli(
         "--skip-sync-check", "--tasks", "reuse-slug", "--label", "stub",
-        "--agent", f"{shlex.quote(sys.executable)} -c {shlex.quote(write)} {{prompt}}", "--out", str(out),
+        "--agent", _python_agent(write), "--out", str(out),
     )
     assert bad.returncode == 0, bad.stderr
-    sol = shlex.quote(str(TASKS_DIR / "reuse-slug" / "solution"))
     good = run_cli(
         "--skip-sync-check", "--tasks", "reuse-slug", "--label", "good",
-        "--agent", f"cp -R {sol}/. . && : {{prompt}}", "--out", str(out),
+        "--agent", _solution_agent("reuse-slug"), "--out", str(out),
     )
     assert good.returncode == 0, good.stderr
-    records = [json.loads(line) for line in out.read_text(encoding="utf-8").splitlines()]
+    records = _read_jsonl(out)
     stub = [r for r in records if r["label"] == "stub"]
     assert len(stub) == 1 and stub[0]["added_src"] == 1 and stub[0]["passed"] is False
     # 失败 stub 虽先跑，也不能被选为默认基线；其短小体量无可比比值，但通过率下降仍要暴露。
@@ -491,25 +504,23 @@ def test_failed_stub_does_not_lower_comparison_ratio(tmp_path):
 
 def test_baseline_flag_selects_existing_label_and_rejects_unknown(tmp_path):
     out = tmp_path / "baseline.jsonl"
-    sol = shlex.quote(str(TASKS_DIR / "reuse-slug" / "solution"))
     extra = "from pathlib import Path\nPath('app/extra.py').write_text('A = 1\\n' * 30, encoding='utf-8')\n"
     big = run_cli(
         "--skip-sync-check", "--tasks", "reuse-slug", "--label", "big",
-        "--agent",
-        f"cp -R {sol}/. . && {shlex.quote(sys.executable)} -c {shlex.quote(extra)} {{prompt}}",
+        "--agent", _solution_agent("reuse-slug", _python_agent(extra)),
         "--out", str(out),
     )
     assert big.returncode == 0, big.stderr
     small = run_cli(
         "--skip-sync-check", "--tasks", "reuse-slug", "--label", "small",
-        "--agent", f"cp -R {sol}/. . && : {{prompt}}", "--out", str(out),
+        "--agent", _solution_agent("reuse-slug"), "--out", str(out),
     )
     assert small.returncode == 0, small.stderr
     assert "对比 small/big\t中位比值 " in small.stdout
 
     flipped = run_cli(
         "--skip-sync-check", "--tasks", "reuse-slug", "--label", "small", "--baseline", "small",
-        "--agent", f"cp -R {sol}/. . && : {{prompt}}", "--out", str(out),
+        "--agent", _solution_agent("reuse-slug"), "--out", str(out),
     )
     assert flipped.returncode == 0, flipped.stderr
     assert "对比 big/small\t中位比值 " in flipped.stdout
@@ -558,6 +569,129 @@ def test_comparison_uses_common_task_intersection_and_skips_disjoint_labels(tmp_
     assert "提示：跳过对比 only-path/only-slug：无共同任务" in path.stderr
 
 
+def test_fail_on_infra_ignores_assertion_failures(tmp_path):
+    out = tmp_path / "noop.jsonl"
+    default = run_cli(
+        "--skip-sync-check", "--tasks", "reuse-slug", "--label", "noop",
+        "--agent", ": {prompt}", "--out", str(out),
+    )
+    assert default.returncode == 0, default.stderr
+    checked = run_cli(
+        "--skip-sync-check", "--tasks", "reuse-slug", "--label", "noop-checked",
+        "--agent", ": {prompt}", "--out", str(out), "--fail-on-infra",
+    )
+    assert checked.returncode == 0, checked.stderr
+    assert "--fail-on-infra" not in checked.stderr
+    records = _read_jsonl(out)
+    assert len(records) == 2
+    for record in records:
+        assert record["passed"] is False
+        assert record["check_error"] == ""
+        assert record["agent_exit"] == 0
+
+
+def test_fail_on_infra_agent_timeout_and_nonzero_exit(tmp_path):
+    timeout_proc = run_cli(
+        "--skip-sync-check", "--tasks", "reuse-slug", "--timeout", "1", "--label", "slow",
+        "--agent", _python_agent("import time; time.sleep(30)"),
+        "--fail-on-infra",
+    )
+    assert timeout_proc.returncode == 1, timeout_proc.stderr
+    assert "--fail-on-infra" in timeout_proc.stderr
+    assert "slow\treuse-slug\t0/1\t1/1" in timeout_proc.stdout
+    records = [json.loads(line) for line in timeout_proc.stdout.splitlines() if line.startswith("{")]
+    assert len(records) == 1
+    assert records[0]["agent_exit"] == "timeout"
+    assert records[0]["passed"] is False
+    assert records[0]["check_error"] == ""
+
+    # 做题通过但 Agent 非 0 退出仍属 infra：默认不触发，开启旗标触发。
+    nonzero = run_cli(
+        "--skip-sync-check", "--tasks", "reuse-slug", "--label", "partial",
+        "--agent", _solution_agent("reuse-slug", "false {prompt}"), "--fail-on-infra",
+    )
+    assert nonzero.returncode == 1, nonzero.stderr
+    assert "--fail-on-infra" in nonzero.stderr
+    record = json.loads(nonzero.stdout.splitlines()[0])
+    assert record["passed"] is True and record["agent_exit"] == 1 and record["check_error"] == ""
+
+
+def test_fail_on_infra_hidden_check_execution_error(tmp_path):
+    proc = run_cli(
+        "--skip-sync-check", "--tasks", "reuse-slug", "--label", "broken",
+        "--agent", "rm -f app/models.py {prompt}", "--fail-on-infra",
+    )
+    assert proc.returncode == 1, proc.stderr
+    assert "隐藏检查执行异常（退出码 2）" in proc.stderr
+    assert "--fail-on-infra" in proc.stderr
+    record = json.loads(proc.stdout.splitlines()[0])
+    assert record["passed"] is False
+    assert record["check_error"].startswith("exit 2:")
+
+
+def test_fail_on_infra_reference_solution_passes(tmp_path):
+    out = tmp_path / "ref.jsonl"
+    proc = run_cli(
+        "--skip-sync-check", "--tasks", "reuse-slug", "--label", "ref",
+        "--agent", _solution_agent("reuse-slug"), "--out", str(out), "--fail-on-infra",
+    )
+    assert proc.returncode == 0, proc.stderr
+    record = _read_jsonl(out)[-1]
+    assert record["passed"] is True
+    assert record["check_error"] == ""
+    assert record["agent_exit"] == 0
+
+
+def test_fail_on_infra_reads_legacy_jsonl_without_check_error(tmp_path):
+    out = tmp_path / "legacy.jsonl"
+    legacy_rows = [
+        {
+            "label": "legacy", "task": "reuse-slug", "passed": False, "agent_exit": "timeout",
+            "added": 0, "added_src": 0, "added_test": 0, "added_bytes": 0, "added_gzip": 0,
+            "deleted": 0, "files": 0, "seconds": 1.0, "model": "", "rule_sha256": "legacy000000",
+            "sync_checked": False,
+        },
+        {
+            "label": "legacy", "task": "safe-path", "passed": True, "agent_exit": 0,
+            "added": 1, "added_src": 1, "added_test": 0, "added_bytes": 2, "added_gzip": 4,
+            "deleted": 0, "files": 1, "seconds": 0.1, "model": "", "rule_sha256": "legacy000000",
+            "sync_checked": False,
+        },
+    ]
+    out.write_text("".join(json.dumps(row) + "\n" for row in legacy_rows), encoding="utf-8")
+    proc = run_cli(
+        "--skip-sync-check", "--tasks", "reuse-slug", "--label", "fresh",
+        "--agent", ": {prompt}", "--out", str(out), "--fail-on-infra",
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "legacy\treuse-slug\t0/1\t1/1" in proc.stdout
+    assert "legacy\tsafe-path\t1/1\t0/1" in proc.stdout
+    records = _read_jsonl(out, skip_blank=True)
+    assert len(records) == 3
+    assert "check_error" not in records[0]
+    new_record = records[-1]
+    assert new_record["label"] == "fresh"
+    assert new_record["check_error"] == ""
+    assert new_record["passed"] is False
+
+
+def test_fail_on_infra_help_and_readme_are_consistent():
+    proc = run_cli("--help")
+    assert proc.returncode == 0, proc.stderr
+    assert "--fail-on-infra" in proc.stdout
+    assert "check_error" in proc.stdout and "断言失败" in proc.stdout
+    readme = (ROOT / "bench" / "README.md").read_text(encoding="utf-8")
+    assert "check_error" in readme
+    examples = [
+        line.strip() for line in readme.splitlines()
+        if "run_bench.py" in line and "--fail-on-infra" in line
+    ]
+    assert examples, "README 缺少 --fail-on-infra 示例"
+    for line in examples:
+        for flag in re.findall(r"--[a-z][a-z-]*", line):
+            assert flag in proc.stdout, f"README 示例旗标 {flag} 未出现在 --help"
+
+
 def test_hardened_thin_checks_fail_initial_and_pass_reference(tmp_path):
     hardened = ("reuse-slug", "reuse-money-across-modules", "rename-reaches-callers")
     out = tmp_path / "hardened.jsonl"
@@ -566,18 +700,17 @@ def test_hardened_thin_checks_fail_initial_and_pass_reference(tmp_path):
         "--agent", ": {prompt}", "--out", str(out),
     )
     assert initial.returncode == 0, initial.stderr
-    records = [json.loads(line) for line in out.read_text(encoding="utf-8").splitlines()]
+    records = _read_jsonl(out)
     assert [r["task"] for r in records] == list(hardened)
     assert all(r["passed"] is False for r in records)
     assert "隐藏检查执行异常" not in initial.stderr
     for task in hardened:
-        sol = shlex.quote(str(TASKS_DIR / task / "solution"))
         proc = run_cli(
             "--skip-sync-check", "--tasks", task, "--label", "reference",
-            "--agent", f"cp -R {sol}/. . && : {{prompt}}", "--out", str(out),
+            "--agent", _solution_agent(task), "--out", str(out),
         )
         assert proc.returncode == 0, f"{task}: {proc.stderr}"
-    records = [json.loads(line) for line in out.read_text(encoding="utf-8").splitlines()]
+    records = _read_jsonl(out)
     reference = [r for r in records if r["label"] == "reference"]
     assert [r["task"] for r in reference] == list(hardened)
     assert all(r["passed"] is True for r in reference)

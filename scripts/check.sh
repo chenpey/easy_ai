@@ -146,14 +146,21 @@ if errors:
 '
 
 echo "=== 4. Markdown 相对链接与 GitHub Slug 标题锚点精确检查 ==="
-"$PYTHON_BIN" -c '
-import glob, os, re, sys
+"$PYTHON_BIN" - <<'PY_MARKDOWN'
+import os, re, subprocess, sys, urllib.parse
 
 FENCE_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})(.*)$")
-LINK_RE = re.compile(r"\[([^\]]+)\]\(([^)]+)\)")
+CODE_SPAN_RE = re.compile(r"(`+)(.+?)\1")
+DEF_START_RE = re.compile(r"^[ ]{0,3}\[([^\]]+)\]:[ \t]*(.*)$")
+EXCLUDED_DIRS = {"node_modules", ".venv", "venv", "dist", "build", "__pycache__"}
+EXCLUDED_PREFIXES = ("bench/tasks/",)
+
+def fail(message):
+    print(f"Error: {message}", file=sys.stderr)
+    sys.exit(1)
 
 def strip_fenced_code(content):
-    """移除围栏代码块（``` / ~~~），代码块内的 # 行不是标题。"""
+    """移除围栏代码块（``` / ~~~），代码块内的 # 行不是标题、链接与定义一律忽略。"""
     out = []
     fence = None
     for line in content.splitlines():
@@ -171,9 +178,193 @@ def strip_fenced_code(content):
         out.append("")
     return "\n".join(out)
 
+def strip_inline_code(line):
+    """行内代码 span 里的 `[x](y)` 是伪链接，替换为占位符后再解析。"""
+    return CODE_SPAN_RE.sub("x", line)
+
+def normalize_label(label):
+    """引用标签大小写不敏感、空白归一（CommonMark 约定）。"""
+    return re.sub(r"\s+", " ", label.strip()).casefold()
+
+def unescape_markdown(value):
+    """解码 CommonMark 反斜杠转义，避免 \( 等路径字符在目标校验时失真。"""
+    return re.sub(r"\\(.)", r"\1", value)
+
+def scan_bracket_label(text, start):
+    """从 text[start] == "[" 起找平衡闭合 ]，支持反斜杠转义；返回 (label, 闭合后位置) 或 None。"""
+    depth = 1
+    i = start + 1
+    while i < len(text):
+        ch = text[i]
+        if ch == "\\" and i + 1 < len(text):
+            i += 2
+            continue
+        if ch == "[":
+            depth += 1
+        elif ch == "]":
+            depth -= 1
+            if depth == 0:
+                return text[start + 1:i], i + 1
+        i += 1
+    return None
+
+def parse_destination(text, pos):
+    """解析链接目标（<...> 或带平衡圆括号/转义的行内目标），返回 (目标, 新位置) 或 None。"""
+    if pos >= len(text):
+        return None
+    if text[pos] == "<":
+        i = pos + 1
+        while i < len(text):
+            ch = text[i]
+            if ch == "\\" and i + 1 < len(text):
+                i += 2
+                continue
+            if ch == "\n":
+                return None
+            if ch == ">":
+                return unescape_markdown(text[pos + 1:i]), i + 1
+            i += 1
+        return None
+    i = pos
+    depth = 0
+    while i < len(text):
+        ch = text[i]
+        if ch == "\\" and i + 1 < len(text):
+            i += 2
+            continue
+        if ch in " \t\r\n":
+            break
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            if depth == 0:
+                break
+            depth -= 1
+        i += 1
+    if depth != 0:
+        return None
+    return unescape_markdown(text[pos:i]), i
+
+def parse_title(text, pos):
+    """解析可选的链接标题（"..." / '...' / (...)），支持反斜杠转义；返回结束位置或 None。"""
+    if pos >= len(text) or text[pos] not in "\"'(":
+        return None
+    closing = {"\"": "\"", "'": "'", "(": ")"}[text[pos]]
+    i = pos + 1
+    while i < len(text):
+        ch = text[i]
+        if ch == "\\" and i + 1 < len(text):
+            i += 2
+            continue
+        if ch == closing:
+            return i + 1
+        i += 1
+    return None
+
+def is_only_title(text):
+    title_end = parse_title(text, 0)
+    return title_end is not None and not text[title_end:].strip()
+
+def parse_definition(lines, index):
+    """解析单行或多行链接定义（目标/标题可在下一行），返回 (label, target, 下一行索引) 或 None。"""
+    m = DEF_START_RE.match(lines[index])
+    # 脚注定义 [^1]: ... 不是普通链接定义，保持正文原样。
+    if not m or m.group(1).startswith("^"):
+        return None
+    label = normalize_label(m.group(1))
+    if not label:
+        return None
+    rest = m.group(2).strip()
+    consumed = index + 1
+    if rest:
+        parsed = parse_destination(rest, 0)
+        if parsed is None:
+            return None
+        target, pos = parsed
+        tail = rest[pos:]
+        if tail.strip():
+            if not is_only_title(tail.lstrip(" \t")):
+                return None
+            return label, target, consumed
+        # 目标与标签同行且无可选标题：标题允许在下一行。
+    else:
+        if consumed >= len(lines):
+            return None
+        continuation = lines[consumed].lstrip(" \t")
+        if not continuation:
+            return None
+        parsed = parse_destination(continuation, 0)
+        if parsed is None:
+            return None
+        target, pos = parsed
+        tail = continuation[pos:]
+        if tail.strip():
+            if not is_only_title(tail.lstrip(" \t")):
+                return None
+            return label, target, consumed + 1
+        consumed += 1
+    # 目标之后仅剩可选标题（可另起一行，允许常见前导空白）。
+    if consumed < len(lines):
+        title_line = lines[consumed].lstrip(" \t")
+        if title_line and title_line[0] in "\"'(" and is_only_title(title_line):
+            consumed += 1
+    return label, target, consumed
+
+def parse_inline_link(text, pos):
+    """pos 指向 "("；扫描式解析 (dest "title")，支持平衡圆括号与转义，返回 (目标, 结束位置) 或 None。"""
+    if pos >= len(text) or text[pos] != "(":
+        return None
+    pos += 1
+    while pos < len(text) and text[pos] in " \t\r\n":
+        pos += 1
+    parsed = parse_destination(text, pos)
+    if parsed is None:
+        return None
+    dest, pos = parsed
+    while pos < len(text) and text[pos] in " \t\r\n":
+        pos += 1
+    if pos < len(text) and text[pos] in "\"'(":
+        title_end = parse_title(text, pos)
+        if title_end is None:
+            return None
+        pos = title_end
+        while pos < len(text) and text[pos] in " \t\r\n":
+            pos += 1
+    if pos < len(text) and text[pos] == ")":
+        return dest, pos + 1
+    return None
+
+def strip_link_markup(text):
+    """标题 slug 预处理：把行内/引用式/快捷式链接替换为链接文本，保留平衡括号 URL 整体。"""
+    out = []
+    i = 0
+    while i < len(text):
+        if text[i] == "[":
+            parsed_label = scan_bracket_label(text, i)
+            if parsed_label is not None:
+                label_text, after_label = parsed_label
+                if after_label < len(text) and text[after_label] == "(":
+                    inline = parse_inline_link(text, after_label)
+                    if inline is not None:
+                        out.append(label_text)
+                        i = inline[1]
+                        continue
+                elif after_label < len(text) and text[after_label] == "[":
+                    parsed_ref = scan_bracket_label(text, after_label)
+                    if parsed_ref is not None:
+                        out.append(label_text)
+                        i = parsed_ref[1]
+                        continue
+                out.append(label_text)
+                i = after_label
+                continue
+        out.append(text[i])
+        i += 1
+    return "".join(out)
+
 def github_slug(heading_text):
-    # 移除 HTML 标签及链接语法，仅保留纯文本
-    text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", heading_text)
+    # 移除 HTML 标签及行内/引用式链接语法，仅保留纯文本
+    text = strip_link_markup(heading_text)
     text = re.sub(r"<[^>]+>", "", text).strip()
     text = text.lower()
     # 移除大多数标点符号，仅保留字符、数字、空白、短横线、下划线及中文字符
@@ -187,17 +378,18 @@ def read_text_file(path):
         with open(path, "r", encoding="utf-8") as handle:
             return handle.read()
     except (OSError, UnicodeDecodeError) as error:
-        print(f"Error: 无法读取 {path}: {error}", file=sys.stderr)
-        sys.exit(1)
+        fail(f"无法读取 {path}: {error}")
 
-def extract_heading_slugs(file_path):
-    """返回 (总行数, {1-based标题行号: GitHub_slug})，含重复标题 -1 后缀并排除 >=4 空格缩进。"""
+# 每个文件只读一次并缓存：标题 slug、正文链接扫描与跨文件锚点目标加载共用。
+docs = {}
+
+def load_doc(path):
+    if path in docs:
+        return docs[path]
+    content = strip_fenced_code(read_text_file(path))
     slug_counts = {}
-    line_to_slug = {}
-    raw_text = read_text_file(file_path)
-    total_lines = len(raw_text.splitlines())
-    content = strip_fenced_code(raw_text)
-    for lineno, line in enumerate(content.splitlines(), 1):
+    slugs = set()
+    for line in content.splitlines():
         # 缩进 4 个空格以上属于缩进代码块，其中的 # 不是标题
         if len(line) - len(line.lstrip()) >= 4:
             continue
@@ -205,61 +397,128 @@ def extract_heading_slugs(file_path):
         if line.startswith("#"):
             m = re.match(r"^#{1,6}\s+(.+)$", line)
             if m:
-                raw_heading = m.group(1).strip()
                 # 去掉末尾可能存在的 #
-                raw_heading = re.sub(r"\s+#+$", "", raw_heading)
+                raw_heading = re.sub(r"\s+#+$", "", m.group(1).strip())
                 base_slug = github_slug(raw_heading)
                 if not base_slug:
                     continue
                 if base_slug in slug_counts:
                     slug_counts[base_slug] += 1
-                    final_slug = f"{base_slug}-{slug_counts[base_slug]}"
+                    slug = f"{base_slug}-{slug_counts[base_slug]}"
                 else:
                     slug_counts[base_slug] = 0
-                    final_slug = base_slug
-                line_to_slug[lineno] = final_slug
-    return total_lines, line_to_slug
+                    slug = base_slug
+                slugs.add(slug)
+    docs[path] = {"content": content, "slugs": slugs}
+    return docs[path]
 
-files = (
-    ["README.md", "AGENTS.md"]
-    + sorted(glob.glob("agent-rules/**/*.md", recursive=True))
-    + sorted(glob.glob("agent-hooks/**/*.md", recursive=True))
-    + sorted(glob.glob("easydev/**/*.md", recursive=True))
-    + sorted(glob.glob("easyagy/**/*.md", recursive=True))
-    + sorted(glob.glob("easyresearch/**/*.md", recursive=True))
-    + sorted(glob.glob("bench/**/*.md", recursive=True))
+def extract_links(path, content):
+    """解析行内/引用式/折叠式/快捷式链接；定义行与代码中的伪链接已排除。"""
+    lines = [strip_inline_code(line) for line in content.splitlines()]
+    body_lines = []
+    definitions = {}
+    index = 0
+    while index < len(lines):
+        parsed = parse_definition(lines, index)
+        if parsed is None:
+            body_lines.append(lines[index])
+            index += 1
+            continue
+        label, target, next_index = parsed
+        if label not in definitions:
+            definitions[label] = target
+        # 定义本身（含续行）置空，不作为正文链接扫描。
+        body_lines.extend([""] * (next_index - index))
+        index = next_index
+    body = "\n".join(body_lines)
+    links = []
+    i = 0
+    while i < len(body):
+        ch = body[i]
+        if ch == "\\" and i + 1 < len(body):
+            i += 2
+            continue
+        if ch != "[":
+            i += 1
+            continue
+        parsed_label = scan_bracket_label(body, i)
+        if parsed_label is None:
+            i += 1
+            continue
+        label_text, after_label = parsed_label
+        if after_label < len(body) and body[after_label] == "(":
+            inline = parse_inline_link(body, after_label)
+            if inline is not None:
+                dest, i = inline
+                links.append(dest)
+            else:
+                i = after_label
+            continue
+        if after_label < len(body) and body[after_label] == "[":
+            parsed_ref = scan_bracket_label(body, after_label)
+            if parsed_ref is not None:
+                ref_text, after_ref = parsed_ref
+                normalized = normalize_label(ref_text or label_text)
+                if normalized not in definitions:
+                    fail(f"{path} 引用式链接定义不存在: {body[i:after_ref]}")
+                links.append(definitions[normalized])
+                i = after_ref
+                continue
+        normalized = normalize_label(label_text)
+        if normalized in definitions:
+            links.append(definitions[normalized])
+        i = after_label
+    return links
+
+# 全仓 Markdown 由 git 枚举（含未跟踪、忽略规则生效），不硬编码顶层目录；只排除构建/依赖目录与 bench 测试夹具。
+proc = subprocess.run(
+    ["git", "ls-files", "--cached", "--others", "--exclude-standard", "*.md"],
+    capture_output=True,
+    text=True,
 )
+if proc.returncode != 0:
+    fail(f"无法枚举 Markdown 文件：{proc.stderr.strip()}")
 
-file_meta = {f: extract_heading_slugs(f) for f in files}
-file_slugs = {f: set(meta[1].values()) for f, meta in file_meta.items()}
+def included(path):
+    if path.startswith(EXCLUDED_PREFIXES):
+        return False
+    return not any(part in EXCLUDED_DIRS for part in path.split("/")[:-1])
+
+files = sorted(path for path in proc.stdout.splitlines() if included(path))
+if not files:
+    fail("未枚举到任何 Markdown 文件")
 
 for f in files:
-    content = strip_fenced_code(read_text_file(f))
+    doc = load_doc(f)
     base_dir = os.path.dirname(f)
-    for text, url in LINK_RE.findall(content):
-        if url.startswith(("http://", "https://", "mailto:", "file://")):
+    for url in extract_links(f, doc["content"]):
+        if url.startswith(("http://", "https://", "mailto:")):
+            continue
+        if url.startswith("file://"):
+            # 仓库内当前无 file:// 链接；单独分支实际校验本地路径，不与外部协议混在一起静默跳过。
+            parsed = urllib.parse.urlparse(url)
+            if parsed.netloc not in ("", "localhost") or not parsed.path:
+                fail(f"{f} 不支持的 file:// 链接: {url}")
+            local_path = urllib.parse.unquote(parsed.path)
+            if not os.path.exists(local_path):
+                fail(f"{f} file:// 本地路径不存在: {url} -> {local_path}")
             continue
         if url.startswith("#"):
             anchor = url[1:]
-            if anchor not in file_slugs[f]:
-                print(f"Error: {f} 内部标题锚点不存在: #{anchor} (有效锚点数: {len(file_slugs[f])})", file=sys.stderr)
-                sys.exit(1)
+            if anchor not in doc["slugs"]:
+                fail(f"{f} 内部标题锚点不存在: #{anchor} (有效锚点数: {len(doc['slugs'])})")
             continue
         file_part, _, anchor_part = url.partition("#")
         target_path = os.path.normpath(os.path.join(base_dir, file_part))
         if not os.path.exists(target_path):
-            print(f"Error: {f} 链接目标不存在: {url} -> {target_path}", file=sys.stderr)
-            sys.exit(1)
+            fail(f"{f} 链接目标不存在: {url} -> {target_path}")
         if anchor_part:
-            if target_path not in file_meta:
-                file_meta[target_path] = extract_heading_slugs(target_path)
-                file_slugs[target_path] = set(file_meta[target_path][1].values())
-            if anchor_part not in file_slugs[target_path]:
-                print(f"Error: {f} 外部文件标题锚点不存在: {url} (目标文件: {target_path})", file=sys.stderr)
-                sys.exit(1)
+            target_doc = load_doc(target_path)
+            if anchor_part not in target_doc["slugs"]:
+                fail(f"{f} 外部文件标题锚点不存在: {url} (目标文件: {target_path})")
 
 print("OK: 所有 Markdown 相对链接与 GitHub Slug 标题锚点校验通过")
-'
+PY_MARKDOWN
 
 echo "=== 5. README bash 代码块语法检查 (bash -n) ==="
 "$PYTHON_BIN" -c '
@@ -768,7 +1027,10 @@ for profile in agent-rules/profiles/*.md; do
   [ -f "$profile" ] || continue
   profile_file="${profile##*/}"
   profile_name="${profile_file%.md}"
-  if ! COMPOSED_BYTES=$("$PYTHON_BIN" scripts/install.py --compose --profile "$profile_name" </dev/null | tr -d '\r' | wc -c | tr -d ' '); then
+  if [ "$profile_name" = "default" ]; then
+    # §7b 已用 install.py --compose 合成 default 并与 AGENTS.md 逐字节 diff 通过，这里复用其字节数。
+    COMPOSED_BYTES="$AGENTS_BYTES"
+  elif ! COMPOSED_BYTES=$("$PYTHON_BIN" scripts/install.py --compose --profile "$profile_name" </dev/null | tr -d '\r' | wc -c | tr -d ' '); then
     echo "Error: 无法合成 profile ${profile_name}（scripts/install.py --compose 失败）；先修好 base.md 或该 profile 再跑门禁。" >&2
     exit 1
   fi

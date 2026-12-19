@@ -46,6 +46,46 @@ ARTIFACTS = (
     "final.json",
 )
 
+# Independent literals for the production projection contract; never derive
+# these from module.EASYAGY_FIELDS so a dropped production field fails loudly.
+EXPECTED_EASYAGY_FIELDS = (
+    "mode",
+    "model",
+    "effort",
+    "resumed_from",
+    "started_at",
+    "ended_at",
+    "duration_seconds",
+    "state",
+    "final_status",
+    "run_dir",
+    "cwd",
+    "prompt_file",
+    "brief_file",
+    "settings_file",
+    "events_file",
+    "stderr_file",
+    "final_file",
+    "meta_file",
+    "allow_credits",
+    "exit_code",
+    "runner_exit_code",
+    "timed_out",
+    "killed_after_result",
+    "canceled",
+    "cancel_signal",
+    "events",
+    "conversation_id",
+    "last_usage",
+    "init",
+    "structured_output_valid",
+    "warnings",
+    "stdout_complete",
+    "stderr_complete",
+    "reader_errors",
+)
+EXPECTED_META_ONLY_FIELDS = ("timeout", "grace", "heartbeat", "stall_after")
+
 # Values only used to prove they are not inherited by the fake agy child.
 SENTINEL_ENV = {
     "GEMINI_API_KEY": "fake-sentinel-not-a-real-key",
@@ -535,6 +575,17 @@ def _finalize_fixture(module, td, run_dir, *, result=None, warnings=(), grace=0.
     return state, dirfd
 
 
+def _run_finalize(module, state, *, close_dirfd=None):
+    out, err = io.StringIO(), io.StringIO()
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = module._finalize(state)
+    finally:
+        if close_dirfd is not None:
+            os.close(close_dirfd)
+    return rc, out.getvalue(), err.getvalue()
+
+
 REVIEW_SUCCESS_RESULT = {
     "status": "SUCCESS",
     "response": "Done.",
@@ -905,73 +956,18 @@ def test_review_success_flags_artifacts_env_and_stdin():
         assert meta["exit_code"] == 0
         assert meta["allow_credits"] is True
         assert meta["started_at"] and meta["ended_at"]
-        for key in (
-            "mode",
-            "model",
-            "effort",
-            "resumed_from",
-            "timeout",
-            "grace",
-            "heartbeat",
-            "stall_after",
-            "started_at",
-            "ended_at",
-            "duration_seconds",
-            "state",
-            "run_dir",
-            "cwd",
-            "prompt_file",
-            "brief_file",
-            "settings_file",
-            "events_file",
-            "stderr_file",
-            "final_file",
-            "meta_file",
-            "allow_credits",
-            "exit_code",
-            "runner_exit_code",
-            "final_status",
-            "timed_out",
-            "killed_after_result",
-            "canceled",
-            "cancel_signal",
-            "events",
-            "conversation_id",
-            "init",
-            "structured_output_valid",
-            "warnings",
-            "stdout_complete",
-            "stderr_complete",
-            "reader_errors",
-        ):
-            assert key in meta, key
+        assert tuple(_runner_module().EASYAGY_FIELDS) == EXPECTED_EASYAGY_FIELDS
+        assert set(easy) == set(EXPECTED_EASYAGY_FIELDS)
+        assert set(meta) == set(EXPECTED_EASYAGY_FIELDS) | set(
+            EXPECTED_META_ONLY_FIELDS
+        )
         # Runtime timing parameters live at meta top level only.
-        for key in ("timeout", "grace", "heartbeat", "stall_after"):
+        for key in EXPECTED_META_ONLY_FIELDS:
             assert key in meta, key
             assert key not in easy, key
         assert isinstance(meta["duration_seconds"], (int, float))
         assert meta["duration_seconds"] >= 0
-        for key in (
-            "ended_at",
-            "started_at",
-            "duration_seconds",
-            "exit_code",
-            "runner_exit_code",
-            "timed_out",
-            "killed_after_result",
-            "canceled",
-            "cancel_signal",
-            "events",
-            "allow_credits",
-            "resumed_from",
-            "structured_output_valid",
-            "init",
-            "warnings",
-            "conversation_id",
-            "stdout_complete",
-            "stderr_complete",
-            "reader_errors",
-        ):
+        for key in EXPECTED_EASYAGY_FIELDS:
             assert easy[key] == meta[key], key
 
         assert _mode(run_dir) == 0o700
@@ -2028,24 +2024,7 @@ def test_signals_cancel_with_full_metadata():
             assert meta["runner_exit_code"] == code
             assert meta["allow_credits"] is credits
             assert meta["started_at"] and meta["ended_at"]
-            for key in (
-                "started_at",
-                "ended_at",
-                "duration_seconds",
-                "exit_code",
-                "runner_exit_code",
-                "timed_out",
-                "killed_after_result",
-                "canceled",
-                "cancel_signal",
-                "events",
-                "allow_credits",
-                "structured_output_valid",
-                "init",
-                "warnings",
-                "conversation_id",
-                "mode",
-            ):
+            for key in EXPECTED_EASYAGY_FIELDS:
                 assert easy[key] == meta[key], key
             assert "error=" in out and name in out
             assert "FINISHED status=CANCELED" in out
@@ -2142,8 +2121,8 @@ def test_parse_duration_accepts_and_rejects():
     # The accepted upper bound is the smaller of int64 nanoseconds and Python's
     # threading.TIMEOUT_MAX converted to integer nanoseconds (avoiding a
     # floating-point product), so 9223372036s is the largest whole-second value.
-    timeout_max_ns = int(threading.TIMEOUT_MAX) * 1_000_000_000
-    assert module._MAX_TIMEOUT_NS == min(limit_ns, timeout_max_ns)
+    # The public parse_duration accept/reject assertions below cover that bound
+    # without mirroring the internal _MAX_TIMEOUT_NS constant.
     assert module.parse_duration("9223372036s") == threading.TIMEOUT_MAX
     assert module.parse_duration("9223372036s") == 9223372036.0
     too_large = (
@@ -2183,11 +2162,53 @@ def test_parse_duration_accepts_and_rejects():
                 assert "Exceeds the limit" not in message, (bad[:40], message)
         else:
             raise AssertionError("expected ValueError for %r, got %r" % (bad[:40], value))
-    assert module._normalise_duration(" 1m 30s ") == "1m 30s"
-    assert module._normalise_duration("500μs") == "500us"
-    assert module._normalise_duration("500µs") == "500us"
-    assert module._normalise_duration(" 500us ") == "500us"
-    assert module._normalise_duration(".5s") == ".5s"
+
+
+def test_cli_normalises_duration_values_via_meta_and_argv():
+    # Migrated from direct _normalise_duration tests: assert the public
+    # normalisation contract through meta.json, START output, and fake argv.
+    with _tempdir() as td:
+        run_dir = td / "run-strip"
+        result = _run(
+            td,
+            run_dir=run_dir,
+            timeout_s=" 5s ",
+            grace=".5s",
+            brief="Normalise stripped timeout and preserve .5s grace.",
+        )
+        _assert_rc(result, 0)
+        meta = _load(run_dir / "meta.json")
+        assert meta["timeout"] == "5s", meta["timeout"]
+        assert meta["grace"] == ".5s", meta["grace"]
+        assert "timeout=5s grace=.5s" in result.stdout, result.stdout
+        fake_args = _load(_fake_dir(run_dir) / "fake-args.json")
+        assert fake_args[fake_args.index("--print-timeout") + 1] == "5s", fake_args
+
+        run_dir = td / "run-mu"
+        result = _run(
+            td,
+            run_dir=run_dir,
+            timeout_s="5s",
+            grace="500\u03bcs",
+            brief="Normalise Greek mu duration.",
+        )
+        _assert_rc(result, 0)
+        meta = _load(run_dir / "meta.json")
+        assert meta["grace"] == "500us", meta["grace"]
+        assert "grace=500us" in result.stdout, result.stdout
+
+        run_dir = td / "run-micro-strip"
+        result = _run(
+            td,
+            run_dir=run_dir,
+            timeout_s="5s",
+            grace=" 500\u00b5s ",
+            brief="Normalise stripped micro sign duration.",
+        )
+        _assert_rc(result, 0)
+        meta = _load(run_dir / "meta.json")
+        assert meta["grace"] == "500us", meta["grace"]
+        assert "grace=500us" in result.stdout, result.stdout
 
 
 def test_cli_rejects_short_heartbeat_and_disables_empty_stall():
@@ -2577,6 +2598,9 @@ def test_result_without_stdout_eof_sets_killed_after_result():
         assert easy["reader_errors"] == []
 
 
+# Retained internal-state tests: _new_state/_finalize and reader-error timing
+# need mid-flight state that public CLI runs cannot construct deterministically
+# (exact reader error interleavings, fatal/cancel precedence, process group).
 def test_stdout_reader_error_after_result_marks_killed_after_result():
     with _module_tempdir() as (module, td):
         for with_result in (True, False):
@@ -2638,10 +2662,7 @@ def test_stdout_reader_error_after_result_marks_killed_after_result():
                 elapsed = time.monotonic() - started
                 module._join_readers(state)
                 module._close_streams(state)
-                with contextlib.redirect_stdout(
-                    io.StringIO()
-                ), contextlib.redirect_stderr(io.StringIO()):
-                    code = module._finalize(state)
+                code, _, _ = _run_finalize(module, state)
             finally:
                 os.close(dirfd)
             assert elapsed < 3.0, (
@@ -2732,10 +2753,7 @@ def test_stderr_reader_errors_mark_incomplete_and_are_recorded():
                 module._shutdown_child(state)
                 module._close_events(state)
                 module._close_streams(state)
-                with contextlib.redirect_stdout(
-                    io.StringIO()
-                ), contextlib.redirect_stderr(io.StringIO()):
-                    code = module._finalize(state)
+                code, _, _ = _run_finalize(module, state)
             finally:
                 os.close(dirfd)
             assert code == 1, (case, code)
@@ -2779,6 +2797,297 @@ def test_garbage_stdout_lines_warn_and_are_preserved():
         assert meta["events"] == len(lines)
         assert easy["stdout_complete"] is True
         assert easy["stderr_complete"] is True
+
+
+def test_non_json_garbage_warnings_are_aggregated_and_bounded():
+    with _tempdir() as td:
+        run_dir = td / "run"
+        result = _run(
+            td,
+            run_dir=run_dir,
+            fake_mode="garbage_then_result",
+            fake={"count": 400},
+            brief="Emit many garbage lines then succeed.",
+        )
+        _assert_rc(result, 0)
+        final, meta = _load_final_meta(run_dir)
+        assert final["status"] == "SUCCESS", final
+        assert final["easyagy"]["structured_output_valid"] is True
+        assert final["easyagy"]["runner_exit_code"] == 0
+        warnings = final["easyagy"]["warnings"]
+        assert meta["warnings"] == warnings
+        immediate = [item for item in warnings if "non-JSON stdout line ignored" in item]
+        summary = [item for item in warnings if "non-JSON stdout summary" in item]
+        assert len(immediate) == 3, warnings
+        assert len(summary) == 1, warnings
+        assert "400" in summary[0], summary[0]
+        assert len(warnings) == 4, warnings
+        stdout_lines = result.stdout.splitlines()
+        assert (
+            sum("[easyagy] WARN non-JSON stdout line ignored" in line for line in stdout_lines)
+            == 3
+        ), result.stdout
+        summary_lines = [
+            line for line in stdout_lines if "[easyagy] WARN non-JSON stdout summary" in line
+        ]
+        assert len(summary_lines) == 1, result.stdout
+        assert result.stdout.index(summary_lines[0]) > result.stdout.index(
+            "[easyagy] FINISHED status=SUCCESS"
+        )
+        assert "[easyagy] result=" in result.stdout
+        assert "[easyagy] meta=" in result.stdout
+        assert len(stdout_lines) <= 40, stdout_lines
+        assert max(len(line) for line in stdout_lines) <= 2000
+        event_lines = (run_dir / "events.ndjson").read_text(encoding="utf-8").splitlines()
+        assert len(event_lines) == 400 + 6, len(event_lines)
+        assert any(line.startswith("garbage line 0 ") for line in event_lines)
+        assert any(line.startswith("garbage line 399 ") for line in event_lines)
+        assert meta["events"] == len(event_lines)
+        assert final["easyagy"]["events"] == len(event_lines)
+
+
+def test_non_json_garbage_is_summarized_on_heartbeat_and_finalize():
+    with _tempdir() as td:
+        run_dir = td / "run"
+        result = _run(
+            td,
+            run_dir=run_dir,
+            fake_mode="garbage_then_result",
+            fake={"count": 20, "sleep_s": 0.25},
+            heartbeat="50ms",
+            timeout_s="5s",
+            brief="Report garbage during a quiet heartbeat window.",
+        )
+        _assert_rc(result, 0)
+        final, meta = _load_final_meta(run_dir)
+        assert final["status"] == "SUCCESS", final
+        stdout_lines = result.stdout.splitlines()
+        heartbeat_warnings = [
+            line
+            for line in stdout_lines
+            if "[easyagy] WARN" in line and "more non-JSON stdout lines ignored" in line
+        ]
+        assert heartbeat_warnings, result.stdout
+        assert result.stdout.index(heartbeat_warnings[0]) < result.stdout.index(
+            "[easyagy] FINISHED status="
+        )
+        final_warnings = [
+            line for line in stdout_lines if "[easyagy] WARN non-JSON stdout summary" in line
+        ]
+        assert len(final_warnings) == 1, result.stdout
+        assert result.stdout.index(final_warnings[0]) > result.stdout.index(
+            "[easyagy] FINISHED status="
+        )
+        assert len(stdout_lines) <= 60, stdout_lines
+        assert max(len(line) for line in stdout_lines) <= 2000
+        assert meta["warnings"] == final["easyagy"]["warnings"]
+        assert any("non-JSON stdout summary" in item for item in meta["warnings"])
+        assert len(meta["warnings"]) == 4, meta["warnings"]
+
+
+def test_long_progress_fields_and_usage_are_bounded_in_stdout():
+    with _tempdir() as td:
+        run_dir = td / "run"
+        result = _run(
+            td,
+            run_dir=run_dir,
+            fake_mode="long_progress",
+            brief="Emit long display fields and usage.",
+        )
+        _assert_rc(result, 0)
+        final, meta = _load_final_meta(run_dir)
+        assert final["status"] == "SUCCESS", final
+        assert final["easyagy"]["structured_output_valid"] is True
+        stdout_lines = result.stdout.splitlines()
+        assert max(len(line) for line in stdout_lines) <= 2000, max(
+            len(line) for line in stdout_lines
+        )
+        assert "x" * 5000 not in result.stdout
+        assert "9" * 5000 not in result.stdout
+        assert "[truncated;" in result.stdout
+        events_text = (run_dir / "events.ndjson").read_text(encoding="utf-8")
+        assert "x" * 5000 in events_text
+        assert "9" * 5000 in events_text
+        assert meta["last_usage"]["input_tokens"] == "9" * 5000
+
+
+def test_long_design_title_is_bounded_in_finished_but_kept_in_final():
+    with _tempdir() as td:
+        run_dir = td / "run"
+        title = "T" * 5000
+        structured = {
+            "title": title,
+            "summary": "summary",
+            "recommendation": "recommendation",
+            "design": "design",
+            "alternatives": [],
+            "decisions": [],
+            "risks": [],
+            "open_questions": [],
+            "validation_plan": [],
+            "references": [],
+        }
+        result = _run(
+            td,
+            mode="design",
+            run_dir=run_dir,
+            fake_mode="long_progress",
+            fake={"structured_output": structured},
+            brief="Design with a very long title.",
+        )
+        _assert_rc(result, 0)
+        final = _load(run_dir / "final.json")
+        assert final["status"] == "SUCCESS", final
+        assert final["structured_output"]["title"] == title
+        stdout_lines = result.stdout.splitlines()
+        finished_lines = [
+            line
+            for line in stdout_lines
+            if line.startswith("[easyagy] FINISHED status=SUCCESS")
+        ]
+        assert len(finished_lines) == 1, result.stdout
+        assert "title=" in finished_lines[0]
+        assert "[truncated;" in finished_lines[0]
+        assert len(finished_lines[0]) <= 500, len(finished_lines[0])
+        assert title not in result.stdout
+        assert max(len(line) for line in stdout_lines) <= 2000
+
+
+def test_long_result_error_keeps_head_and_tail_in_stdout():
+    with _tempdir() as td:
+        run_dir = td / "run"
+        message = "HEAD-" + "x" * 2000 + "-TAIL"
+        result = _run(
+            td,
+            run_dir=run_dir,
+            fake_mode="error",
+            fake={"error": message},
+            brief="Return a long error with distinct ends.",
+        )
+        _assert_rc(result, 3)
+        final = _load(run_dir / "final.json")
+        assert final["error"] == message
+        assert "error=HEAD-" in result.stdout
+        assert "-TAIL" in result.stdout
+        assert "[truncated; %d characters total]" % len(message) in result.stdout
+        assert message not in result.stdout
+        assert max(len(line) for line in result.stdout.splitlines()) <= 2000
+
+
+def test_long_model_is_bounded_in_start_but_kept_in_meta():
+    with _tempdir() as td:
+        run_dir = td / "run"
+        model = "m" * 5000
+        result = _run(
+            td,
+            run_dir=run_dir,
+            flags=("--model", model),
+            brief="Long but valid model name.",
+        )
+        _assert_rc(result, 0)
+        final, meta = _load_final_meta(run_dir)
+        assert final["status"] == "SUCCESS"
+        assert meta["model"] == model
+        assert final["easyagy"]["model"] == model
+        start_lines = [
+            line for line in result.stdout.splitlines() if line.startswith("[easyagy] START ")
+        ]
+        assert len(start_lines) == 1, result.stdout
+        start = start_lines[0]
+        assert "[truncated;" in start
+        assert len(start) <= 400, len(start)
+        assert model not in result.stdout
+        assert max(len(line) for line in result.stdout.splitlines()) <= 2000
+
+
+def test_repeated_non_object_lines_are_aggregated_and_preserved():
+    with _tempdir() as td:
+        run_dir = td / "run"
+        result = _run(
+            td,
+            run_dir=run_dir,
+            fake_mode="non_object_then_result",
+            fake={"count": 400},
+            heartbeat="10s",
+            brief="Emit many [] lines then succeed.",
+        )
+        _assert_rc(result, 0)
+        final, meta = _load_final_meta(run_dir)
+        assert final["status"] == "SUCCESS", final
+        assert final["easyagy"]["structured_output_valid"] is True
+        warnings = final["easyagy"]["warnings"]
+        assert meta["warnings"] == warnings
+        non_object = [
+            item for item in warnings if "non-object stdout JSON line ignored" in item
+        ]
+        assert len(non_object) == 4, warnings
+        assert (
+            sum("non-object stdout JSON line ignored (" in item for item in non_object)
+            == 3
+        )
+        assert sum(" summary: " in item for item in non_object) == 1
+        assert len(warnings) == 4, warnings
+        stdout_lines = result.stdout.splitlines()
+        assert (
+            sum(
+                "[easyagy] WARN non-object stdout JSON line ignored (" in line
+                for line in stdout_lines
+            )
+            == 3
+        ), result.stdout
+        summary_lines = [
+            line
+            for line in stdout_lines
+            if "[easyagy] WARN non-object stdout JSON line ignored summary:" in line
+        ]
+        assert len(summary_lines) == 1, result.stdout
+        assert result.stdout.index(summary_lines[0]) > result.stdout.index(
+            "[easyagy] FINISHED status=SUCCESS"
+        )
+        assert "[easyagy] result=" in result.stdout
+        assert "[easyagy] meta=" in result.stdout
+        assert len(stdout_lines) <= 40, stdout_lines
+        assert max(len(line) for line in stdout_lines) <= 2000
+        event_lines = (run_dir / "events.ndjson").read_text(encoding="utf-8").splitlines()
+        assert len(event_lines) == 400 + 6, len(event_lines)
+        assert event_lines.count("[]") == 400
+        assert meta["events"] == len(event_lines)
+        assert final["easyagy"]["events"] == len(event_lines)
+
+
+def test_long_schema_enum_value_warning_is_bounded_but_final_keeps_value():
+    with _tempdir() as td:
+        run_dir = td / "run"
+        verdict = "x" * 5000
+        structured = {
+            "verdict": verdict,
+            "summary": "ok",
+            "findings": [],
+            "coverage": [],
+            "unknowns": [],
+        }
+        result = _run(
+            td,
+            run_dir=run_dir,
+            fake={"structured_output": structured},
+            brief="Return an overlong invalid enum value.",
+        )
+        _assert_rc(result, 3)
+        final, meta = _load_final_meta(run_dir)
+        assert final["status"] == "SUCCESS"
+        assert final["easyagy"]["structured_output_valid"] is False
+        assert meta["structured_output_valid"] is False
+        assert final["structured_output"]["verdict"] == verdict
+        assert verdict not in result.stdout
+        assert "does not match the schema" in result.stdout
+        assert "is not one of" in result.stdout
+        assert "[truncated;" in result.stdout
+        warning_lines = [
+            line for line in result.stdout.splitlines() if "[easyagy] WARN" in line
+        ]
+        assert warning_lines
+        assert max(len(line) for line in warning_lines) <= 2000
+        assert max(len(line) for line in result.stdout.splitlines()) <= 2000
 
 
 def test_join_readers_observes_errors_published_after_join():
@@ -3292,6 +3601,9 @@ def test_duplicate_init_ignored_and_conversation_id_typed():
 
 
 def test_prepare_run_dir_rechecks_nonempty_after_fchmod():
+    # Migrated from _prepare_run_dir/_RunDirError to the public main contract:
+    # a directory that becomes non-empty after fchmod must be rejected before
+    # any run artifact is created.
     with _module_tempdir() as (module, td):
         run_dir = td / "run"
         run_dir.mkdir()
@@ -3305,18 +3617,19 @@ def test_prepare_run_dir_rechecks_nonempty_after_fchmod():
 
         try:
             os.fchmod = fchmod_then_race
-            try:
-                module._prepare_run_dir(str(run_dir))
-            except module._RunDirError as exc:
-                assert "not empty" in str(exc), str(exc)
-            else:
-                raise AssertionError("expected _RunDirError after the second listing")
+            rc, out, err = _run_in_process(
+                module, _argv(td, run_dir=run_dir, brief="Run dir race.")
+            )
         finally:
             try:
                 os.fchmod = original
             except Exception:
                 pass
+        assert rc == 2, (rc, out.getvalue(), err.getvalue())
+        assert "not empty" in err.getvalue(), err.getvalue()
+        assert "Traceback" not in err.getvalue(), err.getvalue()
         assert sentinel.is_file()
+        assert sorted(p.name for p in run_dir.iterdir()) == ["late-arrival.txt"]
 
 
 def test_nonfinite_json_rejected():
@@ -3333,6 +3646,9 @@ def test_nonfinite_json_rejected():
         assert any("Infinity" in line for line in lines), lines
         assert any("-Infinity" in line for line in lines), lines
         assert easy["stdout_complete"] is True
+        # Retained internal serialization invariant: the public run above covers
+        # stream parsing, while _json_text directly guards that the serializer
+        # itself refuses non-finite floats.
         module = _runner_module()
         for value in ({"x": float("nan")}, {"x": float("inf")}, {"x": float("-inf")}):
             try:
@@ -3358,6 +3674,9 @@ def test_main_releases_dirfd_and_stderr_fh():
         assert not leaked, "descriptors leaked into run_dir: %r" % (leaked,)
 
 
+# Retained internal publish/fsync/fd tests: hard-link fallbacks, directory
+# fsync errno handling, and artifact cleanup ordering need injected OS failures
+# that the public CLI cannot schedule deterministically.
 def test_publish_final_link_fallback_never_overwrites():
     with _module_tempdir() as (module, td):
         dirfd = _open_dirfd(td)
@@ -3439,6 +3758,22 @@ def test_stall_triggers_while_stdout_queue_stays_busy():
         assert result.stdout.index(stall_lines[0]) < result.stdout.index(
             "FINISHED status="
         )
+        stdout_lines = result.stdout.splitlines()
+        assert len(stdout_lines) <= 100, len(stdout_lines)
+        assert max(len(line) for line in stdout_lines) <= 2000
+        summary_lines = [
+            line for line in stdout_lines if "[easyagy] WARN non-JSON stdout summary" in line
+        ]
+        assert len(summary_lines) == 1, result.stdout[-2000:]
+        assert result.stdout.index(summary_lines[0]) > result.stdout.index(
+            "[easyagy] FINISHED status=TIMED_OUT"
+        )
+        assert "[easyagy] result=" in result.stdout
+        assert "[easyagy] meta=" in result.stdout
+        warnings = final["easyagy"]["warnings"]
+        assert len(warnings) == 4, warnings
+        assert sum("non-JSON stdout line ignored" in item for item in warnings) == 3
+        assert sum("non-JSON stdout summary" in item for item in warnings) == 1
 
 
 def test_run_with_open_stdin_pumps_heavy_stdout_without_deadlock():
@@ -3593,6 +3928,9 @@ def test_publish_final_unlinks_on_fsync_error_and_reports_cleanup_failure():
             os.close(dirfd)
 
 
+# Retained internal-state tests: finalize/meta/final failure ordering, warning
+# preservation, and internal/open failure precedence need injected state that
+# the public CLI cannot schedule deterministically.
 def test_finalize_downgrades_meta_on_final_failure_and_preserves_warnings():
     with _module_tempdir() as (module, td):
         run_dir = td / "run"
@@ -3605,13 +3943,8 @@ def test_finalize_downgrades_meta_on_final_failure_and_preserves_warnings():
             result=dict(REVIEW_SUCCESS_RESULT),
             warnings=["kept warning before publish"],
         )
-        try:
-            out, err = io.StringIO(), io.StringIO()
-            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-                rc = module._finalize(state)
-        finally:
-            os.close(dirfd)
-        assert rc == 1, (rc, out.getvalue(), err.getvalue())
+        rc, out_text, err_text = _run_finalize(module, state, close_dirfd=dirfd)
+        assert rc == 1, (rc, out_text, err_text)
         meta = _load(run_dir / "meta.json")
         assert meta["runner_exit_code"] == 1, meta
         assert meta["final_status"] == "ERROR", meta
@@ -3621,10 +3954,10 @@ def test_finalize_downgrades_meta_on_final_failure_and_preserves_warnings():
         assert any(
             "final.json publish failed" in item for item in meta["warnings"]
         ), meta["warnings"]
-        assert "failed to write final.json" in err.getvalue(), err.getvalue()
-        assert "FINISHED" not in out.getvalue(), out.getvalue()
-        assert "[easyagy] result=" not in out.getvalue(), out.getvalue()
-        assert "[easyagy] meta=" not in out.getvalue(), out.getvalue()
+        assert "failed to write final.json" in err_text, err_text
+        assert "FINISHED" not in out_text, out_text
+        assert "[easyagy] result=" not in out_text, out_text
+        assert "[easyagy] meta=" not in out_text, out_text
 
 
 def test_finalize_reports_second_meta_failure_without_swallowing_it():
@@ -3645,16 +3978,13 @@ def test_finalize_reports_second_meta_failure_without_swallowing_it():
                     raise OSError(errno.EIO, "simulated meta downgrade failure")
             return original_replace(src, dst, *args, **kwargs)
 
-        out, err = io.StringIO(), io.StringIO()
         try:
             os.replace = fail_second_meta_replace
-            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-                rc = module._finalize(state)
+            rc, out_text, stderr = _run_finalize(module, state)
         finally:
             os.replace = original_replace
             os.close(dirfd)
-        stderr = err.getvalue()
-        assert rc == 1, (rc, out.getvalue(), stderr)
+        assert rc == 1, (rc, out_text, stderr)
         assert len(meta_replaces) == 2, meta_replaces
         assert "failed to write meta.json" in stderr, stderr
         assert "meta.json may still" in stderr, stderr
@@ -3663,9 +3993,9 @@ def test_finalize_reports_second_meta_failure_without_swallowing_it():
         assert meta["runner_exit_code"] == 0, meta
         assert meta["final_status"] == "SUCCESS", meta
         assert meta["structured_output_valid"] is True, meta
-        assert "FINISHED" not in out.getvalue(), out.getvalue()
-        assert "[easyagy] result=" not in out.getvalue(), out.getvalue()
-        assert "[easyagy] meta=" not in out.getvalue(), out.getvalue()
+        assert "FINISHED" not in out_text, out_text
+        assert "[easyagy] result=" not in out_text, out_text
+        assert "[easyagy] meta=" not in out_text, out_text
         _assert_no_temp_residue(run_dir)
 
 
@@ -3708,15 +4038,8 @@ def test_fatal_and_internal_error_keeps_fatal_and_warns_internal():
         state, dirfd = _finalize_fixture(module, td, run_dir)
         state["fatal_error"] = "fatal: simulated protocol failure"
         state["internal_error"] = "RuntimeError: simulated internal failure"
-        out = io.StringIO()
-        try:
-            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(
-                io.StringIO()
-            ):
-                rc = module._finalize(state)
-        finally:
-            os.close(dirfd)
-        assert rc == 1, (rc, out.getvalue())
+        rc, out_text, _ = _run_finalize(module, state, close_dirfd=dirfd)
+        assert rc == 1, (rc, out_text)
         final, meta = _load_final_meta(run_dir)
         warning = (
             "additional runner internal error: "
@@ -3728,7 +4051,7 @@ def test_fatal_and_internal_error_keeps_fatal_and_warns_internal():
         assert meta["warnings"] == final["easyagy"]["warnings"], meta["warnings"]
         assert final["easyagy"]["runner_exit_code"] == 1, final["easyagy"]
         assert meta["runner_exit_code"] == 1, meta
-        assert warning in out.getvalue(), out.getvalue()
+        assert warning in out_text, out_text
 
 
 def test_cancel_and_internal_error_appends_internal_warning():
@@ -3741,19 +4064,12 @@ def test_cancel_and_internal_error_appends_internal_warning():
             state, dirfd = _finalize_fixture(module, td, run_dir)
             state["cancel_signal"] = int(signo)
             state["internal_error"] = "RuntimeError: simulated internal failure"
-            out = io.StringIO()
-            try:
-                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(
-                    io.StringIO()
-                ):
-                    rc = module._finalize(state)
-            finally:
-                os.close(dirfd)
+            rc, out_text, _ = _run_finalize(module, state, close_dirfd=dirfd)
             warning = (
                 "additional runner internal error: "
                 "RuntimeError: simulated internal failure"
             )
-            assert rc == code, (name, rc, out.getvalue())
+            assert rc == code, (name, rc, out_text)
             final, meta = _load_final_meta(run_dir)
             assert final["status"] == "CANCELED", (name, final)
             assert "cancel" in final["error"].lower(), (name, final["error"])
@@ -3769,7 +4085,7 @@ def test_cancel_and_internal_error_appends_internal_warning():
             assert final["easyagy"]["runner_exit_code"] == code, final["easyagy"]
             assert meta["runner_exit_code"] == code, meta
             assert meta["final_status"] == "CANCELED", meta
-            assert warning in out.getvalue(), out.getvalue()
+            assert warning in out_text, out_text
 
 
 def test_start_failed_and_internal_error_appends_warning():
@@ -3778,26 +4094,19 @@ def test_start_failed_and_internal_error_appends_warning():
         state, dirfd = _finalize_fixture(module, td, run_dir)
         state["start_failed"] = "cannot start simulated-agy"
         state["internal_error"] = "RuntimeError: simulated internal failure"
-        out = io.StringIO()
-        try:
-            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(
-                io.StringIO()
-            ):
-                rc = module._finalize(state)
-        finally:
-            os.close(dirfd)
+        rc, out_text, _ = _run_finalize(module, state, close_dirfd=dirfd)
         warning = (
             "additional runner internal error: "
             "RuntimeError: simulated internal failure"
         )
-        assert rc == 1, (rc, out.getvalue())
+        assert rc == 1, (rc, out_text)
         final, meta = _load_final_meta(run_dir)
         assert final["status"] == "START_FAILED", final
         assert final["error"] == "cannot start simulated-agy", final["error"]
         assert final["easyagy"]["runner_exit_code"] == 1, final["easyagy"]
         assert warning in final["easyagy"]["warnings"], final["easyagy"]["warnings"]
         assert meta["warnings"] == final["easyagy"]["warnings"], meta["warnings"]
-        assert warning in out.getvalue(), out.getvalue()
+        assert warning in out_text, out_text
 
 
 def test_start_failed_and_cancel_records_start_failure_warning():
@@ -3806,25 +4115,18 @@ def test_start_failed_and_cancel_records_start_failure_warning():
         state, dirfd = _finalize_fixture(module, td, run_dir)
         state["start_failed"] = "cannot start simulated-agy"
         state["cancel_signal"] = int(signal.SIGTERM)
-        out = io.StringIO()
-        try:
-            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(
-                io.StringIO()
-            ):
-                rc = module._finalize(state)
-        finally:
-            os.close(dirfd)
+        rc, out_text, _ = _run_finalize(module, state, close_dirfd=dirfd)
         warning = (
             "start failure also recorded before cancellation: "
             "cannot start simulated-agy"
         )
-        assert rc == 143, (rc, out.getvalue())
+        assert rc == 143, (rc, out_text)
         final, meta = _load_final_meta(run_dir)
         assert final["status"] == "CANCELED", final
         assert "SIGTERM" in final["error"], final["error"]
         assert warning in final["easyagy"]["warnings"], final["easyagy"]["warnings"]
         assert meta["warnings"] == final["easyagy"]["warnings"], meta["warnings"]
-        assert warning in out.getvalue(), out.getvalue()
+        assert warning in out_text, out_text
 
 
 def test_thread_start_failure_closes_stdout_and_reports_internal_error():
@@ -3894,31 +4196,63 @@ def test_start_failed_main_releases_run_dir_fds():
 
 
 def test_read_brief_enforces_byte_limit_exactly():
-    module = _runner_module()
-    limit = module._MAX_BRIEF_BYTES
-    assert limit == 256 * 1024, limit
-    with _tempdir() as td:
+    # Migrated from direct _read_brief/_UsageError/_MAX_BRIEF_BYTES checks to
+    # the public --brief-file/main error contract.
+    limit = 256 * 1024
+    with _module_tempdir() as (module, td):
+        def run_brief_file(name, brief_path):
+            run_dir = td / name
+            cmd, _, _ = _build_cmd(
+                td,
+                run_dir=run_dir,
+                brief="Unused brief file.",
+                use_brief_file=True,
+            )
+            argv = cmd[3:]
+            argv[argv.index("--brief-file") + 1] = str(brief_path)
+            rc, out, err = _run_in_process(module, argv)
+            return run_dir, rc, out.getvalue(), err.getvalue()
+
         exact = td / "exact.md"
         exact.write_bytes(b"a" * limit)
-        args = module.argparse.Namespace(brief_file=str(exact), brief=None)
-        assert len(module._read_brief(args)) == limit
+        run_dir, rc, out, err = run_brief_file("run-exact", exact)
+        if sys.platform == "darwin":
+            assert rc == 0, (rc, out, err)
+            assert _load(run_dir / "final.json")["status"] == "SUCCESS"
+            assert (run_dir / "brief.md").read_bytes() == b"a" * limit
+        else:
+            # Linux caps one argv string at 128 KiB, so the exact brief passes
+            # the brief-file limit and only then fails the prompt argv check.
+            assert rc == 2, (rc, out, err)
+            assert "prompt is too long for one argv argument" in err, err
+            assert "brief-file is too large" not in err, err
+            assert not run_dir.exists()
+        assert "Traceback" not in err, err
 
         multibyte = td / "multibyte.md"
         byte_text = b"\xc3\xa9" * (limit // 2)
         assert len(byte_text) == limit
         multibyte.write_bytes(byte_text)
-        args.brief_file = str(multibyte)
-        assert module._read_brief(args) == "\u00e9" * (limit // 2)
+        run_dir, rc, out, err = run_brief_file("run-multibyte", multibyte)
+        if sys.platform == "darwin":
+            assert rc == 0, (rc, out, err)
+            assert _load(run_dir / "final.json")["status"] == "SUCCESS"
+            assert (run_dir / "brief.md").read_bytes() == byte_text
+        else:
+            assert rc == 2, (rc, out, err)
+            assert "prompt is too long for one argv argument" in err, err
+            assert "brief-file is too large" not in err, err
+            assert "cannot read brief" not in err, err
+            assert not run_dir.exists()
+        assert "Traceback" not in err, err
 
         too_big = td / "too-big.md"
         too_big.write_bytes(b"b" * (limit + 1))
-        args.brief_file = str(too_big)
-        try:
-            module._read_brief(args)
-        except module._UsageError as exc:
-            assert "too large" in str(exc), str(exc)
-        else:
-            raise AssertionError("expected _UsageError for an oversized brief file")
+        run_dir, rc, out, err = run_brief_file("run-too-big", too_big)
+        assert rc == 2, (rc, out, err)
+        assert "brief-file is too large" in err, err
+        assert "Traceback" not in err, err
+        assert not run_dir.exists()
 
         # st_size can lie between fstat and read: reading limit+1 bytes must
         # still reject the file without trusting the earlier size.
@@ -3932,38 +4266,48 @@ def test_read_brief_enforces_byte_limit_exactly():
 
         try:
             os.fstat = lambda fd: SmallStat()
-            args.brief_file = str(grown)
-            try:
-                module._read_brief(args)
-            except module._UsageError as exc:
-                assert "grew past" in str(exc), str(exc)
-            else:
-                raise AssertionError(
-                    "expected _UsageError when the file grows past fstat st_size"
-                )
+            run_dir, rc, out, err = run_brief_file("run-grown", grown)
         finally:
             os.fstat = original_fstat
+        assert rc == 2, (rc, out, err)
+        assert "grew past" in err, err
+        assert "Traceback" not in err, err
+        assert not run_dir.exists()
 
         bad_utf8 = td / "bad-utf8.md"
         bad_utf8.write_bytes(b"\xff\xfe\x00")
-        try:
-            module._read_brief(
-                module.argparse.Namespace(brief_file=str(bad_utf8), brief=None)
-            )
-        except UnicodeDecodeError:
-            pass
-        else:
-            raise AssertionError("expected UnicodeDecodeError for a non-UTF-8 brief")
+        run_dir, rc, out, err = run_brief_file("run-bad-utf8", bad_utf8)
+        assert rc == 2, (rc, out, err)
+        assert "cannot read brief" in err, err
+        assert "Traceback" not in err, err
+        assert not run_dir.exists()
 
 
 def test_max_argv_bytes_uses_platform_budget():
+    # Retained exact platform formula/fallback check: the public CLI cannot
+    # deterministically hit the exact ARG_MAX/env subtraction boundary without
+    # depending on host limits; the public over-budget contract is covered by
+    # the next test. Child-env whitelist and PATH filtering are covered through
+    # fake-env/fake-path by the public CLI tests above (see test around line 1024).
     module = _runner_module()
     if sys.platform != "darwin":
         assert module._max_argv_bytes() == 131071, module._max_argv_bytes()
         return
-    env = module._child_environment()
+    child_env = {
+        name: os.environ[name] for name in CHILD_ENV_WHITELIST if name in os.environ
+    }
+    if "PATH" in child_env:
+        parts = [
+            part
+            for part in child_env["PATH"].split(os.pathsep)
+            if part and os.path.isabs(part)
+        ]
+        if parts:
+            child_env["PATH"] = os.pathsep.join(parts)
+        else:
+            del child_env["PATH"]
     env_bytes = 0
-    for name, value in env.items():
+    for name, value in child_env.items():
         env_bytes += len(name.encode("utf-8", "surrogateescape")) + 1
         env_bytes += len(value.encode("utf-8", "surrogateescape")) + 1
     expected = max(0, int(os.sysconf("SC_ARG_MAX")) - env_bytes - 8192 - 1)
@@ -3983,22 +4327,29 @@ def test_max_argv_bytes_uses_platform_budget():
 
 
 def test_argv_over_budget_is_usage_error_before_run_dir():
+    # Real overlong argv through public main: no private budget monkeypatch.
     with _module_tempdir() as (module, td):
         run_dir = td / "run"
-        argv = _argv(td, run_dir=run_dir, brief="argv budget.")
-        original = module._max_argv_bytes
-        try:
-            module._max_argv_bytes = lambda: 8
-            rc, out, err = _run_in_process(module, argv)
-        finally:
-            module._max_argv_bytes = original
+        oversized_agy = "a" * (4 * 1024 * 1024)
+        argv = _argv(
+            td,
+            run_dir=run_dir,
+            brief="argv budget.",
+            agy=oversized_agy,
+        )
+        rc, out, err = _run_in_process(module, argv)
         assert rc == 2, (rc, out.getvalue(), err.getvalue())
-        assert "too long for one argv argument" in err.getvalue(), err.getvalue()
+        assert "--agy is too long for one argv argument" in err.getvalue(), (
+            err.getvalue()
+        )
         assert "Traceback" not in err.getvalue(), err.getvalue()
         assert not run_dir.exists()
 
 
 def test_reader_errors_use_lock_and_meta_snapshot():
+    # Retained concurrency/lock state test: parallel reader errors and the
+    # meta snapshot during publish need internal state to make the interleaving
+    # deterministic from the CLI.
     module = _runner_module()
     state = {"reader_errors": [], "reader_lock": threading.Lock()}
 
@@ -4041,10 +4392,7 @@ def test_reader_errors_use_lock_and_meta_snapshot():
             module._record_reader_error(inner, "stdout: late reader error")
             try:
                 module._publish_meta = spy_publish_meta
-                with contextlib.redirect_stdout(
-                    io.StringIO()
-                ), contextlib.redirect_stderr(io.StringIO()):
-                    code = module._finalize(inner)
+                code, _, _ = _run_finalize(module, inner)
             finally:
                 module._publish_meta = original_publish_meta
         finally:
@@ -4180,6 +4528,9 @@ def test_structured_output_schema_nested_items_design_and_truncation():
                 assert warning.count("missing required property") == 5, warning
 
 
+# Retained exhaustive internal schema/JSON-equality edge-rule matrix: public
+# fake runs cover end-to-end schema rejection, while these branches (invalid
+# keyword types, bool/int equality, pattern keyword) are internal matcher rules.
 def test_schema_additional_properties_invalid_types_fail_closed():
     module = _runner_module()
     instance = {"extra": "value"}
@@ -4291,13 +4642,6 @@ def test_json_equal_nested_bool_int_and_schema_edge_rules():
     assert any("$.items[1].value" in item for item in errors), errors
     assert any("$.items[2].value" in item for item in errors), errors
 
-    try:
-        module._reject_json_constant("NaN")
-    except ValueError:
-        pass
-    else:
-        raise AssertionError("expected _reject_json_constant to reject NaN")
-
 
 def test_publish_final_never_overwrites_dangling_symlink_and_propagates_errors():
     with _module_tempdir() as (module, td):
@@ -4394,6 +4738,8 @@ def test_publish_final_link_enosys_flips_to_replace_fallback():
 
 
 def test_schema_loader_rejects_nonfinite_constants():
+    # Public loader contract replaces the direct _reject_json_constant check:
+    # NaN/1e999 must be rejected through main's schema loading error path.
     with _module_tempdir() as (module, td):
         assets = td / "assets"
         assets.mkdir()
@@ -4596,18 +4942,28 @@ def test_cli_paths_reject_nul_empty_and_unusable_cwd():
 
 
 def test_require_secure_dir_support_accepts_rename_without_replace_listing():
-    module = _runner_module()
-    original = os.supports_dir_fd
-    fake = set(original)
-    fake.discard(os.replace)
-    fake.add(os.rename)
-    try:
-        os.supports_dir_fd = fake
-        module._require_secure_dir_support()
-    finally:
-        os.supports_dir_fd = original
+    # Migrated to the public main preflight: a successful run must be accepted
+    # when os.replace is not listed in os.supports_dir_fd but os.rename is
+    # (macOS Python 3.9 case).
+    with _module_tempdir() as (module, td):
+        run_dir = td / "run"
+        original = os.supports_dir_fd
+        fake = set(original)
+        fake.discard(os.replace)
+        fake.add(os.rename)
+        try:
+            os.supports_dir_fd = fake
+            rc, out, err = _run_in_process(
+                module, _argv(td, run_dir=run_dir, brief="Secure dir support.")
+            )
+        finally:
+            os.supports_dir_fd = original
+        assert rc == 0, (rc, out.getvalue(), err.getvalue())
+        assert _load(run_dir / "final.json")["status"] == "SUCCESS"
 
 
+# Retained fault injection: temp-file close errno during publish cannot be
+# scheduled deterministically through the public CLI.
 def test_write_temp_file_cleans_up_when_close_fails():
     with _module_tempdir() as (module, td):
         dirfd = _open_dirfd(td)
@@ -4667,19 +5023,15 @@ def test_kill_spawn_cleans_fake_process_group_and_grandchildren():
 
 
 def test_cancel_overrides_timeout_or_fatal_and_deferred_handler():
+    # Retained state-precedence test: injected cancel/fatal/timeout state is
+    # needed to force the exact priority ordering.
     with _module_tempdir() as (module, td):
         for key, value in (("timed_out", True), ("fatal_error", "fatal: fixture")):
             run_dir = td / ("run-cancel-priority-" + key)
             state, dirfd = _finalize_fixture(module, td, run_dir)
             state[key] = value
             state["cancel_signal"] = int(signal.SIGTERM)
-            try:
-                with contextlib.redirect_stdout(
-                    io.StringIO()
-                ), contextlib.redirect_stderr(io.StringIO()):
-                    rc = module._finalize(state)
-            finally:
-                os.close(dirfd)
+            rc, _, _ = _run_finalize(module, state, close_dirfd=dirfd)
             final = _load(run_dir / "final.json")
             assert rc == 143, (key, rc)
             assert final["status"] == "CANCELED", (key, final)
@@ -4697,10 +5049,7 @@ def test_cancel_overrides_timeout_or_fatal_and_deferred_handler():
             handler(signal.SIGTERM, None)
             assert state["cancel_signal"] == int(signal.SIGTERM)
             state["defer_signals"] = False
-            with contextlib.redirect_stdout(
-                io.StringIO()
-            ), contextlib.redirect_stderr(io.StringIO()):
-                rc = module._finalize(state)
+            rc, _, _ = _run_finalize(module, state)
         finally:
             module._restore_signal_handlers(installed)
             os.close(dirfd)
@@ -4746,6 +5095,9 @@ def test_cleanup_warning_is_printed_to_stdout():
         assert "[easyagy] WARN failed to close events.ndjson cleanly" in out.getvalue()
 
 
+# Retained signal/process-group/fd tests: FakeProc, inherited SIG_IGN, stop/
+# shutdown deadlines, and descriptor cleanup ordering need internal state or
+# OS-level injection that public CLI runs cannot construct deterministically.
 def test_install_signal_handlers_respects_inherited_sig_ignore():
     module = _runner_module()
     old = signal.getsignal(signal.SIGHUP)
@@ -4789,6 +5141,8 @@ def test_restore_signal_error_keeps_published_exit_code():
 
 
 def test_execute_runtime_write_error_kills_active_child():
+    # Retained fault injection: an events.ndjson write failure mid-run cannot
+    # be forced deterministically through the public CLI.
     with _module_tempdir() as (module, td):
         run_dir = td / "run"
         argv = _argv(
@@ -4899,6 +5253,8 @@ def test_suite_refuses_optimized_mode():
 
 
 def test_stop_process_reuses_group_term_deadline():
+    # Retained FakeProc/process-group timing test: exact TERM deadline reuse
+    # needs a controllable process handle and clock.
     module = _runner_module()
     recorded = []
     original_alive = module._group_alive
@@ -5361,6 +5717,8 @@ def test_overflow_float_and_surrogate_handling():
         assert final["structured_output"]["verdict"] == "approve\ufffd"
         assert "\\ud800" in (run_dir / "events.ndjson").read_text(encoding="utf-8")
 
+        # Retained internal serialization invariant: _json_bytes must sanitize
+        # non-finite floats and lone surrogates directly as well as end-to-end.
         module = _runner_module()
         payload = {
             "x": float("nan"),

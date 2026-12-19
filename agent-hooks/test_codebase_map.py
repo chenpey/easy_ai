@@ -83,6 +83,121 @@ def test_walks_non_git_directory(tmp_path: Path) -> None:
     assert "src/: Serve, Server" in proc.stdout
 
 
+def test_walk_includes_fourth_level_but_not_fifth(tmp_path: Path) -> None:
+    write(
+        tmp_path,
+        {
+            "a/b/c/d/deep.py": "def deep_fn():\n    pass\n",
+            "a/b/c/d/e/too_deep.py": "def too_deep_fn():\n    pass\n",
+        },
+    )
+    proc = run(tmp_path)
+    assert proc.returncode == 0, proc.stderr
+    assert "deep_fn" in proc.stdout
+    assert "too_deep_fn" not in proc.stdout
+
+
+def test_git_includes_fourth_level_but_not_fifth(tmp_path: Path) -> None:
+    write(
+        tmp_path,
+        {
+            "a/b/c/d/deep.py": "def git_deep_fn():\n    pass\n",
+            "a/b/c/d/e/too_deep.py": "def git_too_deep_fn():\n    pass\n",
+        },
+    )
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, stdin=subprocess.DEVNULL, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=tmp_path, stdin=subprocess.DEVNULL, check=True)
+
+    proc = run(tmp_path)
+    assert proc.returncode == 0, proc.stderr
+    assert "git_deep_fn" in proc.stdout
+    assert "git_too_deep_fn" not in proc.stdout
+
+
+def test_shared_directory_wins_past_git_candidate_limit(tmp_path: Path) -> None:
+    write(tmp_path, {"zzz/lib/util.py": "def shared_late():\n    pass\n"})
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, stdin=subprocess.DEVNULL, check=True)
+    subprocess.run(["git", "add", "zzz/lib/util.py"], cwd=tmp_path, stdin=subprocess.DEVNULL, check=True)
+    blob = subprocess.run(
+        ["git", "hash-object", "-w", "--stdin"],
+        cwd=tmp_path,
+        input="def unused():\n    pass\n",
+        text=True,
+        capture_output=True,
+        check=True,
+        timeout=30,
+    ).stdout.strip()
+    entries = "".join(f"100644 blob {blob}\ta/{i:05d}.py\n" for i in range(10050))
+    subprocess.run(
+        ["git", "update-index", "--index-info"],
+        cwd=tmp_path,
+        input=entries,
+        text=True,
+        capture_output=True,
+        check=True,
+        timeout=30,
+    )
+    listed = subprocess.run(
+        ["git", "ls-files", "--cached", "--others"],
+        cwd=tmp_path,
+        text=True,
+        capture_output=True,
+        check=True,
+        timeout=30,
+    ).stdout.splitlines()
+    assert listed.index("zzz/lib/util.py") > 10000
+
+    proc = run(tmp_path)
+    assert proc.returncode == 0, proc.stderr
+    assert "shared_late" in proc.stdout
+
+
+def test_recognizes_kotlin_and_swift_declarations(tmp_path: Path) -> None:
+    write(
+        tmp_path,
+        {
+            "kt/Models.kt": (
+                "data class User(val id: Int)\n\n"
+                "object Registry\n\n"
+                "suspend fun loadUser(): User? = null\n"
+            ),
+            "kt/Util.kt": "fun String.slugify(): String = this\n",
+            "swift/App.swift": (
+                "struct Session {}\n\n"
+                "public func fetchUser() -> Session { Session() }\n\n"
+                "class func singleton() {}\n"
+            ),
+            "java/Account.java": "public final class Account {}\n",
+            "cs/Program.cs": "public class Foo {}\n",
+            "php/Service.php": "<?php\n\nclass Service {\n    public function bar() {}\n}\n",
+        },
+    )
+    proc = run(tmp_path)
+    assert proc.returncode == 0, proc.stderr
+    for name in (
+        "loadUser", "User", "Registry", "slugify", "fetchUser", "Session", "singleton", "Account",
+        "Foo", "Service", "bar",
+    ):
+        assert name in proc.stdout, name
+
+
+def test_ordinary_python_declarations_unchanged(tmp_path: Path) -> None:
+    write(
+        tmp_path,
+        {
+            "app/mod.py": (
+                "class Record:\n    pass\n\n"
+                "async def fetch():\n    pass\n\n"
+                "def save():\n    pass\n"
+            ),
+        },
+    )
+    proc = run(tmp_path)
+    assert proc.returncode == 0, proc.stderr
+    line = next(line for line in proc.stdout.splitlines() if line.startswith("app/:"))
+    assert set(line.split(": ", 1)[1].split(", ")) == {"Record", "fetch", "save"}
+
+
 def test_does_not_follow_symlinks_out_of_root(tmp_path: Path) -> None:
     outside = tmp_path.parent / f"outside_{tmp_path.name}.py"
     outside.write_text("def leaked_fn():\n    pass\n", encoding="utf-8")

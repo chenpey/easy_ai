@@ -580,54 +580,22 @@ HOME_SHADOW_RES = (
 # 引号/转义里的 `~` 不会被 shell 展开：整段按未知处理，避免 hook 与 shell 对同一 token 理解不一致。
 QUOTED_TILDE_RE = re.compile(r"""['"\\]~(?=/|[\s;|&'"]|$)""")
 # 各 git 子命令的长选项全集：用于判定“合法长选项缩写”（唯一前缀），避免把歧义前缀当命中。
-GIT_SWITCH_LONG_OPTIONS = (
-    "create",
-    "force-create",
-    "guess",
-    "discard-changes",
+# 六段互不相交基表/余项拼接构造，杜绝 `_git_long_option` 因重复项把合法缩写判成歧义。
+_GIT_WORKTREE_COMMON_LONG_OPTIONS = (
     "quiet",
     "recurse-submodules",
     "progress",
     "merge",
     "conflict",
+)
+_GIT_BRANCH_SWITCH_LONG_OPTIONS = (
+    "guess",
     "detach",
     "track",
     "force",
     "orphan",
     "overwrite-ignore",
     "ignore-other-worktrees",
-)
-GIT_SWITCH_VALUE_LONG_OPTIONS = ("create", "force-create", "conflict", "orphan")
-GIT_CHECKOUT_LONG_OPTIONS = (
-    "guess",
-    "overlay",
-    "auto-advance",
-    "quiet",
-    "recurse-submodules",
-    "progress",
-    "merge",
-    "conflict",
-    "detach",
-    "track",
-    "force",
-    "orphan",
-    "overwrite-ignore",
-    "ignore-other-worktrees",
-    "ours",
-    "theirs",
-    "patch",
-    "unified",
-    "inter-hunk-context",
-    "ignore-skip-worktree-bits",
-    "pathspec-from-file",
-    "pathspec-file-nul",
-)
-GIT_CHECKOUT_VALUE_LONG_OPTIONS = (
-    "conflict",
-    "orphan",
-    "unified",
-    "inter-hunk-context",
-    "pathspec-from-file",
 )
 GIT_CHECKOUT_PATH_OPTIONS = (
     "ours",
@@ -637,26 +605,33 @@ GIT_CHECKOUT_PATH_OPTIONS = (
     "pathspec-from-file",
     "pathspec-file-nul",
 )
+_GIT_PATHSPEC_RESTORE_LONG_OPTIONS = (
+    "overlay",
+    "unified",
+    "inter-hunk-context",
+) + GIT_CHECKOUT_PATH_OPTIONS
+GIT_SWITCH_LONG_OPTIONS = (
+    "create",
+    "force-create",
+    "discard-changes",
+) + _GIT_WORKTREE_COMMON_LONG_OPTIONS + _GIT_BRANCH_SWITCH_LONG_OPTIONS
+GIT_SWITCH_VALUE_LONG_OPTIONS = ("create", "force-create", "conflict", "orphan")
+GIT_CHECKOUT_LONG_OPTIONS = (
+    "auto-advance",
+) + _GIT_WORKTREE_COMMON_LONG_OPTIONS + _GIT_BRANCH_SWITCH_LONG_OPTIONS + _GIT_PATHSPEC_RESTORE_LONG_OPTIONS
+GIT_CHECKOUT_VALUE_LONG_OPTIONS = (
+    "conflict",
+    "orphan",
+    "unified",
+    "inter-hunk-context",
+    "pathspec-from-file",
+)
 GIT_RESTORE_LONG_OPTIONS = (
     "source",
     "staged",
     "worktree",
     "ignore-unmerged",
-    "overlay",
-    "quiet",
-    "recurse-submodules",
-    "progress",
-    "merge",
-    "conflict",
-    "ours",
-    "theirs",
-    "patch",
-    "unified",
-    "inter-hunk-context",
-    "ignore-skip-worktree-bits",
-    "pathspec-from-file",
-    "pathspec-file-nul",
-)
+) + _GIT_WORKTREE_COMMON_LONG_OPTIONS + _GIT_PATHSPEC_RESTORE_LONG_OPTIONS
 GIT_RESTORE_VALUE_LONG_OPTIONS = (
     "source",
     "conflict",
@@ -739,8 +714,8 @@ GIT_BRANCH_VALUE_LONG_OPTIONS = (
 STDIN_REDIRECTION_RE = re.compile(r"0?<(?:&-|\s*[^\s<(&>])|0?<>|<<<?")
 
 
-def _scan_ansi_c_quote_end(text: str, start: int) -> int:
-    """从 `$'` 之后位置 `start` 扫描到配对未转义 `'` 之后；未闭合时返回 `len(text)`。"""
+def _scan_ansi_c_quote(text: str, start: int) -> Tuple[int, bool]:
+    """从 `$'` 之后位置 `start` 扫描到配对未转义 `'` 之后，返回 `(end, closed)`。"""
     n = len(text)
     j = start
     while j < n:
@@ -748,9 +723,14 @@ def _scan_ansi_c_quote_end(text: str, start: int) -> int:
             j = min(j + 2, n)
             continue
         if text[j] == "'":
-            return j + 1
+            return j + 1, True
         j += 1
-    return n
+    return n, False
+
+
+def _scan_ansi_c_quote_end(text: str, start: int) -> int:
+    """从 `$'` 之后位置 `start` 扫描到配对未转义 `'` 之后；未闭合时返回 `len(text)`。"""
+    return _scan_ansi_c_quote(text, start)[0]
 
 
 def _scan_backtick_end(text: str, start: int) -> Tuple[int, bool]:
@@ -765,16 +745,6 @@ def _scan_backtick_end(text: str, start: int) -> Tuple[int, bool]:
             return j + 1, True
         j += 1
     return n, False
-
-
-def _is_comment_start(text: str, index: int) -> bool:
-    """Shell 注释起点：词首/空白或 shell 操作符之后的 `#`。"""
-    if index < 0 or index >= len(text) or text[index] != "#":
-        return False
-    if index == 0:
-        return True
-    prev = text[index - 1]
-    return prev.isspace() or prev in ";|&()<>"
 
 
 def _backslash_newline_len(text: str, index: int) -> int:
@@ -1329,14 +1299,8 @@ ATTACHED_PATTERN_RE = re.compile(r"^-[ef].+|^--(?:regexp|file|expression)=")
 
 def _has_path_arg(args: List[str], cwd: str) -> bool:
     """True when some non-flag argument names an existing path, i.e. input comes from a file."""
-    i = 0
-    while i < len(args):
-        arg = args[i]
-        i += 1
-        if REDIRECT_TOKEN_RE.fullmatch(arg):
-            i += 1  # 重定向目标不是输入文件
-            continue
-        if REDIRECT_PREFIX_RE.match(arg) or arg.startswith("-"):
+    for arg in _strip_redirect_tokens(args):
+        if arg.startswith("-"):
             continue
         if os.path.exists(arg if os.path.isabs(arg) else os.path.join(cwd, arg)):
             return True
@@ -2073,8 +2037,12 @@ def _split_outside_quotes(text: str, seps: Tuple[str, ...]) -> List[str]:
     return [p for p in parts if p.strip()]
 
 
-def _decode_ansi_c_inner(inner: str) -> str:
-    """解码 `$'...'` 内的 ANSI-C 转义（只用于静态分词，不执行脚本）。"""
+def _decode_ansi_c_inner(inner: str, *, strict_unicode: bool = False) -> str:
+    """解码 `$'...'` 内的 ANSI-C 转义（只用于静态分词，不执行脚本）。
+
+    `strict_unicode=True` 时 `\\u`/`\\U` 越界异常（`ValueError`/`OverflowError`）原样冒泡；
+    默认路径仅捕获 `ValueError` 并回退字面量（保持 `_replace_ansi_c_quotes` 现行行为）。
+    """
     simple = {
         "a": "\a",
         "b": "\b",
@@ -2124,10 +2092,13 @@ def _decode_ansi_c_inner(inner: str) -> str:
             width = 4 if nxt == "u" else 8
             digits = inner[i + 2 : i + 2 + width]
             if len(digits) == width and re.fullmatch(r"[0-9A-Fa-f]+", digits):
-                try:
+                if strict_unicode:
                     out.append(chr(int(digits, 16)))
-                except ValueError:
-                    out.append("\\" + nxt + digits)
+                else:
+                    try:
+                        out.append(chr(int(digits, 16)))
+                    except ValueError:
+                        out.append("\\" + nxt + digits)
                 i += 2 + width
                 continue
         if nxt in simple:
@@ -2764,20 +2735,10 @@ def _unwrap_prefixes(
     if env_from is not None:
         rest = tokens[env_from:]
         env_dump = not any(token in ("--help", "-h", "--version") for token in rest)
-        index = 0
-        while index < len(rest):
-            token = rest[index]
-            if REDIRECT_TOKEN_RE.fullmatch(token):
-                index += 2
-                continue
-            if REDIRECT_PREFIX_RE.match(token) or token.startswith("-"):
-                index += 1
-                continue
-            if re.match(r"^[A-Za-z_][A-Za-z0-9_]*\+?=", token):
-                index += 1
-                continue
-            env_dump = False
-            break
+        env_dump = env_dump and all(
+            token.startswith("-") or re.match(r"^[A-Za-z_][A-Za-z0-9_]*\+?=", token)
+            for token in _strip_redirect_tokens(rest)
+        )
     if env_unparsed:
         return "", [], has_timeout, False, True
     return "", [], has_timeout, env_dump, False
@@ -2896,7 +2857,7 @@ def _git_scan_options(
     return longs, shorts, positionals, -1
 
 
-def _git_non_redirect_args(args: List[str]) -> List[str]:
+def _strip_redirect_tokens(args: List[str]) -> List[str]:
     """去掉重定向 token 及其目标，只留下可作参数/路径的 token。"""
     out: List[str] = []
     i = 0
@@ -3035,7 +2996,7 @@ def _git_discard_worktree(
         longs, shorts, positionals, dash = _git_scan_options(
             sub_args, GIT_CHECKOUT_LONG_OPTIONS, GIT_CHECKOUT_VALUE_LONG_OPTIONS, "bBU"
         )
-        if dash >= 0 and _git_non_redirect_args(sub_args[dash + 1 :]):
+        if dash >= 0 and _strip_redirect_tokens(sub_args[dash + 1 :]):
             return True
         if "force" in longs or "f" in shorts:
             return True
@@ -3604,16 +3565,9 @@ def _check_rm_force(
         return None
 
     targets: List[str] = []
-    skip_next = False
     after_double_dash = False
-    for arg in args:
-        if skip_next:
-            skip_next = False
-        elif REDIRECT_TOKEN_RE.fullmatch(arg):
-            skip_next = True  # 重定向目标不是删除目标
-        elif REDIRECT_PREFIX_RE.match(arg):
-            continue
-        elif arg == "--":
+    for arg in _strip_redirect_tokens(args):
+        if arg == "--":
             after_double_dash = True  # 此后连 `-x` 也是删除目标
         elif arg.startswith("-") and not after_double_dash:
             continue
@@ -4038,67 +3992,26 @@ def _env_redirect_target(text: str) -> Optional[str]:
                 c = text[j]
                 if c.isspace() or c in ";|&<>()":
                     break
-                dollar_quote = False
-                if c == "$" and j + 1 < length and text[j + 1] in "'\"":
-                    dollar_quote = True
+                if text.startswith("$'", j):
+                    end, closed = _scan_ansi_c_quote(text, j + 2)
+                    inner = text[j + 2 : end - 1] if closed else text[j + 2 : end]
+                    chars.append(_decode_ansi_c_inner(inner, strict_unicode=True))
+                    j = end
+                    continue
+                if c == "$" and j + 1 < length and text[j + 1] == '"':
                     j += 1
-                    c = text[j]
+                    c = '"'
                 if c in "'\"":
                     quote = c
                     j += 1
                     while j < length and text[j] != quote:
-                        if (quote == '"' or dollar_quote) and text[j] == "\\" and j + 1 < length:
+                        if quote == '"' and text[j] == "\\" and j + 1 < length:
                             nxt = text[j + 1]
                             if nxt in "\r\n":
                                 j += 2
                                 if nxt == "\r" and j < length and text[j] == "\n":
                                     j += 1
                                 continue
-                            if dollar_quote and quote == "'":
-                                if nxt == "x" and j + 3 < length:
-                                    hex_digits = text[j + 2 : j + 4]
-                                    if re.fullmatch(r"[0-9A-Fa-f]{2}", hex_digits):
-                                        chars.append(chr(int(hex_digits, 16)))
-                                        j += 4
-                                        continue
-                                if nxt in "01234567":
-                                    end_octal = j + 1
-                                    while (
-                                        end_octal < length
-                                        and end_octal < j + 4
-                                        and text[end_octal] in "01234567"
-                                    ):
-                                        end_octal += 1
-                                    chars.append(chr(int(text[j + 1 : end_octal], 8)))
-                                    j = end_octal
-                                    continue
-                                if nxt in "uU":
-                                    width = 4 if nxt == "u" else 8
-                                    digits = text[j + 2 : j + 2 + width]
-                                    if len(digits) == width and re.fullmatch(
-                                        r"[0-9A-Fa-f]+", digits
-                                    ):
-                                        chars.append(chr(int(digits, 16)))
-                                        j += 2 + width
-                                        continue
-                                simple = {
-                                    "a": "\a",
-                                    "b": "\b",
-                                    "e": "\x1b",
-                                    "f": "\f",
-                                    "n": "\n",
-                                    "r": "\r",
-                                    "t": "\t",
-                                    "v": "\v",
-                                    "\\": "\\",
-                                    "'": "'",
-                                    '"': '"',
-                                    "?": "?",
-                                }
-                                if nxt in simple:
-                                    chars.append(simple[nxt])
-                                    j += 2
-                                    continue
                             chars.append(nxt)
                             j += 2
                             continue
@@ -4131,35 +4044,14 @@ def _env_redirect_target(text: str) -> Optional[str]:
 def _printenv_dumps(args: List[str]) -> bool:
     if any(arg in ("--help", "-h", "--version") for arg in args):
         return False
-    index = 0
-    while index < len(args):
-        arg = args[index]
-        if REDIRECT_TOKEN_RE.fullmatch(arg):
-            index += 2
-            continue
-        if REDIRECT_PREFIX_RE.match(arg) or arg.startswith("-"):
-            index += 1
-            continue
-        return False
-    return True
+    return all(arg.startswith("-") for arg in _strip_redirect_tokens(args))
 
 
 def _ledger_extend(base: str, args: List[str]) -> bool:
     """识别 `ledger.py extend`（直接执行或经解释器调用）。"""
     # 重定向不是位置参数，不能让它把子命令挤出首位：操作符 `2>` 与 `>` 带空格时
     # 目标路径是独立 token，要连它一起跳过（与同文件其他重定向处理一致）。
-    tokens: List[str] = []
-    index = 0
-    while index < len(args):
-        token = args[index]
-        if REDIRECT_TOKEN_RE.fullmatch(token):
-            index += 2
-            continue
-        if REDIRECT_PREFIX_RE.match(token):
-            index += 1
-            continue
-        tokens.append(token)
-        index += 1
+    tokens = _strip_redirect_tokens(args)
     if base.startswith("python"):
         while tokens and tokens[0].startswith("-"):
             flag = tokens.pop(0)
@@ -4428,6 +4320,27 @@ def evaluate_command(
             # 动态命令词抢走真正应告知用户的规则身份。
             best = decision
 
+    def eval_nested(
+        nested_cmd: str,
+        *,
+        nested_check_stdin: bool = False,
+        nested_tilde_known: Optional[bool] = None,
+    ) -> bool:
+        """递归评估内层片段并记录结果；返回当前 best 是否已为 deny。"""
+        record(
+            evaluate_command(
+                nested_cmd,
+                cwd=cwd,  # 自由变量动态捕获，严禁默认参数绑定
+                check_stdin=nested_check_stdin,
+                report_fix=False,
+                tilde_known=tilde_known if nested_tilde_known is None else nested_tilde_known,
+                pending_audits=pending_audits,
+                _depth=_depth + 1,
+                _ctx=_ctx,
+            )
+        )
+        return best is not None and best.decision == "deny"
+
     def scan_group_fragment(fragment: str) -> bool:
         """Scan a group's head/tail for executed substitutions and literal sensitive paths."""
         audit_start = len(pending_audits) if pending_audits is not None else 0
@@ -4442,19 +4355,7 @@ def evaluate_command(
                     )
                 )
                 return False
-            record(
-                evaluate_command(
-                    sub,
-                    cwd=cwd,
-                    check_stdin=False,
-                    report_fix=False,
-                    tilde_known=tilde_known,
-                    pending_audits=pending_audits,
-                    _depth=_depth + 1,
-                    _ctx=_ctx,
-                )
-            )
-            if best is not None and best.decision == "deny":
+            if eval_nested(sub):
                 return False
 
         # An executed substitution may itself contain the sensitive path; its recursive
@@ -4487,19 +4388,7 @@ def evaluate_command(
                     )
                 )
                 return merge_weak(best)
-            record(
-                evaluate_command(
-                    inner,
-                    cwd=cwd,
-                    check_stdin=False,
-                    report_fix=False,
-                    tilde_known=tilde_known,
-                    pending_audits=pending_audits,
-                    _depth=_depth + 1,
-                    _ctx=_ctx,
-                )
-            )
-            if best is not None and best.decision == "deny":
+            if eval_nested(inner):
                 return merge_weak(best)
 
     def rewrite_parse_fixed(
@@ -4704,63 +4593,33 @@ def evaluate_command(
                     not re.search(r"&&|\|\||;", inner)
                     or compound_stdin_exempt
                 )
-                record(
-                    evaluate_command(
-                        inner,
-                        cwd=cwd,
-                        check_stdin=(
-                            check_stdin
-                            and seg_idx == 0
-                            and not tail_has_stdin
-                            and not condition_stdin_exempt
-                            and not compound_stdin_exempt
-                        ),
-                        report_fix=False,
-                        tilde_known=tilde_known,
-                        pending_audits=pending_audits,
-                        _depth=_depth + 1,
-                        _ctx=_ctx,
-                    )
-                )
-                if best is not None and best.decision == "deny":
+                if eval_nested(
+                    inner,
+                    nested_check_stdin=(
+                        check_stdin
+                        and seg_idx == 0
+                        and not tail_has_stdin
+                        and not condition_stdin_exempt
+                        and not compound_stdin_exempt
+                    ),
+                ):
                     return merge_weak(best)
                 continue
 
             # Hidden commands: `$(...)`、反引号与进程替换先于外层命令执行。
             probe = _strip_single_quotes(seg)
             for inner in _iter_substitutions(probe) + _iter_process_substitutions(probe):
-                record(
-                    evaluate_command(
-                        inner,
-                        cwd=cwd,
-                        check_stdin=False,
-                        report_fix=False,
-                        tilde_known=tilde_known,
-                        pending_audits=pending_audits,
-                        _depth=_depth + 1,
-                        _ctx=_ctx,
-                    )
-                )
-                if best is not None and best.decision == "deny":
+                if eval_nested(inner):
                     return merge_weak(best)
 
             # 数组赋值 `name=( ... )` 的内容是数据不是命令：只去掉数组内容，其余（赋值名、尾部
             # 命令/重定向）仍按常规规则检查，不把数组元素当命令递归。
             remainder = _array_assignment_remainder(seg)
             if remainder is not None:
-                record(
-                    evaluate_command(
-                        remainder,
-                        cwd=cwd,
-                        check_stdin=check_stdin and seg_idx == 0,
-                        report_fix=False,
-                        tilde_known=tilde_known,
-                        pending_audits=pending_audits,
-                        _depth=_depth + 1,
-                        _ctx=_ctx,
-                    )
-                )
-                if best is not None and best.decision == "deny":
+                if eval_nested(
+                    remainder,
+                    nested_check_stdin=check_stdin and seg_idx == 0,
+                ):
                     return merge_weak(best)
                 continue
 
@@ -4811,19 +4670,11 @@ def evaluate_command(
             # Recursively check `sh -c` / `bash -lc` / `zsh -ec` / `fish -c` inner script.
             if base in SHELL_C_CMDS:
                 for script in _shell_c_scripts(args, fish=(base == "fish")):
-                    record(
-                        evaluate_command(
-                            script,
-                            cwd=cwd,
-                            check_stdin=check_stdin and not seg_has_stdin and seg_idx == 0,
-                            report_fix=False,
-                            tilde_known=tilde_known and not QUOTED_TILDE_RE.search(seg),
-                            pending_audits=pending_audits,
-                            _depth=_depth + 1,
-                            _ctx=_ctx,
-                        )
-                    )
-                    if best is not None and best.decision == "deny":
+                    if eval_nested(
+                        script,
+                        nested_check_stdin=check_stdin and not seg_has_stdin and seg_idx == 0,
+                        nested_tilde_known=bool(tilde_known and not QUOTED_TILDE_RE.search(seg)),
+                    ):
                         return merge_weak(best)
 
             if base == "eval":
@@ -4831,19 +4682,11 @@ def evaluate_command(
                 while eval_args and eval_args[0] == "--":
                     eval_args.pop(0)
                 # shell 的 `eval` 把参数按空格拼回一个字符串再重新解析（不是 argv 直传）。
-                record(
-                    evaluate_command(
-                        " ".join(eval_args),
-                        cwd=cwd,
-                        check_stdin=check_stdin and not seg_has_stdin and seg_idx == 0,
-                        report_fix=False,
-                        tilde_known=tilde_known and not QUOTED_TILDE_RE.search(seg),
-                        pending_audits=pending_audits,
-                        _depth=_depth + 1,
-                        _ctx=_ctx,
-                    )
-                )
-                if best is not None and best.decision == "deny":
+                if eval_nested(
+                    " ".join(eval_args),
+                    nested_check_stdin=check_stdin and not seg_has_stdin and seg_idx == 0,
+                    nested_tilde_known=bool(tilde_known and not QUOTED_TILDE_RE.search(seg)),
+                ):
                     return merge_weak(best)
                 if best is None and any("$" in a or "`" in a for a in eval_args):
                     record(
@@ -4856,19 +4699,11 @@ def evaluate_command(
 
             if base == "su":
                 for script in _shell_c_scripts(args, su=True):
-                    record(
-                        evaluate_command(
-                            script,
-                            cwd=cwd,
-                            check_stdin=check_stdin and not seg_has_stdin and seg_idx == 0,
-                            report_fix=False,
-                            tilde_known=False,
-                            pending_audits=pending_audits,
-                            _depth=_depth + 1,
-                            _ctx=_ctx,
-                        )
-                    )
-                    if best is not None and best.decision == "deny":
+                    if eval_nested(
+                        script,
+                        nested_check_stdin=check_stdin and not seg_has_stdin and seg_idx == 0,
+                        nested_tilde_known=False,
+                    ):
                         return merge_weak(best)
 
             if base in INTERACTIVE_CMDS:

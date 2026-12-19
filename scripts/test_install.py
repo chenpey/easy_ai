@@ -12,6 +12,7 @@ import stat
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -19,7 +20,7 @@ ROOT = Path(__file__).resolve().parent.parent
 INSTALL = ROOT / "scripts" / "install.py"
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from models import MAX_CONFIG_BYTES, OPTIONAL_ROLES, REQUIRED_ROLES  # noqa: E402
+from models import OPTIONAL_ROLES, REQUIRED_ROLES  # noqa: E402
 
 ROLES = tuple(REQUIRED_ROLES) + tuple(OPTIONAL_ROLES)
 ROLE_DOCS = dict(zip(ROLES, ("role-dev.md", "role-review.md", "role-design.md")))
@@ -393,11 +394,8 @@ def test_relative_symlinks_to_same_targets_are_accepted(tmp_path: Path) -> None:
     assert os.readlink(entry) == "../.config/agent-rules/AGENTS.md"
     assert os.readlink(skill_link) == "../../../.agents/skills/easydev"
 
-    backups_before = sorted(
-        p
-        for p in (tmp_path / ".config" / "agent-rules" / ".backups").iterdir()
-        if p.is_dir() and not p.name.startswith(".")
-    )
+    backups_before = backup_dirs(tmp_path)
+    assert backups_before
     entry.unlink()
     entry.symlink_to("../elsewhere/AGENTS.md")
     assert run(tmp_path, "--all", "--check").returncode == 1
@@ -406,11 +404,7 @@ def test_relative_symlinks_to_same_targets_are_accepted(tmp_path: Path) -> None:
     assert "Error:" in refused.stderr
     assert "软链" in refused.stderr
     assert os.readlink(entry) == "../elsewhere/AGENTS.md"
-    backups_after = sorted(
-        p
-        for p in (tmp_path / ".config" / "agent-rules" / ".backups").iterdir()
-        if p.is_dir() and not p.name.startswith(".")
-    )
+    backups_after = backup_dirs(tmp_path)
     assert backups_after == backups_before
 
 
@@ -625,7 +619,7 @@ def test_invalid_models_config_fails_before_backup(tmp_path: Path, kind: str) ->
         valid.write_text(json.dumps(models_config_a()), encoding="utf-8")
         config.symlink_to(valid)
     elif kind == "oversize":
-        config.write_text(" " * (MAX_CONFIG_BYTES + 1), encoding="utf-8")
+        config.write_text(" " * (512 * 1024 + 1), encoding="utf-8")
     elif kind == "non-utf8":
         config.write_bytes(b"\xff\xfe")
     else:
@@ -883,11 +877,7 @@ def test_apply_failure_reports_backup_and_can_rollback(tmp_path: Path) -> None:
     assert proc.returncode != 0
     assert "Traceback" not in proc.stderr, proc.stderr
     assert "Error:" in proc.stderr, proc.stderr
-    backups = sorted(
-        path
-        for path in (tmp_path / ".config" / "agent-rules" / ".backups").iterdir()
-        if path.is_dir() and not path.name.startswith(".")
-    )
+    backups = backup_dirs(tmp_path)
     assert len(backups) == 1
     assert backups[0].name in proc.stderr, proc.stderr
     assert "回滚" in proc.stderr, proc.stderr
@@ -917,11 +907,9 @@ def test_rollback_bad_manifest_fails_cleanly_without_traceback(
     target.write_text("旧规则\n", encoding="utf-8")
     assert run(tmp_path, "--rules", "--apply").returncode == 0
     current = target.read_text(encoding="utf-8")
-    backup = min(
-        path
-        for path in (tmp_path / ".config" / "agent-rules" / ".backups").iterdir()
-        if path.is_dir() and not path.name.startswith(".")
-    )
+    backups = backup_dirs(tmp_path)
+    assert backups
+    backup = backups[0]
     manifest_path = backup / "manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     if corruption == "truncated":
@@ -954,7 +942,9 @@ def test_rollback_latest_ignores_staging_directories(tmp_path: Path) -> None:
     assert run(tmp_path, "--rules", "--apply").returncode == 0
     current = target.read_text(encoding="utf-8")
     backup_root = tmp_path / ".config" / "agent-rules" / ".backups"
-    backup = min(path for path in backup_root.iterdir() if not path.name.startswith("."))
+    backups = backup_dirs(tmp_path)
+    assert backups
+    backup = backups[0]
     staging = backup_root / ".staging-99999999999999999999"
     backup.rename(staging)
     manifest = json.loads((staging / "manifest.json").read_text(encoding="utf-8"))
@@ -992,11 +982,9 @@ def test_new_install_directories_ignore_umask(tmp_path: Path, mask: int) -> None
         tmp_path / ".gemini" / "config" / "skills",
         tmp_path / ".gemini" / "config" / "agents",
     ]
-    dirs.extend(
-        path
-        for path in (tmp_path / ".config" / "agent-rules" / ".backups").iterdir()
-        if path.is_dir() and not path.name.startswith(".")
-    )
+    backups = backup_dirs(tmp_path)
+    assert backups
+    dirs.extend(backups)
     for path in dirs:
         assert stat.S_IMODE(path.stat().st_mode) == 0o755, path
     lock = tmp_path / ".config" / "agent-rules" / ".install.lock"
@@ -1440,13 +1428,14 @@ def test_load_models_config_size_boundary(
     import install
 
     monkeypatch.setenv("HOME", str(tmp_path))
+    limit = 512 * 1024
     payload = json.dumps(models_config_a(), ensure_ascii=False).encode("utf-8")
-    assert len(payload) < MAX_CONFIG_BYTES
-    data = payload + b" " * (MAX_CONFIG_BYTES - len(payload) + extra_bytes)
+    assert len(payload) < limit
+    data = payload + b" " * (limit - len(payload) + extra_bytes)
     config = tmp_path / ".config" / "easydev" / "models.json"
     config.parent.mkdir(parents=True)
     config.write_bytes(data)
-    assert len(data) == MAX_CONFIG_BYTES + extra_bytes
+    assert len(data) == limit + extra_bytes
     if accepted:
         loaded = install.load_models_config()
         assert loaded[ROLES[0]]["model"] == models_config_a()[ROLES[0]]["model"]
@@ -1500,9 +1489,17 @@ def test_apply_failure_restores_original_state_immediately(tmp_path: Path) -> No
     assert Path(first["backup"]).read_text(encoding="utf-8") == "旧规则\n"
 
 
-def test_apply_system_exit_midway_restores_prefix_and_exits_cleanly(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def _setup_midway_apply_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fail_exc: BaseException,
+    *,
+    restore_exc: BaseException | None = None,
+    fail_on_call: int = 2,
+) -> tuple[Any, list[dict], Path, list[str]]:
+    """准备含旧规则的 rules 安装环境，在第 fail_on_call 次 apply_action 抛出 fail_exc；
+    当 restore_exc 非空时注入 _restore_records 失败桩。返回 (install, actions, target, calls)。
+    """
     import install
 
     monkeypatch.setenv("HOME", str(tmp_path))
@@ -1513,15 +1510,32 @@ def test_apply_system_exit_midway_restores_prefix_and_exits_cleanly(
         install.load_manifest(str(ROOT / "scripts")), "rules", str(ROOT), "default"
     )
     real_apply = install.apply_action
-    calls = []
+    calls: list[str] = []
 
-    def interrupting_apply(action: dict) -> None:
+    def _failing_apply(action: dict) -> None:
         calls.append(action["target"])
-        if len(calls) == 2:
-            raise SystemExit(3)
+        if len(calls) == fail_on_call:
+            raise fail_exc
         real_apply(action)
 
-    monkeypatch.setattr(install, "apply_action", interrupting_apply)
+    monkeypatch.setattr(install, "apply_action", _failing_apply)
+    if restore_exc is not None:
+        # 严格对齐 scripts/install.py::_restore_records(records, rollback_pre=None)
+        def _failing_restore(
+            records: list[dict], rollback_pre: str | None = None
+        ) -> None:
+            raise restore_exc
+
+        monkeypatch.setattr(install, "_restore_records", _failing_restore)
+    return install, actions, target, calls
+
+
+def test_apply_system_exit_midway_restores_prefix_and_exits_cleanly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install, actions, target, calls = _setup_midway_apply_failure(
+        tmp_path, monkeypatch, SystemExit(3)
+    )
     with pytest.raises(SystemExit) as excinfo:
         install.run_apply(actions)
     message = str(excinfo.value)
@@ -1536,25 +1550,9 @@ def test_apply_system_exit_midway_restores_prefix_and_exits_cleanly(
 def test_apply_keyboard_interrupt_midway_rolls_back_and_reraises(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    import install
-
-    monkeypatch.setenv("HOME", str(tmp_path))
-    target = tmp_path / ".config" / "agent-rules" / "AGENTS.md"
-    target.parent.mkdir(parents=True)
-    target.write_text("旧规则\n", encoding="utf-8")
-    actions = install.build_actions(
-        install.load_manifest(str(ROOT / "scripts")), "rules", str(ROOT), "default"
+    install, actions, target, _ = _setup_midway_apply_failure(
+        tmp_path, monkeypatch, KeyboardInterrupt()
     )
-    real_apply = install.apply_action
-    calls = []
-
-    def interrupting_apply(action: dict) -> None:
-        calls.append(action["target"])
-        if len(calls) == 2:
-            raise KeyboardInterrupt
-        real_apply(action)
-
-    monkeypatch.setattr(install, "apply_action", interrupting_apply)
     with pytest.raises(KeyboardInterrupt):
         install.run_apply(actions)
     err = capsys.readouterr().err
@@ -1568,29 +1566,12 @@ def test_apply_keyboard_interrupt_midway_rolls_back_and_reraises(
 def test_apply_rollback_failure_does_not_lie_about_auto_rollback(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import install
-
-    monkeypatch.setenv("HOME", str(tmp_path))
-    target = tmp_path / ".config" / "agent-rules" / "AGENTS.md"
-    target.parent.mkdir(parents=True)
-    target.write_text("旧规则\n", encoding="utf-8")
-    actions = install.build_actions(
-        install.load_manifest(str(ROOT / "scripts")), "rules", str(ROOT), "default"
+    install, actions, target, _ = _setup_midway_apply_failure(
+        tmp_path,
+        monkeypatch,
+        RuntimeError("模拟写入失败"),
+        restore_exc=RuntimeError("模拟回滚失败"),
     )
-    real_apply = install.apply_action
-    calls = []
-
-    def failing_apply(action: dict) -> None:
-        calls.append(action["target"])
-        if len(calls) == 2:
-            raise RuntimeError("模拟写入失败")
-        real_apply(action)
-
-    def failing_restore(records: list[dict], rollback_pre: str | None = None) -> None:
-        raise RuntimeError("模拟回滚失败")
-
-    monkeypatch.setattr(install, "apply_action", failing_apply)
-    monkeypatch.setattr(install, "_restore_records", failing_restore)
     with pytest.raises(SystemExit) as excinfo:
         install.run_apply(actions)
     message = str(excinfo.value)

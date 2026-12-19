@@ -120,6 +120,8 @@ def prepare(task, dest):
 
 
 def check(task, workdir):
+    """执行隐藏检查，返回 (passed, check_error)：通过为 (True, None)、断言失败为 (False, None)、
+    执行失败（超时 / pytest 退出码非 0/1 / 启动 OSError）为 (False, 非空原因)。"""
     # 隐藏检查在 Agent 退出后才复制到独立临时目录（工作区外、与 .git 指针不同树）：
     # 运行期间磁盘上不存在该副本；这只防无意泄漏与工作区污染，不防同用户主动读取。
     # --rootdir 必须与检查文件同树：pytest 会把参数的父目录链当收集路径，
@@ -128,22 +130,27 @@ def check(task, workdir):
     env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
     with tempfile.TemporaryDirectory(prefix=f"bench-{task}-check-") as hidden:
         check_path = Path(hidden) / "check.py"
-        shutil.copyfile(TASKS / task / "check.py", check_path)
-        proc = subprocess.Popen(
-            [
-                sys.executable, "-I", "-B", "-c",
-                "import pytest, sys; sys.path.append(sys.argv[1]); raise SystemExit(pytest.main(sys.argv[2:]))",
-                str(workdir), "-q", "-p", "no:cacheprovider", "-o", "addopts=",
-                "--noconftest", "-c", os.devnull, "--rootdir", hidden, str(check_path),
-            ],
-            cwd=workdir,
-            env=env,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            start_new_session=True,
-        )
+        try:
+            shutil.copyfile(TASKS / task / "check.py", check_path)
+            proc = subprocess.Popen(
+                [
+                    sys.executable, "-I", "-B", "-c",
+                    "import pytest, sys; sys.path.append(sys.argv[1]); raise SystemExit(pytest.main(sys.argv[2:]))",
+                    str(workdir), "-q", "-p", "no:cacheprovider", "-o", "addopts=",
+                    "--noconftest", "-c", os.devnull, "--rootdir", hidden, str(check_path),
+                ],
+                cwd=workdir,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                start_new_session=True,
+            )
+        except OSError as exc:
+            reason = f"启动失败: {exc}"
+            print(f"Warning: {task} 隐藏检查执行异常（{reason}）", file=sys.stderr)
+            return False, reason
         try:
             stdout, stderr = proc.communicate(timeout=CHECK_TIMEOUT)
         except subprocess.TimeoutExpired:
@@ -152,18 +159,16 @@ def check(task, workdir):
                 if stream is not None:
                     stream.close()
             print(f"Warning: {task} 隐藏检查超时（{CHECK_TIMEOUT}s），样本按未通过计", file=sys.stderr)
-            return False
+            return False, f"timeout({CHECK_TIMEOUT}s)"
     # pytest: 0 全通过、1 断言失败、2 以上为中断/内部错误/用法错/未收集，后者不能算「题做错了」。
     if proc.returncode == 1:
-        return False
+        return False, None
     if proc.returncode != 0:
         tail = (stderr.strip() or stdout.strip()).splitlines()
-        print(
-            f"Warning: {task} 隐藏检查执行异常（退出码 {proc.returncode}）：{tail[-1] if tail else '无输出'}",
-            file=sys.stderr,
-        )
-        return False
-    return True
+        last = tail[-1] if tail else "无输出"
+        print(f"Warning: {task} 隐藏检查执行异常（退出码 {proc.returncode}）：{last}", file=sys.stderr)
+        return False, f"exit {proc.returncode}: {last}"
+    return True, None
 
 
 def _git_argv(*args):
@@ -377,7 +382,9 @@ def run_once(task, agent, label, timeout, rule_hash, model, sync_checked, stdout
             added_chunks.append(raw)
             added_src += max(1, (len(raw) + 39) // 40)
         added_data = b"".join(added_chunks)
-        return {"label": label, "task": task, "passed": check(task, workdir),
+        passed, check_error = check(task, workdir)
+        # check_error 非空表示隐藏检查执行失败（非「题做错」）；旧 JSONL 无此字段，读取方按空字符串/False 兼容。
+        return {"label": label, "task": task, "passed": passed, "check_error": check_error or "",
                 "added": added_src + added_test, "added_src": added_src, "added_test": added_test,
                 # 空文本的 zlib 头也有 8 字节，按 0 记以免「什么都没写」看起来占了空间。
                 "added_bytes": len(added_data), "added_gzip": len(zlib.compress(added_data, 9)) if added_data else 0,
@@ -398,6 +405,13 @@ def clean_median(records, key, *, require_passed=False):
         and math.isfinite(r[key])
     ]
     return statistics.median(values) if values else "-"
+
+
+def is_infra_record(record):
+    """infra 异常：隐藏检查执行失败（check_error 非空）或 Agent 未以整数 0 正常退出（含 timeout）。"""
+    return bool(record.get("check_error")) or not (
+        type(record.get("agent_exit")) is int and record.get("agent_exit") == 0
+    )
 
 
 def pass_stats(groups, tasks, label):
@@ -428,6 +442,11 @@ def main():
     )
     parser.add_argument("--capture-stdout", action="store_true",
                         help="把每次运行的 Agent 输出（含 stderr）写入 --out 同目录 stdout/ 下的日志文件")
+    parser.add_argument(
+        "--fail-on-infra", action="store_true",
+        help="仅当本次调用新产生的记录出现 infra 异常（check_error 非空，或 agent_exit 非 0 / 非整数如 timeout）时退出码 1；"
+             "模型做题失败/断言失败不触发",
+    )
     parser.add_argument("--skip-sync-check", action="store_true", help="跳过宿主规则同步一致性校验")
     args = parser.parse_args()
     if "{prompt}" not in args.agent:
@@ -475,6 +494,7 @@ def main():
 
     rule_hash = rule_sha256()
     records = load_records(args.out)
+    new_records = []
     run_index = 0
     for task in tasks:
         for _ in range(args.runs):
@@ -486,6 +506,7 @@ def main():
                               not args.skip_sync_check, stdout_path)
             print(json.dumps(record, ensure_ascii=False), flush=True)
             records.append(record)
+            new_records.append(record)
             if args.out:
                 append_record(args.out, record)
 
@@ -526,8 +547,8 @@ def main():
     elif len(labels) >= 2:
         base_label = labels[0]
     else:
-        return
-    for label in labels:
+        base_label = None
+    for label in (labels if base_label is not None else []):
         if label == base_label:
             continue
         # 两组都跑过的题才可比：避免部分试跑与全量基线混用不同分母/任务集。
@@ -570,6 +591,16 @@ def main():
             f"对比 {label}/{base_label}\t中位比值 {median_ratio}\t更低 {lower}/{len(ratios)} 题"
             f"{suffix}{pass_field}{common_note}"
         )
+
+    if args.fail_on_infra:
+        infra = [r for r in new_records if is_infra_record(r)]
+        if infra:
+            names = ", ".join(f"{r['label']}/{r['task']}" for r in infra)
+            print(
+                f"Error: --fail-on-infra 检测到本次 {len(infra)}/{len(new_records)} 条记录存在 infra 异常：{names}",
+                file=sys.stderr,
+            )
+            sys.exit(1)
 
 
 if __name__ == "__main__":

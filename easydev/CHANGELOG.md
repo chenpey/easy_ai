@@ -2,10 +2,13 @@
 
 版本变更记录。最近一次更新见 [README](README.md)。
 
-## 未发布（工作树）
+## 2.40.0 更新说明（2026-12-19）
 
-当前未提交工作树记录；正式发版时再确定版本号与日期，2.39.0 及更早条目保持历史原样。
+落地审计后续批次 A/B/C（P3 收口、门禁增强与测试债、6 文件瘦身重构），并合并上一轮未发版的深度审计修复；按中版本升级（新增门禁/工具能力与规则补正，无破坏性公共契约变更）：EasyDev 2.39.0→2.40.0，Easyagy 0.7.0→0.7.1（小版本，输出有界化与文档口径修正），EasyResearch 1.3.0→1.3.1（小版本，文档明示无离线行为验收）。规则总账上限维持 55200 B（实测 54914 B），各场景闭包与 SKILL 体量棘轮不扩容。
 
+- **审计后续 A 批（P3 收口）**：`bench/run_bench.py` 区分断言失败与执行失败并记录 `check_error`，新增默认关闭的 `--fail-on-infra`；`agent-hooks/codebase_map.py` 统一 git/walk 深度上限、先过滤共享优先再按 10k 候选安全上限截断并补 Kotlin/Swift/C#/PHP 声明；`easyagy/scripts/agy_run.py` 对展示字段截断（含 START model 与 schema 警告）、非 JSON 与重复事件警告按类前 3 条 + 汇总，`events.ndjson` 原文与退出码/结构化规则不变；`easyagy/SKILL.md`/README 参数以 `--help` 为准且 README 不入安装树；`easyresearch/README.md` 明示当前无离线行为验收；`easydev` 规程补正整仓检查单源、探针路径/规模自报（含用例数）、demo 规模/清理/转正分流。
+- **审计后续 B 批（门禁与测试债）**：`scripts/check.sh` §4 改用 `git ls-files` 全仓 Markdown（排除任务夹具），支持引用式/折叠式/快捷式链接、多行定义、平衡括号 URL、脚注排除、`file://` 本地路径校验与单次读缓存；§10 默认 profile 复用 §7b 校验过的合成字节，§7b 精确断言保留；迁移 `easyagy`/`agent-hooks`/`easydev` 测试中的私有直测与常量 tripwire 至公开入口/行为边界，保留故障注入类并注明原因。
+- **审计后续 C 批（瘦身重构，full 设计闸）**：设计审查 `d=3/3`、施工初审四片与整包终审 `r=2/5` 零必关项；6 文件 4 写片净减 510 行（生产 −172、测试 −338），`check_command.py` 删死函数、仅 6 处允许站点抽重定向剥离、ANSI-C 严格路径保持 `\U00110000` ValueError/`\U99999999` OverflowError、git 三选项表六段互斥重建、`eval_nested` 8 站点薄闭包；`test_easyagy.py` 独立 34+4 键表与 `_run_finalize` 11 站点；`bench/test_bench.py` 抽测试助手但保留 14 次参考解 CLI；`scripts/install.py` 合并 `file`/`managed_file` 等价分支且 `validate_action` 不动，`test_install.py` 六站点复用 `backup_dirs` 并防假绿；高风险/负收益候选均拒绝。
 - **深度审计修复（2026-12-19）**：安装器状态/清单严格校验、技能树 containment、回滚前置、参数互斥与中途失败自动回滚；命令守卫补齐 eval/busybox/fish/find-exec 递归、工具分类 fail-closed、凭据花括号/软链 realpath、timeout 三态、git branch 强删与 6s 预算/请求级缓存；easyagy 增加非有限数/孤代理保行净化、run-dir flock、result 后收尾上界、`--resume-conversation`、fake settings 契约与模型后缀校验；bench 对称计量、passed 基线/`--baseline`/共同任务交集与薄 check 加固；ledger issue 归一/严格 schema、gate/design 计数规程与 standalone 映射校准；check.sh 收口静默放行、§4/§7b/§11 单源与 py39 静态门禁。规则总账维持 55200 B 不扩容，实测 54946 B。
 - **守卫等价形态**（`agent-hooks/check_command.py`）：补齐 shell 控制关键字/`case` 标签/函数定义头、所有命令的 `.env` 输入重定向、`doas`/`su`/`stdbuf`/`setsid` 包装及取值选项、相对凭据目录、`python -m ...ledger extend` 识别；git 提交扫描失败改成明确 `git.commit_scan_failed` deny；deny 提前返回也保留管道 `</dev/null` 提示；heredoc 同名正文不再误导修复位置；豁免审计日志对疑似凭据/高熵值掩码；临时根不再信任任意 `TMPDIR`。
 - **守卫判断边界续修**（`agent-hooks/check_command.py`）：`case` 模式标签支持粘连关键字、转义、进程替换、extglob、前导 `(`、后续分支与跨行 extglob 模式，复合体 stdin 继承覆盖体内命令且只认 closer 首段；`sudo`/`env`/`xargs` 短选项簇、`env -S` 专用静态 argv 解析（含注释/`\c` 终止与 ANSI-C 解码）、`env -`/`--` 与选项值解析、未知 Python 长选项识别补齐；语句切分不再把注释内分隔符或单词 `[...]` 当分隔符并保留 `[[ ]]` 条件体；审计日志改为引号感知分词并对命中高熵的路径整值脱敏（含 `cwd`），相对凭据目录与内联代码裸 `.ssh` 触发确认；新增 `wrapper.env_split_unparsed` 受保护 force_ask，管道未解析 env -S 仍保留 `</dev/null` 提示。

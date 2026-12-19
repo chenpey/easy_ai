@@ -8,7 +8,7 @@ description: >-
   Use when the user asks Gemini, agy, or Antigravity to design something or
   review a design, architecture, code, or diff.
 metadata:
-  version: "0.7.0"
+  version: "0.7.1"
 ---
 
 # easyagy
@@ -44,7 +44,7 @@ metadata:
 4. **收尾判定**：stdout 打印 `result=.../final.json` 与 `meta=.../meta.json` 后用文件工具读 `final.json`（排查异常再看 `meta.json`；**不要把 `events.ndjson` 全量回灌上下文**）：
    - **唯一可展示的结构化成功**：`final.json` 存在且 `status == "SUCCESS"`、`easyagy.structured_output_valid == true`、`easyagy.runner_exit_code == 0`。
    - **结构化无效**：`status == "SUCCESS"` 但 `structured_output_valid == false` 时必须人工读 `response`，不得当结构化报告展示。
-   - **非成功终态**：`ERROR`、`TIMED_OUT`、`CANCELED`、`NO_RESULT`、`START_FAILED` 等均非成功，如实报告 `error` 并问下一步。超时后可提供 `conversation_id` 交用户决定是否用 `--resume-conversation <id>` 续跑（agy≥1.6.0；须新 `--run-dir`，brief 为续接指令；真机组合未实跑；不自动重试/续跑）。其余见 runner `--help` 与本 README。
+   - **非成功终态**：`ERROR`、`TIMED_OUT`、`CANCELED`、`NO_RESULT`、`START_FAILED` 等均非成功，如实报告 `error` 并问下一步。超时后可提供 `conversation_id` 交用户决定是否用 `--resume-conversation <id>` 续跑（agy≥1.6.0；须新 `--run-dir`，brief 为续接指令；真机组合未实跑；不自动重试/续跑）。其余以 `python3 scripts/agy_run.py --help` 为准；README 仅源码仓库参考。
 
 5. **展示结果**：
    - `design`：`title`、`summary`、`recommendation`、`design`、`alternatives`、`decisions`、`risks`、`open_questions`、`validation_plan`、`references`（必要时整理为 Markdown）。

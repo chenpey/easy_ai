@@ -514,6 +514,47 @@ if MODE == "chatter_fast":
         print("chatter fast not-json line", flush=True)
     sys.exit(0)
 
+if MODE == "non_object_then_result":
+    count = max(0, min(int(CONFIG.get("count", 400)), 10000))
+    for _ in range(count):
+        print("[]", flush=True)
+    # Fall through to the normal step and success result emission below.
+
+if MODE == "garbage_then_result":
+    count = max(0, min(int(CONFIG.get("count", 400)), 10000))
+    line_len = max(0, min(int(CONFIG.get("line_len", 20)), 2000))
+    for index in range(count):
+        print(
+            "garbage line %d %s" % (index, "g" * line_len),
+            flush=True,
+        )
+    sleep_s = CONFIG.get("sleep_s")
+    if sleep_s:
+        time.sleep(float(sleep_s))
+    # Fall through to the normal step and success result emission below.
+
+if MODE == "long_progress":
+    long_text = "x" * int(CONFIG.get("width", 5000))
+    emit_step(1, "ACTIVE", "tool", long_text)
+    emit(
+        "step_update",
+        "step_update",
+        {
+            "conversation_id": CONV,
+            "step_index": "i" * len(long_text),
+            "state": "s" * len(long_text),
+            "step_type": "k" * len(long_text),
+            "tool_name": long_text,
+            "usage": {
+                "input_tokens": "9" * len(long_text),
+                "output_tokens": "8" * len(long_text),
+            },
+        },
+        {"conversation_id": long_text},
+    )
+    emit("result", "result", success_result())
+    sys.exit(0)
+
 if MODE == "many_steps":
     # A small burst per sleep keeps the >64KiB output assertion reliable even
     # when the OS coalesces the 1ms sleeps on a loaded CI host.

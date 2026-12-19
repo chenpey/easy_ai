@@ -4,7 +4,7 @@ description: >-
   面向复杂主题的多代理并行深度调研技能：拆解互不重叠的子问题，并发检索并核验一手来源，综合输出带内联引用的结构化报告（deep research, survey, comparison, multi-angle investigation）。日常编码、简单事实查询与单点查证不要使用（Don't use for simple factual lookups or routine coding）。
 license: Apache-2.0
 metadata:
-  version: "1.3.0"
+  version: "1.3.1"
   author: "chenpey (adapted from Google Gemini)"
   origin: "https://github.com/google-gemini/demolab/blob/main/skills/deep-research/SKILL.md"
 ---

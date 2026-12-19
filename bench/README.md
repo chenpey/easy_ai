@@ -38,6 +38,10 @@ python3 scripts/install.py --all --apply
 # 显式指定对比基线（默认取首个有通过样本且 added_src 可比的 label；标签不存在直接报错）
 .venv/bin/python bench/run_bench.py --label after --baseline before --agent '<你的 agent CLI> {prompt}'
 
+# CI 门禁：仅当本次调用新产生的记录出现 infra 异常时退出码 1（默认关闭，不改变既有退出码）
+# 口径：隐藏检查执行失败（check_error 非空）或 agent_exit 非 0 / 非整数如 timeout；模型做题/断言失败不触发
+.venv/bin/python bench/run_bench.py --label after --fail-on-infra --out /tmp/easydev-bench.jsonl --agent '<你的 agent CLI> {prompt}'
+
 # 自检：14 题初始全失败、参考解全通过
 .venv/bin/python -m pytest bench/test_bench.py
 ```
@@ -48,3 +52,4 @@ python3 scripts/install.py --all --apply
 - **暂存与计量口径**：初始提交与 Agent 退出后的采集都执行对称的 `git add -A -f`，仅剔除 `__pycache__` 与 `.pytest_cache`；任务已有被忽略（`.gitignore` / `.git/info/exclude`）的文件（如 `node_modules` 等）进入 base，不误算为 Agent 新增，Agent 新写的被忽略源码仍计入。源码新增文本按 hunk 取 `+` 行拼成 UTF-8 字节块，非测试二进制文件按索引字节（`git show :path`，不跟随工作区软链）拼入同一块；`added_bytes` / `added_gzip` 是整块文本与二进制的总字节与 `zlib` 压缩体积，二进制 `added_src` 按每 40 字节一行向上取整估算。
 - **源码与测试拆分**：按常见测试目录/文件名拆出 `median_src` 与 `median_test`，并计算源码新增内容的 `zlib` 压缩体积 `median_gzip`（防单行压缩绕过行数统计）。
 - **多组对比**：同一 JSONL 含 ≥ 2 个 `label` 时，表尾为除基线外的每个 `label` 输出 `对比 <label>/<基线>`（可用 `--baseline LABEL` 指定基线）；只在两组的共同任务交集上统计通过率、比值与回归，缺共同任务则跳过并提示；即使比值与零基线计数全空也输出对比行，并在题集为子集时附注 `（共同 N 题）`。
+- **infra 异常与 `--fail-on-infra`**：每条记录含 `check_error`（隐藏检查执行失败时为非空原因，如超时、pytest 退出码非 0/1、启动 OSError；旧 JSONL 缺该字段时按空字符串/False 兼容）。默认行为不变：即使存在 infra 异常进程仍退出 0。开启 `--fail-on-infra` 后，只检查**本次调用新产生的记录**（`--out` 文件中已有旧记录不参与），若任一记录 `check_error` 非空，或 `agent_exit` 非整数 0（非 0 整数、`timeout` 等），则汇总输出后以退出码 1 结束；`passed=False` 的模型做题失败/断言失败不会单独触发该旗标，`errors` 汇总列仍只统计 Agent 退出异常。

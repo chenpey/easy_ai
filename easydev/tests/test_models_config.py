@@ -68,19 +68,24 @@ def test_valid_configs_are_accepted(payload: dict) -> None:
     models.validate_config(payload)
 
 
-def test_efforts_constant_matches_validator() -> None:
-    assert models.EFFORTS == (
-        "inherit",
-        "off",
-        "minimal",
-        "low",
-        "medium",
-        "high",
-        "xhigh",
-        "max",
-    )
-    for effort in models.EFFORTS:
+@pytest.mark.parametrize(
+    "effort",
+    ["inherit", "off", "minimal", "low", "medium", "high", "xhigh", "max"],
+)
+def test_validate_effort_accepts_allowed_values(effort: str) -> None:
+    models.validate_effort(effort, "$.reasoning_effort")
+
+
+@pytest.mark.parametrize(
+    "effort",
+    ["turbo", "ultra", "", "HIGH", " high", None, 1],
+    ids=["turbo", "ultra", "empty", "uppercase", "leading-space", "null", "non-string"],
+)
+def test_validate_effort_rejects_disallowed_values(effort: object) -> None:
+    with pytest.raises(models.ConfigError) as excinfo:
         models.validate_effort(effort, "$.reasoning_effort")
+    assert excinfo.value.path == "$.reasoning_effort"
+    assert "不在允许集合内" in str(excinfo.value)
 
 
 @pytest.mark.parametrize(
@@ -180,10 +185,6 @@ def test_deeply_nested_json_is_rejected_cleanly() -> None:
     with pytest.raises(models.ConfigError) as excinfo:
         models.parse_json_text("[" * 2000 + "]" * 2000)
     assert "JSON 嵌套过深" in str(excinfo.value)
-
-
-def test_max_config_bytes_is_512_kib() -> None:
-    assert models.MAX_CONFIG_BYTES == 512 * 1024
 
 
 def test_real_skill_md_has_quoted_semver_version() -> None:

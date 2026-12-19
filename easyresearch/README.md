@@ -6,6 +6,8 @@
 
 安装器会将 `SKILL.md` 与 `LICENSE` 部署到共享的 `~/.agents/skills/easyresearch`；DSH 与 OpenCode 直接读共享根，Antigravity 另由安装器按 manifest 链接到 `~/.gemini/config/skills/easyresearch`。三宿主均可用。
 
+当前没有离线行为验收；门禁只校验技能文本约束。
+
 ### 本地安装
 
 ```bash

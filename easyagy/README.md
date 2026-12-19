@@ -6,6 +6,8 @@ Antigravity CLI（`agy`，个人 Google AI Pro 额度）做 `design` 或 `review
 指定模型和 `--effort` 思考强度、可配置超时；三宿主用各自后台执行方式启动并轮询流式
 进度（DSH 用 `job_output`）。
 
+当前版本：0.7.1（与 `SKILL.md` 的 `metadata.version` 一致）。
+
 ## 位置
 
 - Skill 源目录：仓库内 `easyagy/`（本 README 所在目录；相对布局为 `SKILL.md`、
@@ -23,7 +25,7 @@ Antigravity CLI（`agy`，个人 Google AI Pro 额度）做 `design` 或 `review
 ## 内容
 
 - `SKILL.md` — 宿主加载的精简调用说明（调用姿势、不可覆盖的红线、终态判定）；
-  参数与底层细节查 `scripts/agy_run.py --help` 和本 README。
+  参数以 `runner --help` 为准，本 README 仅源码仓库参考。
 - `scripts/agy_run.py` — 启动 `agy`，解析 `--output-format stream-json`，打印进度、
   强制超时、写 `final.json` / `meta.json`。
 - `assets/design-prompt.md` / `review-prompt.md` — 两种模式提示词（含 brief 随机 nonce
@@ -105,7 +107,10 @@ workspace-write 沙箱会拦截其写入，首次运行时需批准一次更宽�
 model/effort 显示 `agy-default`；step 只列非空字段（至少 `step`，可带 `in=/out=` 用量
 后缀）。详见 `scripts/agy_run.py` 的进度输出。`run_dir=` 只在 START 打印一次，`result=`/
 `meta=` 仅在 meta 与 final 都发布成功后打印（发布失败不打印 FINISHED/error=/result=/meta=）。
-持续非 JSON 输出不会重置安静计时，仍会按 `stall-after` 发 STALL。
+持续非 JSON 输出不会重置安静计时，仍会按 `stall-after` 发 STALL。进度展示字段（`title`、
+`step` 各字段、`tool_name`、用量展示值、`status`/`verdict` 等）超过约 200 字符会截断并标注
+`[truncated; N chars total]`，错误文本保留头尾；非 JSON stdout 行前 3 条即时 WARN，后续仅
+计数并在心跳与结束时汇总；`events.ndjson` 仍保留原始行。
 
 ## 安全边界与行为变化
 

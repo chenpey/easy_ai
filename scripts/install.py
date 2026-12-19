@@ -641,12 +641,7 @@ def check_action(action: dict) -> bool:
     kind = action["kind"]
     if kind == "symlink":
         return _symlink_points_to(target, action["link"])
-    if kind == "file":
-        if os.path.islink(target) or not os.path.isfile(target):
-            return False
-        with open(target, "rb") as handle:
-            return handle.read() == action["data"]
-    if kind == "managed_file":
+    if kind in ("file", "managed_file"):
         if os.path.islink(target) or not os.path.isfile(target):
             return False
         return _read_bytes(target) == action["data"]
@@ -744,9 +739,7 @@ def create_backup(actions: list[dict]) -> tuple[str, list[dict]]:
 def apply_action(action: dict) -> None:
     target = action["target"]
     _ensure_dir(os.path.dirname(target) or ".")
-    if action["kind"] == "file":
-        write_file(target, action["data"])
-    elif action["kind"] == "managed_file":
+    if action["kind"] in ("file", "managed_file"):
         write_file(target, action["data"])
     elif action["kind"] == "symlink":
         if os.path.lexists(target):
