@@ -353,12 +353,18 @@ def _split_env_string(value: str, env_values: dict) -> Optional[List[str]]:
                 in_token = False
             i += 1
             continue
+        if quote is None and not in_token and ch == "#":
+            break
         in_token = True
         if ch == "\\":
             if i + 1 >= n:
                 return None
             nxt = value[i + 1]
             if nxt == "c":
+                if current:
+                    out.append("".join(current))
+                in_token = False
+                current = []
                 break
             if nxt == "x" and i + 3 < n:
                 digits = value[i + 2 : i + 4]
@@ -568,6 +574,25 @@ def _scan_backtick_end(text: str, start: int) -> Tuple[int, bool]:
     return n, False
 
 
+def _is_comment_start(text: str, index: int) -> bool:
+    """Shell 注释起点：词首/空白或 shell 操作符之后的 `#`。"""
+    if index < 0 or index >= len(text) or text[index] != "#":
+        return False
+    if index == 0:
+        return True
+    prev = text[index - 1]
+    return prev.isspace() or prev in ";|&()<>"
+
+
+def _backslash_newline_len(text: str, index: int) -> int:
+    """反斜杠续行的字符数（2 或 3）；不是续行返回 0。"""
+    if text.startswith("\\\n", index):
+        return 2
+    if text.startswith("\\\r\n", index):
+        return 3
+    return 0
+
+
 def _scan_balanced(
     text: str, start: int, opener: str = "(", closer: str = ")"
 ) -> Tuple[int, bool]:
@@ -581,17 +606,25 @@ def _scan_balanced(
     n = len(text)
     j = start
     depth = 1
+    at_word_start = True
     while j < n and depth > 0:
         ch = text[j]
         if ch == "\\":
+            cont = _backslash_newline_len(text, j)
+            if cont:
+                j += cont
+                continue
             j = min(j + 2, n)
+            at_word_start = False
             continue
         if text.startswith("$'", j):
             j = _scan_ansi_c_quote_end(text, j + 2)
+            at_word_start = False
             continue
         if ch == "'":
             k = text.find("'", j + 1)
             j = n if k == -1 else k + 1
+            at_word_start = False
             continue
         if ch == '"':
             j += 1
@@ -607,26 +640,37 @@ def _scan_balanced(
                     continue
                 j += 1
             j = min(j + 1, n)
+            at_word_start = False
             continue
         if ch == "`":
             j, _ = _scan_backtick_end(text, j + 1)
+            at_word_start = False
             continue
-        if ch == "#" and (j == start or text[j - 1].isspace() or text[j - 1] in ";|&("):
+        if (
+            text.startswith("$(", j)
+            or text.startswith("${", j)
+            or (ch in "<>" and text.startswith("(", j + 1))
+        ):
+            if text.startswith("${", j):
+                j, _ = _scan_balanced(text, j + 2, "{", "}")
+            else:
+                j, _ = _scan_balanced(text, j + 2, "(", ")")
+            at_word_start = False
+            continue
+        if opener == "(" and at_word_start and ch == "#":
             nl = text.find("\n", j)
             j = n if nl == -1 else nl + 1
-            continue
-        if opener != "(" and (
-            text.startswith("$(", j) or (ch in "<>" and text.startswith("(", j + 1))
-        ):
-            j, _ = _scan_balanced(text, j + 2, "(", ")")
+            at_word_start = True
             continue
         if opener != "(" and ch == "(":
             j, _ = _scan_balanced(text, j + 1, "(", ")")
+            at_word_start = False
             continue
         if ch == opener:
             depth += 1
         elif ch == closer:
             depth -= 1
+        at_word_start = ch.isspace() or ch in ";|&()<>"
         j += 1
     return j, depth == 0
 
@@ -640,25 +684,51 @@ def _heredoc_starts(line: str) -> List[Tuple[str, bool]]:
     found: List[Tuple[str, bool]] = []
     i = 0
     n = len(line)
+    at_word_start = True
     while i < n:
         ch = line[i]
         if ch == "\\":
+            cont = _backslash_newline_len(line, i)
+            if cont:
+                i += cont
+                continue
             i += 2
+            at_word_start = False
             continue
         if line.startswith("$'", i):
             i = _scan_ansi_c_quote_end(line, i + 2)
+            at_word_start = False
             continue
         if ch == "'":
             j = line.find("'", i + 1)
             i = n if j == -1 else j + 1
+            at_word_start = False
             continue
         if ch == '"':
             i += 1
             while i < n and line[i] != '"':
                 i += 2 if line[i] == "\\" else 1
             i += 1
+            at_word_start = False
             continue
-        if ch == "#" and (i == 0 or line[i - 1].isspace() or line[i - 1] in ";|&"):
+        if (
+            line.startswith("$(", i)
+            or line.startswith("${", i)
+            or (ch in "<>" and line.startswith("(", i + 1))
+        ):
+            if line.startswith("${", i):
+                i, _ = _scan_balanced(line, i + 2, "{", "}")
+            else:
+                i, _ = _scan_balanced(line, i + 2, "(", ")")
+            at_word_start = False
+            continue
+        if ch == "`":
+            i, closed = _scan_backtick_end(line, i + 1)
+            if not closed:
+                i += 1
+            at_word_start = False
+            continue
+        if at_word_start and ch == "#":
             break
         if line.startswith("<<", i) and not line.startswith("<<<", i):
             j = i + 2
@@ -674,12 +744,15 @@ def _heredoc_starts(line: str) -> List[Tuple[str, bool]]:
                     continue
                 found.append((line[j + 1 : k], True))
                 i = k + 1
+                at_word_start = False
                 continue
             m = re.match(r"[A-Za-z_][A-Za-z0-9_]*", line[j:])
             if m:
                 found.append((m.group(0), False))
                 i = j + len(m.group(0))
+                at_word_start = False
                 continue
+        at_word_start = ch.isspace() or ch in ";|&()<>"
         i += 1
     return found
 
@@ -729,6 +802,7 @@ def _strip_comments(text: str) -> str:
     n = len(text)
     in_sq = False
     in_dq = False
+    at_word_start = True
     while i < n:
         ch = text[i]
         if in_sq:
@@ -753,23 +827,54 @@ def _strip_comments(text: str) -> str:
             i += 1
             continue
         if ch == "\\" and i + 1 < n:
+            cont = _backslash_newline_len(text, i)
+            if cont:
+                result.append(text[i : i + cont])
+                i += cont
+                continue
             result.append(text[i : i + 2])
+            at_word_start = False
             i += 2
             continue
         if text.startswith("$'", i):
             end = _scan_ansi_c_quote_end(text, i + 2)
             result.append(text[i:end])
+            at_word_start = False
             i = end
             continue
         if ch == "'":
             in_sq = True
+            at_word_start = False
         elif ch == '"':
             in_dq = True
-        elif ch == "#" and (i == 0 or text[i - 1].isspace() or text[i - 1] in ";|&"):
+            at_word_start = False
+        elif text.startswith("$(", i) or (ch in "<>" and text.startswith("(", i + 1)):
+            end, closed = _scan_balanced(text, i + 2, "(", ")")
+            if closed:
+                result.append(text[i:end])
+                at_word_start = False
+                i = end
+                continue
+        elif text.startswith("${", i):
+            end, closed = _scan_balanced(text, i + 2, "{", "}")
+            if closed:
+                result.append(text[i:end])
+                at_word_start = False
+                i = end
+                continue
+        elif ch == "`":
+            end, closed = _scan_backtick_end(text, i + 1)
+            if closed:
+                result.append(text[i:end])
+                at_word_start = False
+                i = end
+                continue
+        elif at_word_start and ch == "#":
             while i < n and text[i] != "\n":
                 i += 1
             continue
         result.append(ch)
+        at_word_start = ch.isspace() or ch in ";|&()<>"
         i += 1
     return "".join(result)
 
@@ -1131,7 +1236,9 @@ def _pipe_redirect_label(seg: str) -> str:
     if not STDIN_DEVNULL_RE.search(_mask_substitutions(_mask_quotes(cleaned))):
         return ""
     tokens = _tokenize(cleaned)
-    seg_base, _, _, _, _ = _unwrap_prefixes(tokens)
+    seg_base, _, _, _, env_unparsed = _unwrap_prefixes(tokens)
+    if env_unparsed:
+        return "env -S"
     if seg_base in STDIN_FILTER_CMDS:
         return seg_base
     return next((b for b in map(os.path.basename, tokens) if b == "xargs"), "")
@@ -1591,6 +1698,7 @@ def _split_outside_quotes(text: str, seps: Tuple[str, ...]) -> List[str]:
     n = len(text)
     in_sq = False
     in_dq = False
+    at_word_start = True
     ordered_seps = sorted(seps, key=len, reverse=True)
 
     while i < n:
@@ -1626,21 +1734,30 @@ def _split_outside_quotes(text: str, seps: Tuple[str, ...]) -> List[str]:
 
         # 引号外：先处理反斜杠转义（使 `\'`、`\"`、`\$'`、`\(` 均为字面量）
         if ch == "\\" and i + 1 < n:
+            cont = _backslash_newline_len(text, i)
+            if cont:
+                buf.append(text[i : i + cont])
+                i += cont
+                continue
             buf.append(text[i : i + 2])
+            at_word_start = False
             i += 2
             continue
         if text.startswith("$'", i):
             end = _scan_ansi_c_quote_end(text, i + 2)
             buf.append(text[i:end])
+            at_word_start = False
             i = end
             continue
         if ch == "'":
             in_sq = True
+            at_word_start = False
             buf.append(ch)
             i += 1
             continue
         if ch == '"':
             in_dq = True
+            at_word_start = False
             buf.append(ch)
             i += 1
             continue
@@ -1648,29 +1765,41 @@ def _split_outside_quotes(text: str, seps: Tuple[str, ...]) -> List[str]:
             end, closed = _scan_balanced(text, i + 2, "(", ")")
             if closed:
                 buf.append(text[i:end])
+                at_word_start = False
                 i = end
                 continue
         if text.startswith("${", i):
             end, closed = _scan_balanced(text, i + 2, "{", "}")
             if closed:
                 buf.append(text[i:end])
+                at_word_start = False
                 i = end
                 continue
-        if ch == "[":
-            end = _skip_bracket_expr(text, i)
-            if end > i + 1:
+        if text.startswith("[[", i) and _test_command_position("".join(buf)):
+            end = _double_bracket_end(text, i)
+            if end > i + 2 and text[end - 2 : end] == "]]":
                 buf.append(text[i:end])
+                at_word_start = False
                 i = end
                 continue
+        if at_word_start and ch == "#":
+            newline = text.find("\n", i)
+            end = n if newline == -1 else newline
+            buf.append(text[i:end])
+            at_word_start = False
+            i = end
+            continue
         # Do not treat `2>&1` / `&>` / `3<&0` as a statement separator.
         if text[i : i + 2] in ("<&", ">&", "&>"):
             buf.append(text[i : i + 2])
+            at_word_start = True
             i += 2
             continue
         if ch == "`":
             end, closed = _scan_backtick_end(text, i + 1)
             if closed:
                 buf.append(text[i:end])
+                at_word_start = False
                 i = end
                 continue
         if ch == "(":
@@ -1682,11 +1811,13 @@ def _split_outside_quotes(text: str, seps: Tuple[str, ...]) -> List[str]:
                 end, closed = _scan_balanced(text, i + 1, "(", ")")
                 if closed:
                     buf.append(text[i:end])
+                    at_word_start = True
                     i = end
                     continue
             end, closed = _scan_balanced(text, i + 1, "(", ")")
             if closed and _group_position(buf):
                 buf.append(text[i:end])
+                at_word_start = True
                 i = end
                 continue
         if (
@@ -1699,6 +1830,7 @@ def _split_outside_quotes(text: str, seps: Tuple[str, ...]) -> List[str]:
             end, closed = _scan_balanced(text, i + 1, "{", "}")
             if closed:
                 buf.append(text[i:end])
+                at_word_start = False
                 i = end
                 continue
 
@@ -1714,9 +1846,11 @@ def _split_outside_quotes(text: str, seps: Tuple[str, ...]) -> List[str]:
             parts.append("".join(buf))
             buf = []
             i += len(matched_sep)
+            at_word_start = True
             continue
 
         buf.append(ch)
+        at_word_start = ch.isspace() or ch in ";|&()<>"
         i += 1
 
     parts.append("".join(buf))
@@ -2075,19 +2209,14 @@ def _unwrap_prefixes(
             continue
         if base in PREFIX_WRAPPERS:
             i += 1
-            if base == "command":
-                probe = i
-                while probe < len(tokens) and tokens[probe].startswith("-"):
-                    if (
-                        not tokens[probe].startswith("--")
-                        and ("v" in tokens[probe][1:] or "V" in tokens[probe][1:])
-                    ):
-                        # `command -v/-V name` 只查询命令是否存在/类型，不执行 name。
-                        return "", [], has_timeout, False, env_unparsed
-                    probe += 1
-            while i < len(tokens) and tokens[i].startswith("-"):
-                value_flag = tokens[i].split("=", 1)[0]
-                if base == "env":
+            if base == "env":
+                while i < len(tokens) and tokens[i].startswith("-"):
+                    tok = tokens[i]
+                    if tok == "--":
+                        i += 1
+                        if i < len(tokens) and tokens[i] == "-":
+                            i += 1
+                        break
                     split = _env_split_string_value(tokens, i)
                     if split is not None:
                         split_value, next_i = split
@@ -2100,6 +2229,27 @@ def _unwrap_prefixes(
                             continue
                         tokens[i:next_i] = expanded
                         continue
+                    value_flag = tok.split("=", 1)[0]
+                    if (
+                        value_flag in ENV_VALUE_FLAGS
+                        or _short_option_consumes_next(tok, ENV_VALUE_FLAGS)
+                    ):
+                        i += 1 if "=" in tok or i + 1 >= len(tokens) else 2
+                    else:
+                        i += 1
+                env_from = i
+                continue
+            if base == "command":
+                probe = i
+                while probe < len(tokens) and tokens[probe].startswith("-"):
+                    if (
+                        not tokens[probe].startswith("--")
+                        and ("v" in tokens[probe][1:] or "V" in tokens[probe][1:])
+                    ):
+                        # `command -v/-V name` 只查询命令是否存在/类型，不执行 name。
+                        return "", [], has_timeout, False, env_unparsed
+                    probe += 1
+            while i < len(tokens) and tokens[i].startswith("-"):
                 if (
                     base == "sudo"
                     and _short_option_consumes_next(tokens[i], SUDO_VALUE_FLAGS)
@@ -2122,15 +2272,8 @@ def _unwrap_prefixes(
                     and i + 1 < len(tokens)
                 ):
                     i += 2
-                elif base == "env" and (
-                    value_flag in ENV_VALUE_FLAGS
-                    or _short_option_consumes_next(tokens[i], ENV_VALUE_FLAGS)
-                ):
-                    i += 1 if "=" in tokens[i] or i + 1 >= len(tokens) else 2
                 else:
                     i += 1
-            if base == "env":
-                env_from = i
             continue
         if base in ("do", "then", "else", "elif", "if", "while", "until"):
             # 控制流关键字不是命令；条件位 / then 后的真实命令在它后面。
@@ -2608,7 +2751,7 @@ def _audit_path_is_sensitive(value: str) -> bool:
         return True
     shortish = 0
     for part in value.split("/"):
-        if not part or PLACEHOLDER_VALUE_RE.match(part):
+        if not part:
             continue
         entropy = _shannon_entropy(part)
         if (len(part) >= 24 and entropy >= 3.5) or (
@@ -3058,7 +3201,15 @@ def _double_bracket_end(text: str, start: int) -> int:
             index = min(index + 1, length)
             continue
         if text.startswith("]]", index):
-            return index + 2
+            before = index == 0 or text[index - 1].isspace() or text[index - 1] in ";|&()<>"
+            after = index + 2
+            after_ok = (
+                after >= length
+                or text[after].isspace()
+                or text[after] in ";|&()<>#"
+            )
+            if before and after_ok:
+                return after
         index += 1
     return length
 
@@ -3597,7 +3748,22 @@ def evaluate_command(
             return ""
         return stmt[:start] + fixed_parse + stmt[start + len(parse_stmt) :]
 
+    def record_fragment(fragment: str) -> bool:
+        if not fragment:
+            return True
+        redirect_env = _env_redirect_target(fragment)
+        if redirect_env:
+            record(
+                _ask(
+                    f"读取环境变量文件 `{redirect_env}` 可能暴露凭据，请确认（§4）。",
+                    "credential.env_file",
+                    "credential",
+                )
+            )
+        return scan_group_fragment(fragment)
+
     pending_case_pattern = False
+    pending_pattern_prefix = ""
     for stmt_idx, stmt in enumerate(statements):
         stmt_no_comments = _strip_comments(stmt).strip()
         if not stmt_no_comments:
@@ -3606,45 +3772,55 @@ def evaluate_command(
         pending_at_start = pending_case_pattern
         in_case = in_case_at.get(stmt_idx, False)
         expect_pattern = in_case and (
-            pending_at_start or branch_before[stmt_idx]
+            pending_at_start or branch_before[stmt_idx] or bool(pending_pattern_prefix)
         )
         parse_stmt = stmt_no_comments
         parse_start = 0
+        if pending_pattern_prefix:
+            candidate = pending_pattern_prefix + " " + parse_stmt
+            part = _strip_case_label_prefix(candidate, leading_paren=True)
+            if part is None:
+                if not record_fragment(stmt_no_comments):
+                    return merge_weak(best)
+                pending_pattern_prefix = candidate
+                pending_case_pattern = True
+                continue
+            _prefix, rest = part
+            parse_start = len(parse_stmt) - len(rest)
+            parse_stmt = rest.lstrip()
+            parse_start += len(rest) - len(parse_stmt)
+            pending_pattern_prefix = ""
+            pending_case_pattern = False
+        elif expect_pattern and not _CASE_HEADER_RE.match(parse_stmt):
+            part = _strip_case_label_prefix(parse_stmt, leading_paren=True)
+            if part is None:
+                if not record_fragment(stmt_no_comments):
+                    return merge_weak(best)
+                pending_pattern_prefix = parse_stmt
+                pending_case_pattern = True
+                continue
+            prefix, rest = part
+            parse_start = len(prefix)
+            parse_stmt = rest.lstrip()
+            parse_start += len(rest) - len(parse_stmt)
+            pending_case_pattern = False
         while parse_stmt:
             starts_case = _CASE_HEADER_RE.match(parse_stmt) is not None
-            part = None
-            if in_case or starts_case:
-                part = _strip_case_label_prefix(
-                    parse_stmt,
-                    leading_paren=(expect_pattern and not starts_case),
-                )
+            if not starts_case:
+                break
+            part = _strip_case_label_prefix(parse_stmt, leading_paren=True)
             if part is None:
-                if starts_case:
-                    pending_case_pattern = True
-                elif pending_at_start:
-                    pending_case_pattern = False
+                pending_case_pattern = True
                 break
             prefix, rest = part
             parse_start += len(prefix)
             parse_stmt = rest.lstrip()
             parse_start += len(rest) - len(parse_stmt)
             pending_case_pattern = False
-            if not parse_stmt or not _CASE_HEADER_RE.match(parse_stmt):
-                break
 
         removed = stmt_no_comments[:parse_start]
-        if removed:
-            redirect_env = _env_redirect_target(removed)
-            if redirect_env:
-                record(
-                    _ask(
-                        f"读取环境变量文件 `{redirect_env}` 可能暴露凭据，请确认（§4）。",
-                        "credential.env_file",
-                        "credential",
-                    )
-                )
-            if not scan_group_fragment(removed):
-                return merge_weak(best)
+        if removed and not record_fragment(removed):
+            return merge_weak(best)
 
         compound_stdin_exempt = _compound_provides_stdin(
             statements, stmt_idx, compound_structure

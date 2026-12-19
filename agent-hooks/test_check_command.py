@@ -3073,6 +3073,12 @@ def test_audit_log_redacts_high_entropy_values_but_keeps_paths(tmp_path: Path) -
         "case x in(a) if (true && cat); then :; fi;; esac < /dev/null",
         "case b in a) :;; # next\n(b|c) cat;; esac < /dev/null",
         "case x in\n# comment\n(a|b) cat;; esac < /dev/null",
+        "case x in\n@(a|\nb)) cat;; esac < /dev/null",
+        "case x in\n(@(a|\nb)) cat;; esac < /dev/null",
+        "case b in a) : # ;;\n(cat)\n;; esac < /dev/null",
+        "case b in b) (echo ok)# ;;\n(cat)\n;; esac < /dev/null",
+        "case b in b) echo ok; \\\n# ;;\n(cat)\n;; esac < /dev/null",
+        "[[ a]]b == a]]b && x == x ]]",
         "case x in @(a|b)) cat;; esac < /dev/null",
         "case x in a) : ;& b) if (true && cat); then :; fi;; esac < /dev/null",
         "case x in a) : ;;& b) if (true && cat); then :; fi;; esac < /dev/null",
@@ -3102,6 +3108,11 @@ def test_case_labels_and_compound_body_stdin_are_inherited(cmd: str) -> None:
         "case x in(a|b) cat;; esac",
         "case x in(a) if (true && cat); then :; fi;; esac",
         "case b in a) :;; # next\n(b|c) cat;; esac",
+        "case x in\n@(a|\nb)) cat;; esac",
+        "case x in\n(@(a|\nb)) cat;; esac",
+        "case b in a) : # ;;\n(cat)\n;; esac",
+        "case b in b) (echo ok)# ;;\n(cat)\n;; esac",
+        "case b in b) echo ok; \\\n# ;;\n(cat)\n;; esac",
         "case x in @(a|b)) cat;; esac",
         "case x in a) : ;& b) if (true && cat); then :; fi;; esac",
         "case x in a) : ;;& b) if (true && cat); then :; fi;; esac",
@@ -3130,6 +3141,26 @@ def test_case_labels_and_compound_body_still_require_stdin_closure(cmd: str) -> 
             "case b in a) :;; # next\n(b|c) rm -rf /target;; esac </dev/null",
             "destructive.rm_rf",
         ),
+        (
+            "case x in\n@(a|\nb)) git push;; esac </dev/null",
+            "git.push",
+        ),
+        (
+            "case x in\n(@(a|\nb)) rm -rf /x;; esac </dev/null",
+            "destructive.rm_rf",
+        ),
+        (
+            "case b in a) : # ;;\n(rm -rf /target)\n;; esac </dev/null",
+            "destructive.rm_rf",
+        ),
+        (
+            "case b in b) (echo ok)# ;;\n(rm -rf /target)\n;; esac </dev/null",
+            "destructive.rm_rf",
+        ),
+        (
+            "case b in b) echo ok; \\\n# ;;\n(rm -rf /target)\n;; esac </dev/null",
+            "destructive.rm_rf",
+        ),
     ],
 )
 def test_case_branch_labels_do_not_hide_inner_commands(cmd: str, rule_id: str) -> None:
@@ -3153,6 +3184,10 @@ def test_unclosed_parameter_expansion_does_not_swallow_later_command() -> None:
         ("env -uS rm -rf /x </dev/null", "destructive.rm_rf"),
         ("xargs -nI rm -rf /x </dev/null", "destructive.rm_rf"),
         ("doas -uC rm -rf /x </dev/null", "destructive.rm_rf"),
+        ("env - rm -rf /x </dev/null", "destructive.rm_rf"),
+        ("env - FOO=bar rm -rf /x </dev/null", "destructive.rm_rf"),
+        ("env -- - rm -rf /x </dev/null", "destructive.rm_rf"),
+        ("env -- - FOO=bar rm -rf /x </dev/null", "destructive.rm_rf"),
         ("env -S 'rm -rf /x' </dev/null", "destructive.rm_rf"),
         ("env -iS 'rm -rf /x' </dev/null", "destructive.rm_rf"),
         ("env -iS'rm -rf /x' echo hi </dev/null", "destructive.rm_rf"),
@@ -3194,6 +3229,70 @@ def test_unparsed_env_split_string_is_protected_from_blanket_exemption(
         "force_ask",
         "wrapper.env_split_unparsed",
     ), data
+
+
+def test_env_assignment_then_command_reaches_real_command() -> None:
+    data = _decision("env FOO=bar rm -rf /x </dev/null")
+    assert data is not None
+    assert (data["decision"], data["rule_id"]) == (
+        "force_ask",
+        "destructive.rm_rf",
+    ), data
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "env -S '# x' </dev/null",
+        r"env -S '\c x' </dev/null",
+        "env -S 'FOO=bar # x' </dev/null",
+    ],
+)
+def test_env_split_string_comment_or_stop_falls_back_to_env_dump(cmd: str) -> None:
+    data = _decision(cmd)
+    assert data is not None, cmd
+    assert (data["decision"], data["rule_id"]) == (
+        "force_ask",
+        "credential.env_dump",
+    ), (cmd, data)
+
+
+def test_bracket_word_does_not_hide_following_command() -> None:
+    data = _decision("echo [a; rm -rf /target; echo ] </dev/null")
+    assert data is not None
+    assert (data["decision"], data["rule_id"]) == (
+        "force_ask",
+        "destructive.rm_rf",
+    ), data
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "echo $(printf a)#x; rm -rf /target",
+        "echo $((1))#x; rm -rf /target",
+        "${x:-a>#b} </dev/null; rm -rf /target",
+    ],
+)
+def test_hash_inside_word_pieces_does_not_comment_out_following_command(
+    cmd: str,
+) -> None:
+    data = _decision(cmd)
+    assert data is not None, cmd
+    assert (data["decision"], data["rule_id"]) == (
+        "force_ask",
+        "destructive.rm_rf",
+    ), (cmd, data)
+
+
+def test_pipe_truncation_hint_survives_unparsed_env_split() -> None:
+    data = _decision("printf x | env -S '${UNSET_VAR_XYZ} grep y' </dev/null")
+    assert data is not None
+    assert (data["decision"], data["rule_id"]) == (
+        "force_ask",
+        "wrapper.env_split_unparsed",
+    ), data
+    assert "管道非首段" in data["reason"], data
 
 
 @pytest.mark.parametrize(
@@ -3333,6 +3432,34 @@ def test_audit_log_redacts_single_segment_high_entropy_cwd(tmp_path: Path) -> No
     audit = home / ".cache" / "agent-hooks" / "audit.jsonl"
     entry = json.loads(audit.read_text(encoding="utf-8").splitlines()[0])
     assert entry["cwd"] == "[REDACTED]", entry
+
+
+def test_audit_log_redacts_placeholder_prefixed_high_entropy_segment(
+    tmp_path: Path,
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    _write_allow_config(home, json.dumps({"confirm_exempt": ["credential.*"]}))
+    proc = run_hook(
+        {
+            "toolCall": {
+                "name": "run_command",
+                "args": {
+                    "CommandLine": (
+                        "env DEMO=/tmp/exampleAbCdEfGhIjKlMnOpQr/"
+                        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/config </dev/null"
+                    )
+                },
+            }
+        },
+        env=_home_env(home),
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.strip() == ""
+    audit = home / ".cache" / "agent-hooks" / "audit.jsonl"
+    entry = json.loads(audit.read_text(encoding="utf-8").splitlines()[0])
+    assert "[REDACTED]" in entry["command"], entry
+    assert "exampleAbCdEfGhIjKlMnOpQr" not in entry["command"], entry
 
 
 @pytest.mark.parametrize(
