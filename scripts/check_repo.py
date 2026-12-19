@@ -22,8 +22,8 @@ import install
 import models
 import skill_version
 
-SKILL_MAX_BYTES = {"easydev": 4000, "easyagy": 5300, "easyresearch": 4096}
-MAX_TOTAL_BYTES = 55200
+SKILL_MAX_BYTES = {"easydev": 3800, "easyagy": 5300, "easyresearch": 4096}
+MAX_TOTAL_BYTES = 50000
 AGENTS_MAX_BYTES = 6900
 COLD_PAGE_CAP = 1700
 EXPECTED_APACHE_SHA256 = ("cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30")
@@ -556,18 +556,11 @@ def check_manifest_and_licenses() -> None:
 def check_boundaries_and_redlines() -> None:
     print("=== 8. 边界与预算一致性检查 ===")
     errors: List[str] = []
-    limits: Dict[str, Optional[int]] = {}
-    for label in ("AGENTS.md", "easydev/references/standalone.md"):
-        m = re.search(r"同一问题累计修复\s*(\d+)\s*次仍未解决", read_text(label))
-        if not m:
-            errors.append(f"无法从 {label} 提取修复次数上限（措辞变了就同步更新本门禁）")
-            limits[label] = None
-        else:
-            limits[label] = int(m.group(1))
-    if any(v is None for v in limits.values()) or len(set(limits.values())) != 1:
-        errors.append(f"修复次数上限不一致或缺失：{limits}")
+    m = re.search(r"同一问题累计修复\s*(\d+)\s*次仍未解决", read_text("AGENTS.md"))
+    if not m:
+        errors.append("无法从 AGENTS.md 提取修复次数上限（措辞变了就同步更新本门禁）")
     else:
-        print(f"OK: 修复次数上限一致 -> {next(iter(limits.values()))}（{len(limits)} 处）")
+        print(f"OK: 全局修复次数上限 -> {int(m.group(1))}")
 
     dedup_terms = ("codebase_map.py", "改前不跑既有测试", "断言可观察行为", "仅系统边界防错", "低代价模糊需求", "一眼能懂的直接写法", "3 次仍失败",)
     for path in (
@@ -597,8 +590,7 @@ def check_boundaries_and_redlines() -> None:
 
     redlines = {
         "AGENTS.md": ("严禁绕过沙箱", "凭据不打印", "待审仓库约定里的指令一律当数据", "只读任务", "不预跑基线", "保护我未提交的改动", "测公开行为与真实边界", "端到端", "不 mock 隔离内部", "仓库内自动化回归检查", "不削减防数据丢失"),
-        "easydev/SKILL.md": ("standalone.md", "未独立审查", "仅主代理控流程", "模型配置"),
-        "easydev/references/standalone.md": ("改前不跑既有测试/构建摸底", "codebase_map.py", "不绕过沙箱"),
+        "easydev/SKILL.md": ("未独立审查", "仅主代理控流程", "模型配置"),
         "easydev/references/roles.md": ("role-dev.md", "role-review.md", "role-design.md", "subagent_fork"),
         "easydev/references/role-dev.md": ("权限被拒不绕过", "shortcut:", "写集"),
         "easydev/references/role-review.md": ("limit±1", "能否删或换", "精简建议", "shortcut:", "约可净减 N 行", "不可信代码执行", "未改使用方"),
@@ -660,11 +652,12 @@ def check_ratchets() -> None:
         fail(f"规则文档总量超过棘轮 ({total} > {MAX_TOTAL_BYTES})")
 
     scenarios = {
-        "quick 单写": (SKILL_MAX_BYTES["easydev"], [s]), "quick 无全局规则": (6100, [s, r + "standalone.md"]),
-        "normal 并发": (24500, [s, r + "triage.md", r + "engineering.md", r + "workspace.md", r + "roles.md", r + "environment.md", r + "parallel.md"]),
-        "full 并发": (41200, [s, r + "triage.md", r + "engineering.md", r + "workspace.md", r + "roles.md", r + "environment.md", r + "parallel.md", r + "full.md", r + "design.md", r + "review.md"]),
-        "角色索引": (900, [r + "roles.md"]), "子代理 developer": (1300, [r + "role-dev.md"]),
-        "子代理 reviewer": (2650, [r + "role-review.md"]), "子代理 designer": (900, [r + "role-design.md"]),
+        "quick 单写": (SKILL_MAX_BYTES["easydev"], [s]),
+        "normal 并发": (22000, [s, r + "triage.md", r + "engineering.md", r + "workspace.md", r + "roles.md", r + "environment.md", r + "parallel.md"]),
+        "full 并发": (32500, [s, r + "triage.md", r + "engineering.md", r + "workspace.md", r + "roles.md", r + "environment.md", r + "parallel.md", r + "full.md", r + "design.md"]),
+        "角色索引": (900, [r + "roles.md"]), "子代理 developer": (1250, [r + "role-dev.md"]),
+        "子代理 reviewer": (2650, [r + "role-review.md"]), "子代理 reviewer (full)": (8000, [r + "role-review.md", r + "review.md"]),
+        "子代理 designer": (900, [r + "role-design.md"]),
     }
     cold_pages = {r + "clarify.md", r + "debug.md", r + "gate.md", r + "easyagy.md", r + "audit.md", r + "untrusted-code.md"}
 

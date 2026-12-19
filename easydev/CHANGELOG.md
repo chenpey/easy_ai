@@ -2,6 +2,15 @@
 
 版本变更记录。最近一次更新见 [README](README.md)。
 
+## 2.41.0 更新说明（2026-12-19）
+
+基于配套全局规则与 `full` 并发提速对规则文档做精简，并放宽并发策略；按中版本升级（并发编排与规则契约有行为变化）：EasyDev 2.40.2→2.41.0（Easyagy 运行时未变，不升版）。规则总账上限收紧至 50000 B（原 55200 B）、`SKILL.md` 体量上限收紧至 3800 B（原 4000 B）、`normal 并发` 22000 B、`full 并发` 32500 B（原 41200 B，将 `review.md` 归位至 `reviewer` 子代理）。
+
+- **规则瘦身与并发放宽**（`easydev/SKILL.md`、`easydev/references/`、`scripts/check_repo.py`）：移除无全局规则兜底 `standalone.md` 及相关引用（默认配套安装全局 `AGENTS.md`）；`parallel.md` 移除 `S5` 高风险串行限制并将 `W`/`R`/`Rev` 并发上限统一放开至 6 片（受总活跃上限 ≤6 仲裁）；`full.md` 将 `review.md` 归位至 `reviewer` 子代理并去重 `triage`/`engineering`/`workspace`/`environment`/`design` 跨文件重复规则；同步收紧体量与场景闭包棘轮。
+- **测试**（`scripts/test_install.py`）：运行时文件集契约改以 `references/triage.md` 校验。
+- **验证**：`bash scripts/check.sh` 全项通过（§10 pytest **1190 项**）。
+- **版本串**：2.41.0 同步 `easydev/SKILL.md` 的 `metadata.version`、根 `README.md` 技能表与本段。
+
 ## 2.40.2 更新说明（2026-12-19）
 
 修复命令守卫安全边界并收敛重复测试；按小版本升级：EasyDev 2.40.1→2.40.2（Easyagy 运行时未变，不升版）。规则正文未变，规则总账上限维持 55200 B、`SKILL.md` 体量上限 4000 B 与各场景闭包棘轮均不扩容。

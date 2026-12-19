@@ -145,7 +145,7 @@ def test_all_install_and_check(tmp_path: Path) -> None:
         assert entry.read_text(encoding="utf-8") == (ROOT / "AGENTS.md").read_text(encoding="utf-8")
 
     skill = tmp_path / ".agents" / "skills" / "easydev"
-    for name in ("SKILL.md", "scripts/ledger.py", "references/standalone.md", "references/role-dev.md"):
+    for name in ("SKILL.md", "scripts/ledger.py", "references/triage.md", "references/role-dev.md"):
         assert (skill / name).is_file(), name
     research_skill = tmp_path / ".agents" / "skills" / "easyresearch"
     assert (research_skill / "SKILL.md").is_file()
@@ -578,7 +578,7 @@ def test_skills_install_runtime_fileset_contract(tmp_path: Path) -> None:
     easyagy = skills / "easyagy"
     easyresearch = skills / "easyresearch"
 
-    for name in ("SKILL.md", "scripts/ledger.py", "references/standalone.md", "references/role-dev.md"):
+    for name in ("SKILL.md", "scripts/ledger.py", "references/triage.md", "references/role-dev.md"):
         assert (easydev / name).is_file(), name
     source_refs = sorted(p.name for p in (ROOT / "easydev" / "references").glob("*.md"))
     installed_refs = sorted(p.name for p in (easydev / "references").glob("*.md"))

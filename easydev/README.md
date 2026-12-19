@@ -47,7 +47,7 @@ python3 scripts/install.py --all --check
 
 ## 架构概览
 
-- **渐进式披露**：L0 入口 [SKILL.md](SKILL.md) 覆盖分流与 `quick` 闭环；L1/L2 按路径与角色按需读取，受场景闭包棘轮约束。无全局规则时先读 [standalone.md](references/standalone.md)。
+- **渐进式披露**：L0 入口 [SKILL.md](SKILL.md) 覆盖分流与 `quick` 闭环（配套常驻全局 `AGENTS.md`）；L1/L2 按路径与角色按需读取，受场景闭包棘轮约束。
 - **审改分离与预算**：主代理管分流与账本（`scripts/ledger.py`），子代理按 [角色索引](references/roles.md) 直达 `role-dev.md` / `role-review.md` / `role-design.md` 履职；同根因最多修 3 次，设计审查 `d/3`、施工审查 `r/5`。
 - **三宿主路由**：DSH/OpenCode 用 `subagent`，Antigravity 用 `invoke_subagent` 与安装器生成的 `easydev-<role>` 命名代理；角色模型与派发规则见 [environment.md](references/environment.md#分派与生效核对) 与下文“宿主映射”。
 
@@ -95,6 +95,6 @@ cat ~/.config/easydev/models.json
 
 - 入口与核心：[SKILL.md](SKILL.md)、[角色索引](references/roles.md)、[triage.md](references/triage.md)、[full.md](references/full.md)、[gate.md](references/gate.md)
 - 角色切片：[role-dev.md](references/role-dev.md)、[role-review.md](references/role-review.md)、[role-design.md](references/role-design.md)
-- 专项细则：[parallel.md](references/parallel.md)、[design.md](references/design.md)、[engineering.md](references/engineering.md)、[review.md](references/review.md)、[audit.md](references/audit.md)、[untrusted-code.md](references/untrusted-code.md)、[debug.md](references/debug.md)、[clarify.md](references/clarify.md)、[standalone.md](references/standalone.md)
+- 专项细则：[parallel.md](references/parallel.md)、[design.md](references/design.md)、[engineering.md](references/engineering.md)、[review.md](references/review.md)、[audit.md](references/audit.md)、[untrusted-code.md](references/untrusted-code.md)、[debug.md](references/debug.md)、[clarify.md](references/clarify.md)
 - 环境与工具：[environment.md](references/environment.md)、[workspace.md](references/workspace.md)、[easyagy.md](references/easyagy.md)、[ledger.py](scripts/ledger.py)
 - 维护文档：[tests/README.md](tests/README.md)、[CHANGELOG.md](CHANGELOG.md)
