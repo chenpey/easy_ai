@@ -75,5 +75,5 @@ cat ~/.config/easydev/models.json
 - 入口与核心：[SKILL.md](SKILL.md)、[角色索引](references/roles.md)、[triage.md](references/triage.md)、[full.md](references/full.md)、[gate.md](references/gate.md)
 - 角色切片：[role-dev.md](references/role-dev.md)、[role-review.md](references/role-review.md)、[role-design.md](references/role-design.md)
 - 专项细则：[parallel.md](references/parallel.md)、[design.md](references/design.md)、[engineering.md](references/engineering.md)、[review.md](references/review.md)、[audit.md](references/audit.md)、[untrusted-code.md](references/untrusted-code.md)、[debug.md](references/debug.md)、[clarify.md](references/clarify.md)、[standalone.md](references/standalone.md)
-- 环境与工具：[environment.md](references/environment.md)、[workspace.md](references/workspace.md)、[ledger.py](scripts/ledger.py)
+- 环境与工具：[environment.md](references/environment.md)、[workspace.md](references/workspace.md)、[easyagy.md](references/easyagy.md)、[ledger.py](scripts/ledger.py)
 - 维护文档：[tests/README.md](tests/README.md)、[CHANGELOG.md](CHANGELOG.md)

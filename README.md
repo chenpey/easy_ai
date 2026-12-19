@@ -32,15 +32,14 @@ python3 scripts/install.py --all --apply
 ## 仓库结构
 
 - `agent-rules/`：`base.md`（底线规则）与 `profiles/default.md`（工程风格）；根 `AGENTS.md` 由 `scripts/install.py --compose` 合成，不手改。
-- `agent-hooks/`：命令与写入守卫（`check_command.py`）与按需代码库地图（`codebase_map.py`）。本机配置写在 `~/.config/agent-hooks/allow.json`（默认不存在即不放宽）：`rm_allow_prefixes` 声明递归删除的额外前缀目录（绝对或 `~` 开头），`confirm_exempt` 列出免弹窗的 `force_ask` 规则（规则名 / `category` / `category.*` / `*`），豁免命中会改写到 `~/.cache/agent-hooks/audit.jsonl` 留痕。
+- `agent-hooks/`：命令与写入守卫（`check_command.py`）与按需代码库地图（`codebase_map.py`）。本机配置写在 `~/.config/agent-hooks/allow.json`（默认不存在即不放宽）：`rm_allow_prefixes` 声明递归删除的额外前缀目录（绝对或 `~` 开头），`confirm_exempt` 列出免弹窗的 `force_ask` 规则（规则名 / `category` / `category.*` / `*`），豁免命中会改写到 `~/.cache/agent-hooks/audit.jsonl` 留痕（疑似凭据片段会掩码；`budget.ledger_extend`、`wrapper.env_split_unparsed` 与所有 `deny` 规则不可豁免）。
 - `easydev/`、`easyagy/`、`easyresearch/`：按标准 `SKILL.md` 分发的按需技能。`easyagy` 是 DSH 调用的可选的只读 Gemini 设计/审查工具，不是宿主适配层。
 - `bench/`：规则效果基准与调研离线验收，见 [bench/README.md](bench/README.md)。
 
 ## 本地校验
 
 ```bash
-bash scripts/check.sh          # 全量静态门禁与单元测试
-bash scripts/smoke-install.sh  # 安装契约冒烟测试
+bash scripts/check.sh  # 全量静态门禁与单元测试（含 easyagy、安装契约、版本提取与模型配置）
 ```
 
 ## 许可协议

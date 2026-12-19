@@ -1,6 +1,6 @@
 """EasyDev 模型配置的唯一 schema/validator 与来源选择。
 
-零第三方依赖：hooks 运行时、scripts/check.sh 与测试都 import 本文件，避免
+零第三方依赖：scripts/check.sh 与测试都 import 本文件，避免
 再复制一份 roles/efforts 常量。错误只报告字段路径与规则，不回显配置值。
 """
 
@@ -47,8 +47,12 @@ def parse_json_text(text: str) -> Any:
     """解析 JSON；重复键按确定违规拒绝。"""
     try:
         return json.loads(text, object_pairs_hook=_reject_duplicates)
+    except RecursionError:
+        raise ConfigError("$", "JSON 嵌套过深")
     except json.JSONDecodeError as error:
         raise ConfigError("$", "JSON 无效（第 %d 行）" % error.lineno)
+    except ValueError:
+        raise ConfigError("$", "JSON 无效")
 
 
 def _require_object(value: Any, path: str) -> Dict[str, Any]:

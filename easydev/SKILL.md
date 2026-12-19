@@ -13,7 +13,7 @@ metadata:
 
 ## 入口与任务分流
 
-默认 auto。仅请求 `design`/`plan`/`debug`/`review`/`audit`（只读）或 `demo`（`throwaway`）时只交产物，不改业务代码、不跑全量检查：`design`/`plan` 读 [设计](references/design.md)，`review`/`audit` 读 [审查规程](references/review.md)（审计再读 [audit](references/audit.md)），`debug` 读 [根因排障](references/debug.md#根因排障)。
+默认 auto。仅请求 `design`/`plan`/`debug`/`review`/`audit`（只读）或 `demo`（`throwaway`）时只交产物，不改业务代码、不跑全量检查：`design`/`plan`/`demo` 读 [设计](references/design.md)，`review`/`audit` 读 [审查规程](references/review.md)（审计再读 [audit](references/audit.md)），`debug` 读 [根因排障](references/debug.md#根因排障)。
 
 自问四项：**① ≥2 个调用方？② 改共享契约且有未改方？③ 无改前检查拦回归？④ 要求独立审查？** 任一成立或涉 [高风险边界](references/triage.md#高风险边界) 时读 [分流判定](references/triage.md#分流判定)。
 
@@ -23,12 +23,12 @@ metadata:
 | --- | --- |
 | quick | 局部低风险、无第二视角信号：实施、验证、自查 |
 | normal | 影响有界、具第二视角信号、非 full：独立定向审查，至多一次局部 P2 修复复审 |
-| full | 高风险、重大外部契约/持久数据影响、关键不明或要闭环：门控设计、独立审查、有限修复 |
+| [full](references/full.md) | 高风险、重大外部契约/持久数据影响、关键不明或要闭环：门控设计、独立审查、有限修复 |
 | gate | 外部传入冻结设计：先审设计无分歧再开发自验，跳 `r/5` 交外部终审（不适用边界见 [gate 模式](references/gate.md#gate-模式)） |
 
 ## 开始工作
 
-按 `AGENTS.md` §1/§2/§6 读约定、授权、Git 基线与范围、全部受影响调用方与测试；高代价歧义走 [选项式澄清](references/clarify.md#选项式澄清)。无全局规则时先读 standalone 兜底。
+按 `AGENTS.md` §1/§2/§6 读约定、授权、Git 基线与范围、全部受影响调用方与测试；高代价歧义走 [选项式澄清](references/clarify.md#选项式澄清)。
 
 ## quick 执行核心
 

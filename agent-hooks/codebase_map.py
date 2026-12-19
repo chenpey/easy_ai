@@ -23,7 +23,6 @@ TOTAL_BUDGET = 0.95
 GIT_TIMEOUT = 1.0
 MAX_DEPTH = 4
 
-SOURCE_EXTS = ("py", "js", "jsx", "mjs", "cjs", "ts", "tsx", "go", "rs", "rb", "java", "kt", "php", "swift", "cs")
 SKIP_DIR = re.compile(
     r"(^|/)(node_modules|\.git|dist|build|out|vendor|venv|\.venv|__pycache__|coverage|\.next|target|"
     r"migrations|fixtures|tests?|__tests__|spec)(/|$)"
@@ -99,7 +98,7 @@ def names_in(path: str, text: str) -> list[str]:
 def build_map(root: str, budget: int, deadline: float) -> str:
     files = [
         path for path in list_files(root, deadline)
-        if os.path.splitext(path)[1].lstrip(".") in SOURCE_EXTS and not SAFE_PATH.search(path)
+        if os.path.splitext(path)[1].lstrip(".") in LANG and not SAFE_PATH.search(path)
         and not SKIP_DIR.search(path) and not SKIP_FILE.search(path)
         and not os.path.islink(os.path.join(root, path))
     ][:MAX_FILES]

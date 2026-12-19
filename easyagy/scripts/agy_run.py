@@ -199,9 +199,14 @@ def clock(seconds: float) -> str:
     return "%02d:%02d:%02d" % (seconds // 3600, (seconds % 3600) // 60, seconds % 60)
 
 
+def _safe_text(text: str) -> str:
+    """Keep progress output one line per event; escape controls from untrusted stream values."""
+    return "".join(ch if ch.isprintable() else repr(ch)[1:-1] for ch in text)
+
+
 def say(message: str) -> None:
     try:
-        print(message, flush=True)
+        print(_safe_text(message), flush=True)
     except (BrokenPipeError, OSError, ValueError):
         # A closed stdout must never change the result or its exit code.
         pass
@@ -497,15 +502,31 @@ def _prepare_run_dir(requested: Optional[str]):
     st = None
     if requested is None:
         try:
+            tempfile.gettempdir().encode("utf-8")
+        except UnicodeEncodeError:
+            raise _RunDirError("default run directory path must be valid UTF-8")
+        try:
             path = tempfile.mkdtemp(prefix="easyagy-")
         except OSError as exc:
             raise _RunDirError("cannot create a temporary run directory: %s" % exc)
+        try:
+            path.encode("utf-8")
+        except UnicodeEncodeError:
+            try:
+                os.rmdir(path)
+            except OSError:
+                pass
+            raise _RunDirError("default run directory path must be valid UTF-8")
         created = True
     else:
         text = str(requested)
         if not text:
             raise _RunDirError("--run-dir must not be empty")
         path = os.path.abspath(os.path.expanduser(text))
+        try:
+            path.encode("utf-8")
+        except UnicodeEncodeError:
+            raise _RunDirError("--run-dir must be valid UTF-8")
         try:
             st = os.lstat(path)
         except FileNotFoundError:
@@ -1281,24 +1302,16 @@ def _join_readers(state: Dict[str, Any], timeout: float = 1.0) -> None:
     )
 
 
-def execute(
-    proc: subprocess.Popen,
-    run_dir: str,
-    dirfd: int,
-    args: argparse.Namespace,
-    timeout_s: float,
-    grace_s: float,
-    heartbeat_s: float,
-    stall_after_s: float,
-    started_at: str,
-    events_fh,
-    state: Dict[str, Any],
-) -> None:
+def execute(proc: subprocess.Popen, state: Dict[str, Any]) -> None:
     """Monitor the child, accumulate events, and stop it on timeout/fatal init.
 
     This function never builds or writes final.json/meta.json; main calls the
     single finalize path after stopping and joining.
     """
+    timeout_s = state["timeout_s"]
+    grace_s = state["grace_s"]
+    heartbeat_s = state["heartbeat_s"]
+    stall_after_s = state["stall_after_s"]
     start = time.monotonic()
     deadline = start + timeout_s + grace_s
     next_heartbeat = start + heartbeat_s
@@ -1462,16 +1475,24 @@ def execute(
             )
             next_stall = now + stall_after_s
 
+    def next_wait(now: float) -> float:
+        waits = [next_heartbeat - now, deadline - now]
+        if next_stall is not None:
+            waits.append(next_stall - now)
+        return max(0.0, min(waits))
+
+    def mark_deadline_exceeded() -> None:
+        if state["result"] is not None:
+            state["killed_after_result"] = True
+        else:
+            state["timed_out"] = True
+
     while True:
         now = time.monotonic()
         if now >= deadline:
             break
-        waits = [next_heartbeat - now, deadline - now]
-        if next_stall is not None:
-            waits.append(next_stall - now)
-        wait_for = max(0.0, min(waits))
         try:
-            line = out_q.get(timeout=wait_for)
+            line = out_q.get(timeout=next_wait(now))
         except queue.Empty:
             now = time.monotonic()
             if now >= deadline:
@@ -1503,27 +1524,18 @@ def execute(
         while proc.poll() is None:
             now = time.monotonic()
             if now >= deadline:
-                if state["result"] is not None:
-                    state["killed_after_result"] = True
-                else:
-                    state["timed_out"] = True
+                mark_deadline_exceeded()
                 _stop_process(state)
                 return
             report_due(now)
             now = time.monotonic()
-            waits = [next_heartbeat - now, deadline - now]
-            if next_stall is not None:
-                waits.append(next_stall - now)
             try:
-                proc.wait(timeout=max(0.0, min(waits)))
+                proc.wait(timeout=next_wait(now))
             except subprocess.TimeoutExpired:
                 pass
     else:
         # The deadline was reached while stdout was still open.
-        if state["result"] is not None:
-            state["killed_after_result"] = True
-        else:
-            state["timed_out"] = True
+        mark_deadline_exceeded()
         _stop_process(state)
 
 
@@ -1605,6 +1617,13 @@ def _close_streams(state: Dict[str, Any]) -> None:
                 stream.close()
             except Exception:
                 pass
+
+
+def _cleanup_run(state: Dict[str, Any]) -> None:
+    """Join the child and close runner-owned files in the one safe order."""
+    _shutdown_child(state)
+    _close_events(state)
+    _close_streams(state)
 
 
 # --- signal handling ----------------------------------------------------------
@@ -2297,19 +2316,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 if state["cancel_signal"] is not None:
                     raise _Canceled(state["cancel_signal"])
                 if proc is not None:
-                    execute(
-                        proc,
-                        run_dir,
-                        dirfd,
-                        args,
-                        timeout_s,
-                        grace_s,
-                        heartbeat_s,
-                        stall_after_s,
-                        started_at,
-                        state["events_fh"],
-                        state,
-                    )
+                    execute(proc, state)
             except _Canceled as exc:
                 state["defer_signals"] = True
                 if state["cancel_signal"] is None:
@@ -2324,9 +2331,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                     state["internal_error"] = "%s: %s" % (type(exc).__name__, exc)
             finally:
                 state["defer_signals"] = True
-                _shutdown_child(state)
-                _close_events(state)
-                _close_streams(state)
+                _cleanup_run(state)
             code = _finalize(state)
         except (_Canceled, KeyboardInterrupt) as exc:
             # A signal can land between the inner try body and its finally.  Clean
@@ -2340,9 +2345,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             )
             if state["cancel_signal"] is None:
                 state["cancel_signal"] = signum
-            _shutdown_child(state)
-            _close_events(state)
-            _close_streams(state)
+            _cleanup_run(state)
             code = _finalize(state)
         finally:
             restore_errors = _restore_signal_handlers(installed)

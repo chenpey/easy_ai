@@ -210,142 +210,30 @@ model/effort 显示 `agy-default`；step 只列非空字段（至少 `step`，�
 ## 测试
 
 ```bash
+# 在 easyagy/ 下：两条等价的直接入口
 python3 -B tests/test_easyagy.py
-# 等价发现入口（同一套 test_* + load_tests + unittest.FunctionTestCase）
 python3 -B -m unittest discover -s tests -v
+# 在仓库根：唯一总门禁（§11 的 pytest 已包含 easyagy/tests/test_easyagy.py）
+bash scripts/check.sh
 ```
 
-两条入口都直接执行全部普通 `def test_*` 用例；`-B` 避免生成 `tests/__pycache__`。
-初始整改在基线上先取得红证据（红测版 22 个用例：13 failures + 9 errors，全部失败），
-补齐后两条入口各 23 个用例通过。公开联网查询功能（2026-12-18）在 23 个用例的基线上先只加
-2 个新测试，`python3 -B tests/test_easyagy.py` 红测版 Ran 25 tests、FAILED
-(failures=2)（旧禁令仍在 prompt；fake 未产生 `search_web` step）；改提示词与
-fake 后两条入口各 25 个用例通过（基线 23 + 2）。
-第一轮审计整改（2026-12-18）在 25 个用例上新增 20 个、共 45 个：先改 fake/测试而 runner
-保持基线，`python3 -B tests/test_easyagy.py` 得到 Ran 45 tests、FAILED (failures=22,
-errors=3)、exit 1（关键红：leader 退出后的孙进程仍活、`stderr_complete=false`；
-result 后保持 stdout 打开仍被判 `killed_after_result=false`；schema 违规仍 exit 0；
-发布失败后仍留 final 或 meta 未降级；SIGHUP 未处理；严格时长非法输入被判 0；
-prompt 跨模式字段仍在）。实现并校准文档后，`python3 -B tests/test_easyagy.py` 与
-`python3 -B -m unittest discover -s tests -v` 两条入口各 Ran 45 tests、OK、exit 0
-（基线 25 + 新增 20）。
-以上是第一轮审计整改的 45 用例红绿历史。第二轮审计整改（2026-12-18）在 45 个用例上新增 25 个、
-共 70 个，fake 模式与断言同步扩充：先只把新 `tests/fake_agy.py` 与 `tests/test_easyagy.py`
-复制到旧 runner 的隔离基线树，`python3 -B tests/test_easyagy.py` 得到 Ran 70 tests、
-FAILED (failures=16, errors=5)、exit 1（关键红：持续非 JSON 输出时非空队列抑制 STALL；
-fsync 失败留 final；final 发布失败 meta 未降级 ERROR/structured_output_valid；内部错误
-exit 3；NUL 路径抛 traceback；schema 嵌套/bool-as-int、reader_errors 快照等）。
-实现并校准文档后，`python3 -B tests/test_easyagy.py` 得到 Ran 70 tests in 27.130s、OK、
-exit 0；`python3 -B -m unittest discover -s tests -v` 得到 Ran 70 tests in 27.629s、OK、
-exit 0（基线 45 + 新增 25）。
-第三轮审计整改（2026-12-18）在 70 个用例上新增 5 个、共 75 个（fake 未变）：先只把新
-`tests/test_easyagy.py` 复制到旧 runner 的隔离基线树，`python3 -B tests/test_easyagy.py`
-得到 Ran 75 tests、FAILED (failures=3, errors=2)、exit 1（红：已收到 result 后
-stdout 读流异常未置 `killed_after_result`；时长上界/超长整数；非法
-`additionalProperties` 未 fail-closed；fatal+internal 未追加 warning；schema 加载
-`RecursionError` 未捕获）。实现并校准文档后，`python3 -B tests/test_easyagy.py` 得到
-Ran 75 tests in 27.458s、OK、exit 0；`python3 -B -m unittest discover -s tests -v`
-得到 Ran 75 tests in 27.559s、OK、exit 0（基线 70 + 新增 5）。
-另有审计环境 Linux 容器 Python 3.11 实跑 75/75 OK、48.5s 的外部记录。
-第四轮审计整改（2026-12-18）在 75 个用例上新增 3 个、共 78 个（fake 未变）：先只把新
-`tests/test_easyagy.py` 复制到旧 runner 的隔离基线树，`python3 -B tests/test_easyagy.py`
-得到 Ran 78 tests、FAILED (failures=3)、exit 1（红：非对象 schema 根仍创建 run_dir 并
-启动 agy；cancel 与 internal_error 共存未追加 warning；非 object instance 下非法
-`additionalProperties` 未 fail-closed）。实现并校准文档后，Python 3.9.6 的
-`python3 -B tests/test_easyagy.py` 得到 Ran 78 tests in 26.601s、OK、exit 0，
-`python3 -B -m unittest discover -s tests -v` 得到 Ran 78 tests in 26.509s、OK、exit 0；
-Python 3.13.16 的 `python3 -B tests/test_easyagy.py` 得到 Ran 78 tests in 35.600s、OK、
-exit 0，`python3 -B -m unittest discover -s tests -v` 得到 Ran 78 tests in 35.715s、OK、
-exit 0（基线 75 + 新增 3）。
-收尾复核整改（2026-12-18）在 78 个用例上新增 2 个、共 80 个（fake 未变）：先只把新
-`tests/test_easyagy.py` 复制到第四轮冻结候选的隔离树，`python3 -B tests/test_easyagy.py`
-得到 Ran 80 tests、FAILED (failures=1)、exit 1（红：start_failed 与 cancel_signal
-共存时没有 start_failed warning；start_failed+internal_error 用例作为缺失覆盖补充，
-旧候选已能通过）。实现并校准文档后，Python 3.9.6 的
-`python3 -B tests/test_easyagy.py` 得到 Ran 80 tests in 27.772s、OK、exit 0，
-`python3 -B -m unittest discover -s tests -v` 得到 Ran 80 tests in 27.765s、OK、exit 0；
-Python 3.13.16 的 `python3 -B tests/test_easyagy.py` 得到 Ran 80 tests in 36.846s、OK、
-exit 0，`python3 -B -m unittest discover -s tests -v` 得到 Ran 80 tests in 36.685s、OK、
-exit 0（基线 78 + 新增 2）。Linux 容器本轮未在本机复跑；上一轮 Linux 75/75 实跑记录
-仍保留为上轮证据。
-这些只使用 fake agy 和 CLI，不调用真实模型/不消耗额度。真实调用会消耗 Google AI Pro 的
-Antigravity 额度。
+这些入口都直接执行全部普通 `def test_*` 用例，`-B` 避免生成 `tests/__pycache__`。当前
+`pytest --collect-only` 收集 100 个用例，只使用 fake agy 与 CLI，不调用真实模型、不消耗额度
+（真实调用才消耗 Google AI Pro 的 Antigravity 额度）：覆盖参数/时长与 `--run-dir`/cwd/brief
+预检、退出码与 help 契约、schema 子集与结构化输出判定、进程组清理与取消信号、超时/静默、
+产物发布顺序与降级、`reader_errors` 快照、`search_web` fake 步骤与 stdout EOF 挂起等；fake
+观察文件写在 `<run_dir>.fake/`。
 
-初始整改收紧的兼容性变化：已有非空/被复用的 `--run-dir` 或不安全路径提前 exit 2；cwd 为
-文件系统根、当前用户 home 本身、home 的祖先目录或 `~/.gemini` 及其子目录时 exit 2；`--disable-slash-commands` 只适用于接受它的 agy 版本
-（1.5.32 已有；更旧版本是明确的兼容边界）；SIGTERM 退出码由 130 改为 143；无效
-`structured_output` 从静默 0 改为 3；有 result 后杀进程不再丢 result。第一轮审计整改的
-兼容性变化：`structured_output_valid` 改按 schema 子集校验（旧版“任意 dict 即 valid”
-现在可能 exit 3）；SIGTERM 清理改为整个进程组范围；提前退出后 `stdout_complete` 常为
-false；时长语法/上限更严（仅首尾空白、小数按纳秒截断、内部空白与 Unicode 数字拒绝；
-上界为 int64 ns 与 Python `threading.TIMEOUT_MAX` 对应纳秒的较小值）；
-heartbeat 默认 25s；brief 需普通文件/≤256KiB 且受单参数 argv 保守上限预检；`PATH`
-只留非空绝对路径；`--model` 前导 `-` 与 NUL、`--agy` 空/NUL 拒绝；新增 `last_usage`；
-重复 init 忽略并告警、重复 result last-wins 并告警；发布顺序 meta→final（final 失败时
-meta 尽力降级 `runner_exit_code=1`）；`run_dir=` 只在 START 打印一次；SIGHUP 取消 129；
-schema/prompt 模板缺失或非法在 run_dir 之前 exit 1。旧运行目录只是历史证据，新版本
-拒绝复用，不迁移、不清空、不重写。
+### 最新版本（0.7.0）
 
-第二轮审计整改（2026-12-18）的行为变化：runner 内部错误（含产物/`events.ndjson` 写入失败、
-子进程组清理/回收异常）由 exit 3 改为 `final.status=ERROR` 且 exit 1；final 发布失败时
-meta 还会同时降级 `final_status=ERROR` 与 `structured_output_valid=false`，二次 meta
-发布失败会在 stderr 明说；Linux/Darwin 的 argv 预算按平台分别计算（Linux 131071 字节，
-Darwin 按 `SC_ARG_MAX` 扣除环境与保留开销，不再采用 1MiB 单参数上限）；stdout 读异常
-记 `reader_errors` 并尽快停进程，正常 stdout EOF 后等待子进程退出仍会发 `RUNNING`/
-`STALL`；持续非 JSON 输出仍按 `stall-after` 发 STALL；`--cwd`/`--brief-file`/`--run-dir`
-含 NUL 或空/无法读取的 cwd 返回 2；空 `usage` 不再覆盖 `last_usage`。
+精简 `SKILL.md`，新增 `test_help_documents_exit_codes_and_publication_order`；审计整改新增
+`test_default_and_expanded_run_dir_reject_non_utf8_before_creating_dir`（默认与展开后的
+`--run-dir` 在创建目录前以 exit 2 拒绝非 UTF-8 路径）。两条直接入口与根仓库 `bash scripts/check.sh`
+§11 的 `pytest` 门禁均已接入。
 
-第三轮审计整改（2026-12-18）的行为变化：`parse_duration` 统一用于 `timeout`/`grace`/
-`heartbeat`/`stall-after` 四个时长参数，上界均为 int64 ns 与 Python
-`threading.TIMEOUT_MAX`（约 9223372036 秒）对应纳秒的较小值（`9223372036s` 可接受，
-超出 exit 2），整数部分去掉前导零后超过 19 位先按位数拒绝、不构造巨大整数；严格语法、
-小数按纳秒截断（不四舍五入）、`µs`/`μs` 归一为 `us` 不变。已收到 result 后 stdout
-读/解码异常会把 `killed_after_result` 置 true（与 result 后等待超时杀进程的语义一致）。
-schema 的 `additionalProperties` 只接受 bool 或对象，其它类型 fail-closed；schema 加载
-捕获 `RecursionError`。同一运行同时有 fatal 与 internal 错误时，`final.error` 保留
-fatal、`warnings` 追加 `additional runner internal error: ...`，无取消时退出码为 1。
-`--grace` 仍只用于 timeout 后到 SIGTERM 的额外等待，SIGTERM 后内部固定最多 5s 再
-SIGKILL。测试 helper 的 zombie 检测改为 Linux `/proc/<pid>/stat`（状态 Z/X）、其它
-POSIX 的 `ps -o stat=` 回退、macOS 受限环境下的 `sysctl` 回退，避免把未回收僵尸误判为
-存活；第三轮新增回归计数见上文 75 用例段。
+### 兼容性与关键行为变化
 
-第四轮审计整改（2026-12-18）的行为变化：schema 预检要求根节点为 JSON object；非对象
-根（数组/数字/字符串等合法 JSON）在预检阶段以
-`easyagy: cannot load schema <path>: root must be a JSON object` 报错并 exit 1，不创建
-run_dir、不调用 agy。`_MAX_TIMEOUT_NS` 改为
-`min(_MAX_DURATION_NS, int(threading.TIMEOUT_MAX) * 1_000_000_000)`：先取
-`threading.TIMEOUT_MAX` 的整数秒向下再换算纳秒，避免浮点乘法（当前平台仍为
-9223372036 秒）。非法 `additionalProperties` 类型在 schema 层即 fail-closed（不依赖
-instance 为对象，路径处报 `additionalProperties must be a boolean or an object`），合法
-bool/对象行为不变。`internal_error` 与 fatal、cancel 或 start_failed 任一主错误共存时，
-除保留主错误外还追加 `additional runner internal error: ...` warning（纯 internal 不
-重复追加；fatal+internal 无取消时仍 exit 1，取消时按取消信号退出）。测试 helper
-`_pid_alive` 在 `/proc`、`ps` 或 macOS `sysctl` 探测未给出状态（state=None）时复检
-`kill(pid, 0)`：`ProcessLookupError` 判为不存在，其它 OSError 或仍成功则保守判为存活；
-zombie 用例在 `_pid_alive` 判为不存在后断言 `os.kill(proc.pid, 0)` 仍成功，证明它确实
-是未回收僵尸而非 PID 已消失。
-
-收尾复核（2026-12-18，版本 0.5.0）：`start_failed` 与 `cancel_signal` 共存时仍保留
-`CANCELED` 状态与取消退出码，但 warnings 追加
-`start failure also recorded before cancellation: ...`；`_pid_alive` 把 `ps` 退出 0 但
-空 stdout 也视作未取得状态并复检 `kill(pid, 0)`；测试 helper 的线程 join 去重（正常与
-异常路径只 join 一次）。新增 `start_failed+internal_error` 覆盖用例与
-`start_failed+cancel` 行为用例，当前共 80 个测试。
-
-多分片审计整改（2026-12-18，版本 0.5.2）在 80 个用例上新增 15 个、共 95 个。
-先只把新的 `tests/fake_agy.py` 与 `tests/test_easyagy.py` 放进旧 runner 的隔离基线树，
-`python3 -B tests/test_easyagy.py` 得到 Ran 93 tests、FAILED (failures=9)、exit 1
-（红：孤立代理项绕过预检、启用过小的 `--stall-after`、清理 warning 未到 stdout、
-继承的 `SIGHUP SIG_IGN` 被覆盖、恢复信号失败改写已发布退出码、schema 无效仍有
-verdict 摘要、prompt 未列全编排工具，以及 stdout EOF 挂起两用例的 `stdout_complete`
-断言；其中两个失败还暴露 fake 用 `sys.stdout.close()` 没有真正关闭 fd，改为
-`dup2 /dev/null` 实际送 EOF）。随后补上 `_stop_process` 截止时间复用用例与坏 `init`
-挂起子进程的 e2e 用例，共 95 个；实现并校准文档后，
-`python3 -B tests/test_easyagy.py` 得到 Ran 95 tests in 30.733s、OK、exit 0；
-`python3 -B -m unittest discover -s tests -v` 得到 Ran 95 tests in 30.794s、OK、exit 0。
-
-模型族/档位校正（2026-12-18，版本 0.6.0）：先在 `tests/test_easyagy.py` 加入
-`test_cli_rejects_effort_suffixed_model_names`（high-only、high、xhigh、max 四类后缀
-拒绝与族名 + effort 正例），旧 runner 下 `python3 -B tests/test_easyagy.py` 得到
-Ran 96 tests、FAILED (failures=1)（high-only 仍被接受，exit 0）；实现并校准文档后
-该入口 Ran 96 tests、OK、exit 0。
+- 初始整改：已有/被复用的非空 `--run-dir`、不安全 cwd、非普通文件或超 256KiB 的 brief、超限时长及带前导 `-`/NUL 的 `--model` 在创建产物前 exit 2；SIGTERM 退出码 130 → 143，SIGHUP 取消 129；无效 `structured_output` 从 0 改为 3，有 result 后杀进程不再丢 result。`structured_output_valid` 按 schema 子集校验（旧版“任意 dict 即 valid”可能 exit 3）；`--disable-slash-commands` 需要 agy 1.5.32+；`PATH` 只保留非空绝对路径。
+- 0.5.x：发布顺序 meta → final，final 失败时 meta 尽力降级为 ERROR 并清除 verdict 摘要；`run_dir=` 只在 START 打印一次；stdout/stderr 完整性由 `stdout_complete`/`stderr_complete`/`reader_errors` 记录；SIGTERM 清理覆盖整个进程组，超时后最多等 5s 再 SIGKILL；内部错误改为 `final.status=ERROR`/exit 1；`timeout`/`grace`/`heartbeat`/`stall-after` 共用严格时长语法与上界（heartbeat 默认 25s，启用 `--stall-after` 时最小 50ms）；继承的 `SIG_IGN` 不被覆盖。0.5.2 起非 UTF-8 argv、空/仅空白 `--model`/`--agy` 与 `--brief-file ""` 在创建产物前 exit 2，清理 warning 立即写 stdout，final 发布后恢复信号失败只告警。
+- 0.6.0：`--model` 只接受模型族名，带 `-low/-medium/-high/-xhigh/-max` 档位后缀会在创建 run_dir 前 exit 2；档位只由 `--effort` 指定。
+- 旧运行目录只是历史证据，新版本拒绝复用，不迁移、不清空、不重写；真实 `agy` 核验记录见上文“真实 `agy` 1.5.32 核验记录”，只按需在隔离目录付费回归。

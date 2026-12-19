@@ -4,59 +4,30 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   verify:
-    name: ${{ matrix.name }}
+    name: 仓库门禁
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ matrix.timeout_minutes }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: 仓库门禁
-            working_directory: .
-            command: bash scripts/check.sh
-            install_pyyaml: true
-            install_pytest: true
-            timeout_minutes: 5
-          - name: 安装脚本冒烟测试
-            working_directory: .
-            command: bash scripts/smoke-install.sh
-            install_pyyaml: true
-            timeout_minutes: 5
-          - name: 版本提取门禁
-            working_directory: .
-            command: bash easydev/tests/cases/version-gate/run.sh
-            install_pyyaml: true
-            timeout_minutes: 5
-          - name: 模型配置 schema 与来源选择
-            working_directory: .
-            command: bash easydev/tests/cases/models-config/run.sh
-            install_pyyaml: false
-            timeout_minutes: 5
+    timeout-minutes: 10
     steps:
       - name: 检出
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: 准备 Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
 
       - name: 准备 Node.js（跨栈基准测试）
-        if: matrix.install_pytest
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "20"
 
-      - name: 安装 PyYAML（需要 yaml 的检查）
-        if: matrix.install_pyyaml
-        run: python -m pip install --quiet pyyaml
+      - name: 安装 PyYAML 与 pytest
+        run: python -m pip install --quiet "PyYAML==6.0.3" "pytest==8.4.2"
 
-      - name: 安装 pytest（测试矩阵作业）
-        if: matrix.install_pytest
-        run: python -m pip install --quiet "pytest==8.4.2"
-
-      - name: 执行矩阵检查
-        working-directory: ${{ matrix.working_directory }}
-        run: ${{ matrix.command }}
+      - name: 仓库门禁
+        run: bash scripts/check.sh

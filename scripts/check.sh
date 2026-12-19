@@ -410,11 +410,16 @@ if errors:
 print("OK: 全部 Python 文件语法与编译期告警检查通过")
 PY
 
+if ! "$PYTHON_BIN" -I -S -c 'import sys; sys.path.insert(0, "scripts"); import models' </dev/null; then
+  echo "Error: scripts/models.py 必须在 python -I -S（无第三方包）下可导入" >&2
+  exit 1
+fi
+echo "OK: scripts/models.py 在 -I -S 下仅依赖标准库"
+
 echo "=== 7. 规则同步与辅助脚本语法检查 ==="
 bash -n scripts/sync-agent-rules.sh
-bash -n scripts/smoke-install.sh
 bash -n scripts/check.sh
-echo "OK: scripts/sync-agent-rules.sh、scripts/smoke-install.sh 与 scripts/check.sh 语法合法"
+echo "OK: scripts/sync-agent-rules.sh 与 scripts/check.sh 语法合法"
 
 # 7b. 安装清单与生成文件一致性：根 AGENTS.md 必须等于 base + profile 的合成结果，
 # 清单必须是合法 JSON 且声明了必需字段；只读检查，不写用户目录。
@@ -763,7 +768,7 @@ for cap in "$EASYDEV_MAX_SIZE" "$MAX_TOTAL"; do
 done
 echo "OK: 规则文档总量未超棘轮，常驻规则与脑图/README/CHANGELOG 上限一致 ($TOTAL ≤ ${MAX_TOTAL}、AGENTS.md 与合成体 ≤ ${AGENTS_MAX})"
 
-echo "=== 11. Agent Hooks、账本、安装器与基准 CLI 测试 ==="
-PYTHONDONTWRITEBYTECODE=1 "$PYTHON_BIN" -m pytest agent-hooks/test_check_command.py agent-hooks/test_codebase_map.py scripts/test_ledger.py scripts/test_install.py bench/test_bench.py bench/test_research.py </dev/null
+echo "=== 11. Agent Hooks、账本、安装器、easyagy、easydev 与基准 CLI 测试 ==="
+PYTHONDONTWRITEBYTECODE=1 "$PYTHON_BIN" -m pytest agent-hooks/test_check_command.py agent-hooks/test_codebase_map.py scripts/test_ledger.py scripts/test_install.py bench/test_bench.py bench/test_research.py easyagy/tests/test_easyagy.py easydev/tests/test_skill_version.py easydev/tests/test_models_config.py </dev/null
 
 echo "=== 全部自动化门禁检查通过 ==="

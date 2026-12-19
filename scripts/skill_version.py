@@ -24,9 +24,12 @@ class StrictLoader(yaml.SafeLoader):
         seen = set()
         for key_node, _value_node in node.value:
             key = self.construct_object(key_node, deep=deep)
-            if key in seen:
-                raise FrontmatterError(f"frontmatter 存在重复键: {key}")
-            seen.add(key)
+            try:
+                if key in seen:
+                    raise FrontmatterError(f"frontmatter 存在重复键: {key}")
+                seen.add(key)
+            except TypeError as exc:
+                raise FrontmatterError("frontmatter 键不可哈希（序列/映射不能作键）") from exc
         return super().construct_mapping(node, deep=deep)
 
 
@@ -41,6 +44,8 @@ def read_version(path: Path) -> str:
     except FrontmatterError:
         raise
     except yaml.YAMLError as error:
+        raise FrontmatterError(f"frontmatter 不是合法 YAML: {error}") from error
+    except (RecursionError, ValueError) as error:
         raise FrontmatterError(f"frontmatter 不是合法 YAML: {error}") from error
     if not isinstance(data, dict):
         raise FrontmatterError("frontmatter 必须是 YAML 映射")

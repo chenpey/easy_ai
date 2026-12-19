@@ -4,25 +4,19 @@
 
 ## 运行
 
-在仓库根目录执行：
+pytest 用例已纳入仓库唯一门禁，在仓库根目录执行：
 
 ```bash
-# 版本提取门禁（PyYAML）
-bash easydev/tests/cases/version-gate/run.sh
-
-# 模型配置 schema、来源优先级与 windows 键拒绝
-bash easydev/tests/cases/models-config/run.sh
+bash scripts/check.sh
 ```
 
 ## 目录结构
 
 ```text
 tests/
-├── README.md                 # 维护材料总览
-└── cases/
-    ├── README.md             # 用例索引
-    ├── version-gate/         # SKILL.md 版本提取门禁
-    └── models-config/        # scripts/models.py 配置解析与 schema 校验
+├── README.md                    # 维护材料总览
+├── test_models_config.py        # scripts/models.py 的 schema、来源选择与 CLI resolve（pytest；被测 models.py 零第三方依赖）
+└── test_skill_version.py        # scripts/skill_version.py 的版本提取门禁（PyYAML）
 ```
 
-其余仓库级门禁（格式、版本一致性、链接与锚点、清单与生成规则一致性、规则总量棘轮、`ledger` / `install` / `bench` / hook 的 pytest 与安装冒烟测试）由根目录 `bash scripts/check.sh` 与 `bash scripts/smoke-install.sh` 覆盖。版本历史见 [CHANGELOG](../CHANGELOG.md)。
+仓库级门禁（格式、版本一致性、链接与锚点、清单与生成规则一致性、规则总量棘轮，以及 `ledger` / `install` / `bench` / hook / `easyagy` / `easydev` 的 pytest）均由根目录 `bash scripts/check.sh` 覆盖；安装契约测试位于 [scripts/test_install.py](../../scripts/test_install.py)。版本历史见 [CHANGELOG](../CHANGELOG.md)。

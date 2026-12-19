@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fcntl
 import json
 import os
@@ -25,14 +26,76 @@ def now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _is_nonneg_int(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _reject_duplicate_keys(pairs: list) -> dict:
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"重复键 {key!r}")
+        result[key] = value
+    return result
+
+
+@contextlib.contextmanager
+def _locked(directory: str):
+    lock_path = os.path.join(directory, ".ledger.lock")
+    with open(lock_path, "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+
+
 def load(directory: str) -> dict:
     path = os.path.join(directory, LEDGER)
     if not os.path.isfile(path):
         sys.exit(f"Error: {path} 不存在，先运行 ledger.py init --dir {directory}")
-    with open(path, encoding="utf-8") as handle:
-        data = json.load(handle)
-    if data.get("version") != 1:
+    try:
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle, object_pairs_hook=_reject_duplicate_keys)
+    except UnicodeDecodeError as exc:
+        sys.exit(f"Error: {path} 不是合法 UTF-8 文本：{exc}")
+    except json.JSONDecodeError as exc:
+        sys.exit(f"Error: {path} JSON 损坏（第 {exc.lineno} 行第 {exc.colno} 列）：{exc.msg}")
+    except RecursionError:
+        sys.exit(f"Error: {path} JSON 嵌套过深")
+    except ValueError as exc:
+        sys.exit(f"Error: {path} JSON 损坏：{exc}")
+    except OSError as exc:
+        sys.exit(f"Error: 无法读取 {path}：{exc}")
+    if not isinstance(data, dict):
+        sys.exit(f"Error: {path} 根必须是 JSON 对象（实际为 {type(data).__name__}）")
+    version = data.get("version")
+    if isinstance(version, bool) or version != 1:
         sys.exit(f"Error: {path} 版本不受支持（预期 1）")
+    caps = data.get("caps")
+    if not isinstance(caps, dict) or any(
+        not _is_nonneg_int(caps.get(kind)) for kind in ("d", "r", "attempt")
+    ):
+        sys.exit(f"Error: {path} 结构损坏：caps.d/r/attempt 须为非负整数")
+    counters = data.get("counters")
+    if not isinstance(counters, dict) or any(
+        not _is_nonneg_int(counters.get(kind)) for kind in ("d", "r")
+    ):
+        sys.exit(f"Error: {path} 结构损坏：counters.d/r 须为非负整数")
+    attempts = data.get("attempts")
+    if not isinstance(attempts, dict) or any(
+        not isinstance(issue, str) or not _is_nonneg_int(used)
+        for issue, used in attempts.items()
+    ):
+        sys.exit(f"Error: {path} 结构损坏：attempts 须为 问题号→非负整数 的对象")
+    if any(counters[kind] > caps[kind] for kind in ("d", "r")):
+        sys.exit(f"Error: {path} 结构损坏：counters 超过 caps")
+    if any(not issue.strip() for issue in attempts):
+        sys.exit(f"Error: {path} 结构损坏：attempts 问题号不能为空")
+    if any(used > caps["attempt"] for used in attempts.values()):
+        sys.exit(f"Error: {path} 结构损坏：attempts 超过 caps.attempt")
+    if not isinstance(data.get("events"), list):
+        sys.exit(f"Error: {path} 结构损坏：events 须为数组")
     return data
 
 
@@ -71,15 +134,14 @@ def summary(data: dict) -> dict:
 
 
 def emit(data: dict, verbose: bool) -> None:
-    """默认只回单行摘要，避免多轮 bump 把持续增长的 events 反复灌回主代理上下文。"""
-    print(json.dumps(data if verbose else summary(data), ensure_ascii=False, indent=2 if verbose else None))
+    """默认只回单行摘要；--verbose 输出全量账本与剩余额度（默认输出的超集）。"""
+    payload = {"ledger": data, "remaining": summary(data)["remaining"]} if verbose else summary(data)
+    print(json.dumps(payload, ensure_ascii=False, indent=2 if verbose else None))
 
 
 def bump(directory: str, kind: str, issue: str, note: str, verbose: bool) -> int:
     """读-改-写在文件锁内完成，并发递增不会丢计数。"""
-    lock_path = os.path.join(directory, ".ledger.lock")
-    with open(lock_path, "a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with _locked(directory):
         data = load(directory)
         if kind == "attempt":
             used = data["attempts"].get(issue, 0)
@@ -123,34 +185,31 @@ def main() -> int:
         metavar="ISSUE=USED",
         help="继承的已用尝试次数，可重复（如 normal 转 full）",
     )
-    init_cmd.add_argument("--verbose", action="store_true", help="输出全量账本（含事件历史）")
+    init_cmd.add_argument("--verbose", action="store_true", help="输出全量账本与剩余额度（{ledger, remaining}）")
 
     bump_cmd = sub.add_parser("bump", help="递增计数，达上限时以 3 退出")
     bump_cmd.add_argument("kind", choices=("d", "r", "attempt"))
     bump_cmd.add_argument("--dir", required=True, help="任务目录")
     bump_cmd.add_argument("--issue", help="尝试计数的问题标识（attempt 必填）")
     bump_cmd.add_argument("--note", default="", help="事件备注")
-    bump_cmd.add_argument("--verbose", action="store_true", help="输出全量账本（含事件历史）")
+    bump_cmd.add_argument("--verbose", action="store_true", help="输出全量账本与剩余额度（{ledger, remaining}）")
 
     status_cmd = sub.add_parser("status", help="输出账本摘要与剩余额度")
     status_cmd.add_argument("--dir", required=True, help="任务目录")
-    status_cmd.add_argument("--verbose", action="store_true", help="输出全量账本（含事件历史）")
+    status_cmd.add_argument("--verbose", action="store_true", help="输出全量账本与剩余额度（{ledger, remaining}）")
 
     extend_cmd = sub.add_parser("extend", help="经用户授权上调上限（沿用原账本）")
     extend_cmd.add_argument("--dir", required=True, help="任务目录")
     extend_cmd.add_argument("--d-max", type=int)
     extend_cmd.add_argument("--r-max", type=int)
     extend_cmd.add_argument("--attempt-max", type=int)
-    extend_cmd.add_argument("--verbose", action="store_true", help="输出全量账本（含事件历史）")
+    extend_cmd.add_argument("--verbose", action="store_true", help="输出全量账本与剩余额度（{ledger, remaining}）")
 
     args = parser.parse_args()
     if not os.path.isdir(args.dir):
         sys.exit(f"Error: 任务目录不存在：{args.dir}")
 
     if args.cmd == "init":
-        path = os.path.join(args.dir, LEDGER)
-        if os.path.exists(path):
-            sys.exit(f"Error: {path} 已存在，拒绝覆盖")
         counters = {"d": args.d, "r": args.r}
         for kind, used in counters.items():
             if not 0 <= used <= CAPS[kind]:
@@ -160,7 +219,7 @@ def main() -> int:
             if item.count("=") != 1:
                 sys.exit(f"Error: --attempt 须为 ISSUE=USED（收到 {item!r}）")
             issue, raw = item.split("=")
-            if not issue:
+            if not issue.strip():
                 sys.exit(f"Error: --attempt 问题号不能为空（收到 {item!r}）")
             if not re.fullmatch(r"[0-9]+", raw):
                 sys.exit(f"Error: --attempt 次数须为整数（收到 {item!r}）")
@@ -170,32 +229,37 @@ def main() -> int:
             if issue in attempts:
                 sys.exit(f"Error: --attempt 问题号重复：{issue}")
             attempts[issue] = used
-        data = {
-            "version": 1,
-            "task": args.task,
-            "created_at": now(),
-            "updated_at": now(),
-            "caps": dict(CAPS),
-            "counters": counters,
-            "attempts": attempts,
-            "events": [],
-        }
-        if any(counters.values()) or attempts:
-            inherited = {"d": args.d, "r": args.r, "attempt": attempts}
-            data["events"].append(
-                {
-                    "at": data["created_at"],
-                    "kind": "init",
-                    "issue": None,
-                    "note": json.dumps(inherited, ensure_ascii=False, sort_keys=True),
-                }
-            )
-        save(args.dir, data)
+        path = os.path.join(args.dir, LEDGER)
+        with _locked(args.dir):
+            if os.path.lexists(path):
+                sys.exit(f"Error: {path} 已存在，拒绝覆盖")
+            ts = now()
+            data = {
+                "version": 1,
+                "task": args.task,
+                "created_at": ts,
+                "updated_at": ts,
+                "caps": dict(CAPS),
+                "counters": counters,
+                "attempts": attempts,
+                "events": [],
+            }
+            if any(counters.values()) or attempts:
+                inherited = {"d": args.d, "r": args.r, "attempt": attempts}
+                data["events"].append(
+                    {
+                        "at": ts,
+                        "kind": "init",
+                        "issue": None,
+                        "note": json.dumps(inherited, ensure_ascii=False, sort_keys=True),
+                    }
+                )
+            save(args.dir, data)
         emit(data, args.verbose)
         return 0
 
     if args.cmd == "bump":
-        if args.kind == "attempt" and not args.issue:
+        if args.kind == "attempt" and not (args.issue or "").strip():
             sys.exit("Error: bump attempt 需要 --issue <问题号>")
         return bump(args.dir, args.kind, args.issue or "", args.note, args.verbose)
 
@@ -204,9 +268,7 @@ def main() -> int:
         updates = {kind: value for kind, value in updates.items() if value is not None}
         if not updates:
             sys.exit("Error: extend 至少指定 --d-max/--r-max/--attempt-max 之一")
-        lock_path = os.path.join(args.dir, ".ledger.lock")
-        with open(lock_path, "a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+        with _locked(args.dir):
             data = load(args.dir)
             used = {
                 "d": data["counters"]["d"],
@@ -216,6 +278,10 @@ def main() -> int:
             for kind, value in updates.items():
                 if value < used[kind]:
                     sys.exit(f"Error: {kind} 新上限 {value} 小于已用 {used[kind]}")
+                if value < data["caps"][kind]:
+                    sys.exit(
+                        f"Error: {kind} 新上限 {value} 低于当前上限 {data['caps'][kind]}；extend 仅用于上调"
+                    )
                 data["caps"][kind] = value
             data["updated_at"] = now()
             data["events"].append(
@@ -226,11 +292,7 @@ def main() -> int:
         return 0
 
     data = load(args.dir)
-    if args.verbose:
-        # verbose 是默认输出的超集：既给事件历史，也保留 remaining。
-        print(json.dumps({"ledger": data, "remaining": summary(data)["remaining"]}, ensure_ascii=False, indent=2))
-    else:
-        emit(data, False)
+    emit(data, args.verbose)
     return 0
 
 

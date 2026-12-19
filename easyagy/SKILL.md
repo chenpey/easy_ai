@@ -48,5 +48,5 @@ metadata:
 
 5. **展示结果**：
    - `design`：`title`、`summary`、`recommendation`、`design`、`alternatives`、`decisions`、`risks`、`open_questions`、`validation_plan`、`references`（必要时整理为 Markdown）。
-   - `review`：`verdict`、`summary`、逐条 `findings`（严重度、证据、影响、建议、置信度）、`coverage`、`unknowns`。
+   - `review`：`verdict`、`summary`、逐条 `findings`（严重度、类别、标题、证据、影响、建议、置信度）、`coverage`、`unknowns`。
    - 不要自动按结果改代码。

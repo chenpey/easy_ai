@@ -8,6 +8,8 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import fcntl
 import hashlib
 import json
 import os
@@ -24,6 +26,7 @@ GENERATED = (
     "scripts/install.py --compose -->\n"
 )
 BACKUP_ROOT = "~/.config/agent-rules/.backups"
+LOCK_PATH = "~/.config/agent-rules/.install.lock"
 SKILL_STATE = ".install-state.json"
 
 
@@ -34,6 +37,45 @@ def expand(path: str) -> str:
 def shorten(path: str) -> str:
     home = os.path.expanduser("~")
     return "~" + path[len(home):] if path.startswith(home + os.sep) else path
+
+
+def _ensure_dir(path: str) -> None:
+    """Create missing directories at 0755 without changing existing user directories."""
+    path = os.path.abspath(path or ".")
+    missing = []
+    probe = path
+    while not os.path.exists(probe):
+        missing.append(probe)
+        parent = os.path.dirname(probe)
+        if parent == probe:
+            break
+        probe = parent
+    os.makedirs(path, exist_ok=True)
+    for created in reversed(missing):
+        os.chmod(created, 0o755)
+
+
+@contextlib.contextmanager
+def _install_lock():
+    path = expand(LOCK_PATH)
+    fd = None
+    try:
+        _ensure_dir(os.path.dirname(path))
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+        os.fchmod(fd, 0o600)
+    except OSError as exc:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        sys.exit(f"Error: 无法准备安装锁 {shorten(path)}：{exc}")
+    with os.fdopen(fd, "a", encoding="utf-8") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
 
 
 def load_manifest(script_dir: str) -> dict:
@@ -128,9 +170,8 @@ def tree_files(action: dict) -> dict[str, str]:
         if os.path.isfile(source):
             files[item] = source
         elif os.path.isdir(source):
-            for dirpath, _, names in os.walk(source):
-                if "__pycache__" in dirpath:
-                    continue
+            for dirpath, dirnames, names in os.walk(source):
+                dirnames[:] = [name for name in dirnames if name != "__pycache__"]
                 for name in names:
                     if name.endswith(".pyc"):
                         continue
@@ -160,7 +201,7 @@ def _read_skill_state(target: str) -> dict | None:
         return None
     try:
         data = json.loads(_read_bytes(path).decode("utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return None
     return data if isinstance(data, dict) else None
 
@@ -201,7 +242,7 @@ def _apply_tree(action: dict) -> None:
     target = action["target"]
     expected = _expected_files(action)
     migrating = os.path.isdir(target) and bool(os.listdir(target))
-    os.makedirs(target, exist_ok=True)
+    _ensure_dir(target)
     prior_raw = _read_skill_state(target)
     prior = prior_raw or {}
     state_exists = prior_raw is not None
@@ -294,7 +335,7 @@ def remove_path(path: str) -> None:
 
 def write_file(path: str, data: bytes) -> None:
     parent = os.path.dirname(path) or "."
-    os.makedirs(parent, exist_ok=True)
+    _ensure_dir(parent)
     fd, tmp = tempfile.mkstemp(dir=parent, prefix=".install.", suffix=".tmp")
     try:
         with os.fdopen(fd, "wb") as handle:
@@ -322,31 +363,43 @@ def snapshot(target: str) -> dict:
 
 def create_backup(actions: list[dict]) -> str:
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%f")
-    backup_dir = os.path.join(expand(BACKUP_ROOT), stamp)
-    os.makedirs(os.path.join(backup_dir, "files"), exist_ok=True)
-    records = []
-    for index, action in enumerate(actions):
-        target = action["target"]
-        record = {"target": target, "label": action["label"], **snapshot(target)}
-        if record["prior"] in ("file", "dir"):
-            stored = os.path.join(backup_dir, "files", str(index))
-            if record["prior"] == "dir":
-                shutil.copytree(target, stored, symlinks=True)
-            else:
-                shutil.copy2(target, stored, follow_symlinks=False)
-            record["backup"] = stored
-        records.append(record)
-    manifest = {"created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "actions": records}
-    path = os.path.join(backup_dir, "manifest.json")
-    with open(path, "w", encoding="utf-8") as handle:
-        json.dump(manifest, handle, ensure_ascii=False, indent=2)
-        handle.write("\n")
+    backup_root = expand(BACKUP_ROOT)
+    backup_dir = os.path.join(backup_root, stamp)
+    staging_dir = os.path.join(backup_root, f".staging-{stamp}")
+    _ensure_dir(backup_root)
+    try:
+        _ensure_dir(os.path.join(staging_dir, "files"))
+        records = []
+        for index, action in enumerate(actions):
+            target = action["target"]
+            record = {"target": target, "label": action["label"], **snapshot(target)}
+            if record["prior"] in ("file", "dir"):
+                stored_final = os.path.join(backup_dir, "files", str(index))
+                stored = os.path.join(staging_dir, "files", str(index))
+                if record["prior"] == "dir":
+                    shutil.copytree(target, stored, symlinks=True)
+                else:
+                    shutil.copy2(target, stored, follow_symlinks=False)
+                record["backup"] = stored_final
+            records.append(record)
+        manifest = {
+            "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "actions": records,
+        }
+        write_file(
+            os.path.join(staging_dir, "manifest.json"),
+            (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode(),
+        )
+        os.rename(staging_dir, backup_dir)
+    except BaseException:
+        shutil.rmtree(staging_dir, ignore_errors=True)
+        raise
     return backup_dir
 
 
 def apply_action(action: dict) -> None:
     target = action["target"]
-    os.makedirs(os.path.dirname(target) or ".", exist_ok=True)
+    _ensure_dir(os.path.dirname(target) or ".")
     if action["kind"] == "file":
         write_file(target, action["data"])
     elif action["kind"] == "symlink":
@@ -385,30 +438,77 @@ def run_apply(actions: list[dict]) -> int:
             sys.exit(f"Error: {exc}")
         if action["kind"] == "tree":
             tree_files(action)
-    backup_dir = create_backup(pending)
-    for action in pending:
-        apply_action(action)
-        print(f"OK   {shorten(action['target'])}（{action['label']}）")
+    try:
+        backup_dir = create_backup(pending)
+    except Exception as exc:
+        sys.exit(f"Error: 备份失败（{exc}）")
+    try:
+        for action in pending:
+            apply_action(action)
+            print(f"OK   {shorten(action['target'])}（{action['label']}）")
+    except Exception as exc:
+        sys.exit(
+            f"Error: 应用失败（{exc}）；已备份原状态到 {shorten(backup_dir)}；"
+            "回滚：scripts/install.py --rollback"
+        )
     print(f"已备份原状态到 {shorten(backup_dir)}；回滚：scripts/install.py --rollback")
     return 0
+
+
+def _load_backup_records(backup_dir: str) -> list[dict]:
+    manifest_path = os.path.join(backup_dir, "manifest.json")
+    if not os.path.isfile(manifest_path):
+        sys.exit(f"Error: 备份不存在或不完整：{shorten(backup_dir)}")
+    try:
+        with open(manifest_path, encoding="utf-8") as handle:
+            manifest = json.load(handle)
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError):
+        sys.exit(f"Error: 备份清单损坏或不完整：{shorten(backup_dir)}")
+    records = manifest.get("actions") if isinstance(manifest, dict) else None
+    if not isinstance(records, list):
+        sys.exit(f"Error: 备份清单损坏：actions 缺失或不是数组（{shorten(backup_dir)}）")
+    for record in records:
+        if not isinstance(record, dict):
+            sys.exit(f"Error: 备份清单损坏：actions 项不是对象（{shorten(backup_dir)}）")
+        target = record.get("target")
+        label = record.get("label")
+        prior = record.get("prior")
+        if (
+            not isinstance(target, str)
+            or not target
+            or not os.path.isabs(target)
+            or not isinstance(label, str)
+            or "prior" not in record
+            or prior not in (None, "symlink", "file", "dir")
+        ):
+            sys.exit(f"Error: 备份清单损坏：目标记录不合法（{shorten(backup_dir)}）")
+        if prior == "symlink":
+            link = record.get("link")
+            if not isinstance(link, str) or not link:
+                sys.exit(f"Error: 备份缺少软链目标，拒绝回滚：{target}")
+        elif prior in ("file", "dir"):
+            backup = record.get("backup")
+            if not isinstance(backup, str) or not backup:
+                sys.exit(f"Error: 备份不完整，拒绝回滚：{target}")
+    return records
 
 
 def run_rollback(requested: str) -> int:
     base = expand(BACKUP_ROOT)
     if not os.path.isdir(base):
         sys.exit(f"Error: 没有备份目录 {shorten(base)}")
-    candidates = sorted(name for name in os.listdir(base) if os.path.isdir(os.path.join(base, name)))
+    candidates = sorted(
+        name
+        for name in os.listdir(base)
+        if not name.startswith(".") and os.path.isdir(os.path.join(base, name))
+    )
     if not candidates:
         sys.exit(f"Error: {shorten(base)} 下没有备份")
     stamp = candidates[-1] if requested == "latest" else requested
     if stamp not in candidates:
         sys.exit(f"Error: 备份 {stamp} 不存在；可选：{candidates[-5:]}")
     backup_dir = os.path.join(base, stamp)
-    manifest_path = os.path.join(backup_dir, "manifest.json")
-    if not os.path.isfile(manifest_path):
-        sys.exit(f"Error: 备份不存在或不完整：{shorten(backup_dir)}")
-    with open(manifest_path, encoding="utf-8") as handle:
-        records = json.load(handle)["actions"]
+    records = _load_backup_records(backup_dir)
 
     home = os.path.abspath(os.path.expanduser("~"))
     home_real = os.path.realpath(home)
@@ -419,12 +519,11 @@ def run_rollback(requested: str) -> int:
             sys.exit(f"Error: 备份目标父目录不在 HOME 内，拒绝回滚：{target}")
         prior = record["prior"]
         if prior == "symlink":
-            if not isinstance(record.get("link"), str):
-                sys.exit(f"Error: 备份缺少软链目标，拒绝回滚：{target}")
+            continue
         elif prior in ("file", "dir"):
-            backup = record.get("backup")
+            backup = record["backup"]
             valid = os.path.isfile(backup) if prior == "file" else os.path.isdir(backup)
-            if not backup or not valid:
+            if not valid:
                 sys.exit(f"Error: 备份不完整，拒绝回滚：{target}")
             backup_real = os.path.realpath(backup)
             root_real = os.path.realpath(backup_dir)
@@ -433,30 +532,38 @@ def run_rollback(requested: str) -> int:
 
     pre_stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%f")
     rollback_pre = os.path.join(backup_dir, f"rollback-pre-{pre_stamp}")
-    os.makedirs(rollback_pre, exist_ok=True)
-    for index in reversed(range(len(records))):
-        record = records[index]
-        target = record["target"]
-        if os.path.lexists(target):
-            stored = os.path.join(rollback_pre, str(index))
-            if os.path.islink(target):
-                with open(stored + ".link", "w", encoding="utf-8") as handle:
-                    handle.write(os.readlink(target))
-            elif os.path.isdir(target):
-                shutil.copytree(target, stored, symlinks=True)
+    try:
+        _ensure_dir(rollback_pre)
+    except Exception as exc:
+        sys.exit(f"Error: 回滚失败（{exc}）")
+    try:
+        for index in reversed(range(len(records))):
+            record = records[index]
+            target = record["target"]
+            if os.path.lexists(target):
+                stored = os.path.join(rollback_pre, str(index))
+                if os.path.islink(target):
+                    with open(stored + ".link", "w", encoding="utf-8") as handle:
+                        handle.write(os.readlink(target))
+                elif os.path.isdir(target):
+                    shutil.copytree(target, stored, symlinks=True)
+                else:
+                    shutil.copy2(target, stored, follow_symlinks=False)
+                remove_path(target)
+            if record["prior"] is None:
+                continue
+            _ensure_dir(os.path.dirname(target) or ".")
+            if record["prior"] == "symlink":
+                os.symlink(record["link"], target)
+            elif record["prior"] == "dir":
+                shutil.copytree(record["backup"], target, symlinks=True)
             else:
-                shutil.copy2(target, stored, follow_symlinks=False)
-            remove_path(target)
-        if record["prior"] is None:
-            continue
-        os.makedirs(os.path.dirname(target) or ".", exist_ok=True)
-        if record["prior"] == "symlink":
-            os.symlink(record["link"], target)
-        elif record["prior"] == "dir":
-            shutil.copytree(record["backup"], target, symlinks=True)
-        else:
-            shutil.copy2(record["backup"], target, follow_symlinks=False)
-        print(f"OK   已恢复 {shorten(target)}（{record['label']}）")
+                shutil.copy2(record["backup"], target, follow_symlinks=False)
+            print(f"OK   已恢复 {shorten(target)}（{record['label']}）")
+    except Exception as exc:
+        sys.exit(
+            f"Error: 回滚失败（{exc}）；回滚前状态保存在 {shorten(rollback_pre)}"
+        )
     print(f"已回滚到 {shorten(backup_dir)}；回滚前状态存于 {os.path.basename(rollback_pre)}/")
     return 0
 
@@ -490,7 +597,8 @@ def main() -> int:
         return 0
 
     if args.rollback:
-        return run_rollback(args.rollback)
+        with _install_lock():
+            return run_rollback(args.rollback)
 
     component = args.component or "rules"
     actions = build_actions(manifest, component, root, args.remote_base, args.profile)
@@ -500,7 +608,8 @@ def main() -> int:
                 sys.exit("Error: 远程模式只支持 --rules；技能安装请在本地仓库运行")
     print(f"组件：{component}；动作：{'写入' if args.action == 'apply' else '核对'}")
     if args.action == "apply":
-        return run_apply(actions)
+        with _install_lock():
+            return run_apply(actions)
     return run_check(actions)
 
 

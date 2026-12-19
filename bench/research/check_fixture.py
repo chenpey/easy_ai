@@ -13,12 +13,50 @@ from urllib.parse import urlsplit
 ROOT = Path(__file__).resolve().parent
 DEFAULT_FIXTURE = ROOT / "fixture.json"
 URL_RE = re.compile(r"https?://[^\s<>\]\)）\"'，。；：、]+")
+URL_TRAILING = ".,;:】」』》"
 HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
 FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
 
 
 def extract_urls(text: str) -> list[str]:
-    return [match.group(0).rstrip(".,;:") for match in URL_RE.finditer(text)]
+    urls = []
+    for match in URL_RE.finditer(text):
+        url = match.group(0)
+        while True:
+            trimmed = url.rstrip(URL_TRAILING)
+            if trimmed != url:
+                url = trimmed
+                continue
+            removed = False
+            for mark in "*_~":
+                trailing = 0
+                while trailing < len(url) and url[-1 - trailing] == mark:
+                    trailing += 1
+                if not trailing:
+                    continue
+                prefix = text[: match.start()].rstrip(" \t")
+                while prefix and prefix[-1] in "【「『《(":
+                    prefix = prefix[:-1].rstrip(" \t")
+                opener = 0
+                before = len(prefix) - 1
+                while before >= 0 and prefix[before] == mark:
+                    opener += 1
+                    before -= 1
+                if opener < trailing:
+                    continue
+                if (
+                    mark == "_"
+                    and before >= 0
+                    and (prefix[before].isalnum() or prefix[before] == "_")
+                ):
+                    continue
+                url = url[:-trailing]
+                removed = True
+                break
+            if not removed:
+                break
+        urls.append(url)
+    return urls
 
 
 def normalize_url(url: str) -> str:
@@ -34,14 +72,18 @@ def line_matches_claim(claim: dict, line: str) -> bool:
 def extract_sections(lines: list[str], patterns: list[str]) -> list[list[str]]:
     headings: list[tuple[int, int, str]] = []
     fence_marker: str | None = None
+    fence_len = 0
     for index, line in enumerate(lines):
         fence = FENCE_RE.match(line)
         if fence:
-            marker = fence.group(1)[0]
+            run = fence.group(1)
+            marker = run[0]
             if fence_marker is None:
                 fence_marker = marker
-            elif fence_marker == marker:
+                fence_len = len(run)
+            elif fence_marker == marker and len(run) >= fence_len:
                 fence_marker = None
+                fence_len = 0
             continue
         if fence_marker is not None:
             continue
@@ -65,7 +107,12 @@ def extract_sections(lines: list[str], patterns: list[str]) -> list[list[str]]:
 def check_report(fixture: dict, report_path: Path) -> list[str]:
     if not report_path.is_file():
         return [f"报告不存在：{report_path}"]
-    text = report_path.read_text(encoding="utf-8")
+    try:
+        text = report_path.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        return [f"报告不是合法 UTF-8 文本：{report_path}"]
+    except OSError as exc:
+        return [f"报告读取失败：{report_path}（{exc}）"]
     errors: list[str] = []
     if len(text.strip()) < fixture.get("min_report_chars", 1):
         errors.append(f"报告内容过短：少于 {fixture.get('min_report_chars', 1)} 字符")

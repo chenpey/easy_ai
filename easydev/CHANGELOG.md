@@ -2,6 +2,16 @@
 
 版本变更记录。最近一次更新见 [README](README.md)。
 
+## 未发布（工作树）
+
+当前未提交工作树记录；正式发版时再确定版本号与日期，2.39.0 及更早条目保持历史原样。
+
+- **守卫等价形态**（`agent-hooks/check_command.py`）：补齐 shell 控制关键字/`case` 标签/函数定义头、所有命令的 `.env` 输入重定向、`doas`/`su`/`stdbuf`/`setsid` 包装及取值选项、相对凭据目录、`python -m ...ledger extend` 识别；git 提交扫描失败改成明确 `git.commit_scan_failed` deny；deny 提前返回也保留管道 `</dev/null` 提示；heredoc 同名正文不再误导修复位置；豁免审计日志对疑似凭据/高熵值掩码；临时根不再信任任意 `TMPDIR`。
+- **守卫判断边界续修**（`agent-hooks/check_command.py`）：`case` 模式标签支持粘连关键字、转义、进程替换、extglob、前导 `(` 与后续分支，复合体 stdin 继承覆盖体内命令且只认 closer 首段；`sudo`/`env`/`xargs` 短选项簇、`env -S` 专用静态 argv 解析与 ANSI-C 解码、未知 Python 长选项识别补齐；审计日志改为引号感知分词并对命中高熵的路径整值脱敏（含 `cwd`），相对凭据目录与内联代码裸 `.ssh` 触发确认；新增 `wrapper.env_split_unparsed` 受保护 force_ask。
+- **安装、账本与 CI**（`scripts/install.py`、`easydev/scripts/ledger.py`、`.github/workflows/checks.yml`、`scripts/check.sh`）：`__pycache__` 只按目录组件剪枝；apply/rollback 失败干净报错并保留备份，manifest 原子写/结构校验、staging 后改名；新目录权限不随 umask 放宽；apply/rollback 使用稳定文件锁；ledger 拒重复键/越界计数并禁止 extend 下调上限，`--verbose` 统一输出 `{ledger, remaining}`（init/bump/extend 原裸账本形状变更）；models/skill_version/install-state 的深嵌套或不可哈希输入干净拒绝；CI 最小权限并固定 action SHA 与 PyYAML/pytest 版本；门禁恢复 `python -I -S` 无第三方依赖信号。
+- **easyagy、bench 与文档**：stdout 进度统一转义不可信控制字符，review 展示补齐 schema 字段；研究验收裁剪 URL 尾随强调/闭括号、按围栏长度闭合、非 UTF-8 报告走标准 FAIL 块；safe-path prompt 明示 `.`/空串；同步 tests README、模型负例、脑图四问与 CHANGELOG 说明。
+- **验证入口**：2.39.0 条目曾列出的 `bash scripts/smoke-install.sh`、`bash easydev/tests/cases/version-gate/run.sh`、`bash easydev/tests/cases/models-config/run.sh` 已随测试迁移删除；当前统一由 `bash scripts/check.sh` 取代，安装契约由 `scripts/test_install.py` 承接，版本/模型用例由 `easydev/tests/test_skill_version.py`、`easydev/tests/test_models_config.py` 承接。
+
 ## 2.39.0 更新说明（2026-12-18）
 
 给高风险「深」审补上受控黑盒探针与领域失败检查点；按中版本升级（新增审查流程能力）：EasyDev 2.38.0→2.39.0。规则总账上限维持 55200 B（实测 55199 B），不新增脚本或常驻上下文，quick/normal 路径不变。

@@ -16,8 +16,9 @@ Enforces deterministic rules from AGENTS.md:
   prefixes live in `~/.config/agent-hooks/allow.json` (`rm_allow_prefixes`, see `_rm_allow_prefixes`)
 - User-owned `confirm_exempt` list (`allow.json`, rule ids / `category` / `category.*` / `*`) turns
   matching `force_ask` rules into allow + one audit line in `~/.cache/agent-hooks/audit.jsonl`
-  (see `_confirm_exempt`); missing/broken config never relaxes anything, `budget.ledger_extend` and
-  all `deny` rules are never exempted
+  (see `_confirm_exempt`); the command is redacted for suspected secrets/high-entropy values and
+  truncated to 300 chars. Missing/broken config never relaxes anything, `budget.ledger_extend` and
+  `wrapper.env_split_unparsed` plus all `deny` rules are never exempted
 - Secret / credential scanning on writes, commands, `.env` reads and `git commit` staged diffs (`deny` / `force_ask`)
 - Publish / cloud destroy confirmation (`force_ask`)
 - Hard timeout enforcement on network / probe commands (`deny`)
@@ -31,6 +32,10 @@ enumerated by regex; OS-level sandboxing is the backstop for those (see README).
 The inline-script rule only matches literal `.env` / credential paths in the command's
 arguments — string concatenation, base64, indirect imports and `-`/heredoc-fed scripts
 stay outside the guard.
+Known boundary: nested escaped backticks are not unescaped one level the way bash does
+when the inner script is recursively evaluated; such commands stay outside this static guard.
+The git-commit staged-diff secret scan runs before execution; a concurrent index/worktree change
+between the hook and the commit is outside this pre-execution guard's guarantee.
 Each decision carries a machine-readable `rule_id` and `category` for routing and
 false-positive statistics.
 """
@@ -38,6 +43,7 @@ false-positive statistics.
 from __future__ import annotations
 
 import argparse
+from bisect import bisect_right
 import json
 import math
 import os
@@ -46,7 +52,6 @@ import shlex
 import stat
 import subprocess
 import sys
-import tempfile
 import time
 from typing import Iterable, List, NamedTuple, Optional, Tuple
 
@@ -67,9 +72,6 @@ def _deny(reason: str, rule_id: str, category: str) -> Decision:
 def _ask(reason: str, rule_id: str, category: str) -> Decision:
     return Decision("force_ask", reason, rule_id, category)
 
-
-# Order matters: longer/specific tokens first.
-QUOTED_STR_RE = re.compile(r"'[^']*'|\"(?:\\.|[^\"])*\"")
 
 SECRET_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
     ("Private Key", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----")),
@@ -166,6 +168,11 @@ NO_STDIN_CMDS = {
     "popd",
     "export",
     "unset",
+    # 声明类内建不读 stdin（数组赋值内容由 `_array_assignment_remainder` 当数据去掉，不当命令）。
+    "declare",
+    "local",
+    "readonly",
+    "typeset",
     "alias",
     "mkdir",
     "rmdir",
@@ -183,6 +190,7 @@ NO_STDIN_CMDS = {
     "pwd",
     "echo",
     "printf",
+    ":",
     "true",
     "false",
     "test",
@@ -258,11 +266,162 @@ STDIN_FILTER_CMDS = FILE_OPERAND_CMDS | ENV_SEARCH_CMDS | {"tr", "tee", "xargs"}
 STDIN_DEVNULL_RE = re.compile(r"(?<![<>&0-9])0?<\s*/dev/null(?=$|[\s;|&)<>])")
 
 # `rtk` 是原生命令的代理：`rtk git commit` 实际执行 `git commit`，必须解包后按真实命令判定。
-PREFIX_WRAPPERS = {"sudo", "env", "command", "exec", "nohup", "nice", "time", "xargs", "rtk"}
+PREFIX_WRAPPERS = {
+    "sudo",
+    "doas",
+    "env",
+    "command",
+    "exec",
+    "nohup",
+    "nice",
+    "time",
+    "xargs",
+    "rtk",
+    "stdbuf",
+    "setsid",
+}
 XARGS_VALUE_FLAGS = ("-n", "-I", "-P", "-L", "-s", "-d", "-E", "-a")
 # `-n` 是 sudo 的布尔开关（非交互），不在带值集合里；`nice -n` 才带值。
 SUDO_VALUE_FLAGS = ("-u", "-g", "-h", "-p", "-r", "-t", "-C", "-D", "-R", "-T", "-U")
+DOAS_VALUE_FLAGS = ("-u", "-C", "-a")
+STDBUF_VALUE_FLAGS = ("-i", "-o", "-e", "--input", "--output", "--error")
 ENV_VALUE_FLAGS = ("-u", "-C", "-S", "--unset", "--chdir")
+
+
+def _short_option_consumes_next(token: str, value_flags: Tuple[str, ...]) -> bool:
+    """Whether a short option token (including clusters like `-nu`) takes the next argv item."""
+    if not token.startswith("-") or token.startswith("--"):
+        return False
+    flags = token[1:]
+    for pos, ch in enumerate(flags):
+        if ("-" + ch) in value_flags:
+            return pos == len(flags) - 1
+    return False
+
+
+def _env_split_string_value(tokens: List[str], index: int) -> Optional[Tuple[str, int]]:
+    """Return `(value, next_index)` when tokens[index] is env's `-S`/`--split-string`."""
+    token = tokens[index]
+    if token == "--split-string":
+        if index + 1 < len(tokens):
+            return tokens[index + 1], index + 2
+        return "", index + 1
+    if token.startswith("--split-string="):
+        return token.split("=", 1)[1], index + 1
+    if not token.startswith("-") or token.startswith("--"):
+        return None
+    flags = token[1:]
+    for pos, ch in enumerate(flags):
+        if ch == "S":
+            attached = flags[pos + 1 :]
+            if attached:
+                return attached, index + 1
+            if index + 1 < len(tokens):
+                return tokens[index + 1], index + 2
+            return "", index + 1
+        if ("-" + ch) in ENV_VALUE_FLAGS:
+            return None
+    return None
+
+
+def _split_env_string(value: str, env_values: dict) -> Optional[List[str]]:
+    """Static GNU env `-S` tokenization; return None when expansion/quoting is uncertain."""
+    out: List[str] = []
+    current: List[str] = []
+    in_token = False
+    quote: Optional[str] = None
+    i = 0
+    n = len(value)
+    simple = {
+        "a": "\a",
+        "b": "\b",
+        "e": "\x1b",
+        "f": "\f",
+        "n": "\n",
+        "r": "\r",
+        "t": "\t",
+        "v": "\v",
+        "\\": "\\",
+        "_": " ",
+    }
+    while i < n:
+        ch = value[i]
+        if quote is None and ch.isspace():
+            if in_token:
+                out.append("".join(current))
+                current = []
+                in_token = False
+            i += 1
+            continue
+        in_token = True
+        if ch == "\\":
+            if i + 1 >= n:
+                return None
+            nxt = value[i + 1]
+            if nxt == "c":
+                break
+            if nxt == "x" and i + 3 < n:
+                digits = value[i + 2 : i + 4]
+                if re.fullmatch(r"[0-9A-Fa-f]{2}", digits):
+                    current.append(chr(int(digits, 16)))
+                    i += 4
+                    continue
+            if nxt in "01234567":
+                end = i + 1
+                while end < n and end < i + 4 and value[end] in "01234567":
+                    end += 1
+                current.append(chr(int(value[i + 1 : end], 8)))
+                i = end
+                continue
+            if nxt in "uU":
+                width = 4 if nxt == "u" else 8
+                digits = value[i + 2 : i + 2 + width]
+                if len(digits) == width and re.fullmatch(r"[0-9A-Fa-f]+", digits):
+                    try:
+                        current.append(chr(int(digits, 16)))
+                    except ValueError:
+                        return None
+                    i += 2 + width
+                    continue
+            if nxt in simple:
+                current.append(simple[nxt])
+            else:
+                current.append(nxt)
+            i += 2
+            continue
+        if ch in "'\"":
+            if quote == ch:
+                quote = None
+                i += 1
+                continue
+            if quote is None:
+                quote = ch
+                i += 1
+                continue
+            current.append(ch)
+            i += 1
+            continue
+        if value.startswith("${", i):
+            close = value.find("}", i + 2)
+            if close < 0:
+                return None
+            name = value[i + 2 : close]
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+                return None
+            if name not in env_values:
+                return None
+            current.append(env_values[name])
+            i = close + 1
+            continue
+        if ch == "$":
+            return None
+        current.append(ch)
+        i += 1
+    if quote is not None:
+        return None
+    if in_token:
+        out.append("".join(current))
+    return out
 GIT_VALUE_OPTS = ("--git-dir", "--work-tree", "--namespace", "--super-prefix")
 # `git commit` options whose value is not a pathspec; the value must not trigger the worktree scan.
 COMMIT_VALUE_OPTS = (
@@ -280,8 +439,30 @@ COMMIT_VALUE_OPTS = (
 )
 
 SENSITIVE_DIR_RE = re.compile(
-    r"(?:~|\$\{?HOME\}?|/Users/[^/\s\"']+|/home/[^/\s\"']+)/\."
-    r"(?:ssh|aws|gnupg|netrc|docker|kube|git-credentials|npmrc|pypirc|config/(?:gh|gcloud))(?:/|\b|\s|$)"
+    r"(?<![\w.-])(?:"
+    r"(?:~[^/\s\"']*|\$\{?HOME\}?|/Users/[^/\s\"']+|/home/[^/\s\"']+)/"
+    r"\."
+    r"(?:ssh|aws|gnupg|netrc|docker|kube|git-credentials|npmrc|pypirc|config/(?:gh|gcloud))"
+    r"(?:/|\b|\s|$)"
+    r"|(?:\.{1,2}/)*\."
+    r"(?:ssh|aws|gnupg|netrc|docker|kube|git-credentials|npmrc|pypirc|config/(?:gh|gcloud))"
+    r"/)",
+    re.IGNORECASE,
+)
+CREDENTIAL_DIR_NAMES = {
+    ".ssh",
+    ".aws",
+    ".gnupg",
+    ".netrc",
+    ".docker",
+    ".kube",
+    ".git-credentials",
+    ".npmrc",
+    ".pypirc",
+}
+CREDENTIAL_DIR_LITERAL_RE = re.compile(
+    r"""(['"])(?:[^'"\n]*/)?\.(?:ssh|aws|gnupg|netrc|docker|kube|git-credentials|npmrc|pypirc|config/(?:gh|gcloud))\1""",
+    re.IGNORECASE,
 )
 
 # 内联脚本（`python -c` / `node -e`）只做字面量预筛：参数里直接出现 `.env` 文件或敏感
@@ -338,7 +519,7 @@ RM_ALLOW_CONFIG = "~/.config/agent-hooks/allow.json"
 AUDIT_LOG = "~/.cache/agent-hooks/audit.jsonl"
 AUDIT_COMMAND_LIMIT = 300
 # 预算扩口是设计上的“必须用户授权”，任何豁免写法（包括 `*`）都不能绕过它。
-EXEMPT_PROTECTED_RULES = ("budget.ledger_extend",)
+EXEMPT_PROTECTED_RULES = ("budget.ledger_extend", "wrapper.env_split_unparsed")
 # 命令自己能改写 HOME / 换用户执行时，`~` 展开成什么不可静态确定（如 `HOME=/x rm -rf ~/y`）。
 HOME_SHADOW_RES = (
     re.compile(r"(?:^|[\s;&|(])HOME="),
@@ -356,8 +537,98 @@ QUOTED_TILDE_RE = re.compile(r"""['"\\]~(?=/|[\s;|&'"]|$)""")
 GIT_WHOLE_TREE_PATHS = {".", "./"}
 
 # 允许紧贴命令词的无空格写法（`ls</dev/null`），但仍排除 `>&` / `&>` 这类输出重定向。
-STDIN_REDIRECTION_RE = re.compile(r"0?<(?:&-|\s*[^\s<(&>])|<<<?")
-SHORT_OPT_WITH_C_RE = re.compile(r"-[A-Za-z]*c[A-Za-z]*")
+STDIN_REDIRECTION_RE = re.compile(r"0?<(?:&-|\s*[^\s<(&>])|0?<>|<<<?")
+
+
+def _scan_ansi_c_quote_end(text: str, start: int) -> int:
+    """从 `$'` 之后位置 `start` 扫描到配对未转义 `'` 之后；未闭合时返回 `len(text)`。"""
+    n = len(text)
+    j = start
+    while j < n:
+        if text[j] == "\\":
+            j = min(j + 2, n)
+            continue
+        if text[j] == "'":
+            return j + 1
+        j += 1
+    return n
+
+
+def _scan_backtick_end(text: str, start: int) -> Tuple[int, bool]:
+    """从起始反引号之后位置 `start` 扫描到未转义配对反引号之后，返回 `(end, closed)`。"""
+    n = len(text)
+    j = start
+    while j < n:
+        if text[j] == "\\":
+            j = min(j + 2, n)
+            continue
+        if text[j] == "`":
+            return j + 1, True
+        j += 1
+    return n, False
+
+
+def _scan_balanced(
+    text: str, start: int, opener: str = "(", closer: str = ")"
+) -> Tuple[int, bool]:
+    """从 `opener` 之后位置 `start` 扫描到配对 `closer` 之后，返回 `(end, closed)`。
+
+    正确处理：反斜杠转义、`$'...'` ANSI-C 引号、`'...'` 单引号、`"..."` 双引号
+    （含其内嵌套 `$(...)` 与反引号）、反引号、引号外 `#` 注释（至换行）、以及嵌套 `opener`/`closer`。
+    当 `opener != "("` 时，也会完整跳过内部的 `$(...)`/`<(...)`/`>(...)` 与普通 `(...)` 子句，
+    避免其中字符误配 `closer`。
+    """
+    n = len(text)
+    j = start
+    depth = 1
+    while j < n and depth > 0:
+        ch = text[j]
+        if ch == "\\":
+            j = min(j + 2, n)
+            continue
+        if text.startswith("$'", j):
+            j = _scan_ansi_c_quote_end(text, j + 2)
+            continue
+        if ch == "'":
+            k = text.find("'", j + 1)
+            j = n if k == -1 else k + 1
+            continue
+        if ch == '"':
+            j += 1
+            while j < n and text[j] != '"':
+                if text[j] == "\\":
+                    j = min(j + 2, n)
+                    continue
+                if text.startswith("$(", j):
+                    j, _ = _scan_balanced(text, j + 2, "(", ")")
+                    continue
+                if text[j] == "`":
+                    j, _ = _scan_backtick_end(text, j + 1)
+                    continue
+                j += 1
+            j = min(j + 1, n)
+            continue
+        if ch == "`":
+            j, _ = _scan_backtick_end(text, j + 1)
+            continue
+        if ch == "#" and (j == start or text[j - 1].isspace() or text[j - 1] in ";|&("):
+            nl = text.find("\n", j)
+            j = n if nl == -1 else nl + 1
+            continue
+        if opener != "(" and (
+            text.startswith("$(", j) or (ch in "<>" and text.startswith("(", j + 1))
+        ):
+            j, _ = _scan_balanced(text, j + 2, "(", ")")
+            continue
+        if opener != "(" and ch == "(":
+            j, _ = _scan_balanced(text, j + 1, "(", ")")
+            continue
+        if ch == opener:
+            depth += 1
+        elif ch == closer:
+            depth -= 1
+        j += 1
+    return j, depth == 0
 
 
 def _heredoc_starts(line: str) -> List[Tuple[str, bool]]:
@@ -373,6 +644,9 @@ def _heredoc_starts(line: str) -> List[Tuple[str, bool]]:
         ch = line[i]
         if ch == "\\":
             i += 2
+            continue
+        if line.startswith("$'", i):
+            i = _scan_ansi_c_quote_end(line, i + 2)
             continue
         if ch == "'":
             j = line.find("'", i + 1)
@@ -410,20 +684,25 @@ def _heredoc_starts(line: str) -> List[Tuple[str, bool]]:
     return found
 
 
-def _strip_heredoc_bodies(cmd: str) -> Tuple[str, List[str]]:
-    """移除 heredoc 正文，返回 (清理后的命令, 未加引号 heredoc 的正文)。
+def _strip_heredoc_bodies(cmd: str) -> Tuple[str, List[str], List[int]]:
+    """移除 heredoc 正文，返回 (清理后的命令, 未加引号 heredoc 的正文, 保留行在原文的起点)。
 
     正文本身不是命令，全部不留在返回的命令里；未加引号定界符的正文仍会做
     `$(...)` / 反引号替换，由调用方按隐藏命令评估，带引号定界符的正文直接丢弃。
     """
     lines = cmd.splitlines()
     if len(lines) <= 1:
-        return cmd, []
+        return cmd, [], [0] if cmd else []
     out: List[str] = []
+    line_starts: List[int] = []
     pending: List[Tuple[str, bool]] = []
     bodies: List[str] = []
     body: List[str] = []
-    for line in lines:
+    offset = 0
+    for raw in cmd.splitlines(keepends=True):
+        line = raw.splitlines()[0] if raw.splitlines() else ""
+        line_start = offset
+        offset += len(raw)
         if pending:
             delimiter, quoted = pending[0]
             if line.strip() == delimiter:
@@ -435,11 +714,12 @@ def _strip_heredoc_bodies(cmd: str) -> Tuple[str, List[str]]:
             body.append(line)
             continue
         out.append(line)
+        line_starts.append(line_start)
         pending.extend(_heredoc_starts(line))
     # 未写结束定界符时 bash 仍把余下各行当正文执行其中的替换，不能整段丢弃。
     if pending and not pending[0][1] and body:
         bodies.append("\n".join(body))
-    return "\n".join(out), bodies
+    return "\n".join(out), bodies, line_starts
 
 
 def _strip_comments(text: str) -> str:
@@ -458,14 +738,28 @@ def _strip_comments(text: str) -> str:
             i += 1
             continue
         if in_dq:
-            result.append(ch)
             if ch == "\\" and i + 1 < n:
-                result.append(text[i + 1])
+                result.append(text[i : i + 2])
                 i += 2
+                continue
+            if text.startswith("$(", i):
+                end, _ = _scan_balanced(text, i + 2, "(", ")")
+                result.append(text[i:end])
+                i = end
                 continue
             if ch == '"':
                 in_dq = False
+            result.append(ch)
             i += 1
+            continue
+        if ch == "\\" and i + 1 < n:
+            result.append(text[i : i + 2])
+            i += 2
+            continue
+        if text.startswith("$'", i):
+            end = _scan_ansi_c_quote_end(text, i + 2)
+            result.append(text[i:end])
+            i = end
             continue
         if ch == "'":
             in_sq = True
@@ -477,45 +771,6 @@ def _strip_comments(text: str) -> str:
             continue
         result.append(ch)
         i += 1
-    return "".join(result)
-
-
-def _strip_comments_and_quotes(text: str) -> str:
-    """Remove single/double quoted literals and shell `#` comments outside quotes."""
-    result: List[str] = []
-    i = 0
-    n = len(text)
-    in_sq = False
-    in_dq = False
-    while i < n:
-        ch = text[i]
-        if in_sq:
-            if ch == "'":
-                in_sq = False
-                result.append(" ")
-            i += 1
-            continue
-        if in_dq:
-            if ch == "\\" and i + 1 < n:
-                i += 2
-                continue
-            if ch == '"':
-                in_dq = False
-                result.append(" ")
-            i += 1
-            continue
-        if ch == "'":
-            in_sq = True
-            i += 1
-        elif ch == '"':
-            in_dq = True
-            i += 1
-        elif ch == "#" and (i == 0 or text[i - 1].isspace() or text[i - 1] in ";|&"):
-            while i < n and text[i] != "\n":
-                i += 1
-        else:
-            result.append(ch)
-            i += 1
     return "".join(result)
 
 
@@ -532,10 +787,28 @@ def _strip_single_quotes(text: str) -> str:
                 out.append(text[i : i + 2])
                 i += 2
                 continue
+            if text.startswith("$(", i):
+                end, _ = _scan_balanced(text, i + 2, "(", ")")
+                out.append(text[i:end])
+                i = end
+                continue
             if ch == '"':
                 in_dq = False
             out.append(ch)
             i += 1
+            continue
+        if ch == "\\" and i + 1 < n:
+            out.append(text[i : i + 2])
+            i += 2
+            continue
+        if text.startswith("$'", i):
+            i = _scan_ansi_c_quote_end(text, i + 2)
+            out.append(" ")
+            continue
+        if text.startswith("$(", i) or (ch in "<>" and text.startswith("(", i + 1)):
+            end, _ = _scan_balanced(text, i + 2, "(", ")")
+            out.append(text[i:end])
+            i = end
             continue
         if ch == '"':
             in_dq = True
@@ -555,8 +828,51 @@ def _strip_single_quotes(text: str) -> str:
 
 
 def _mask_quotes(text: str) -> str:
-    """Replace quoted literals with `Q` so redirections inside them are not counted."""
-    return QUOTED_STR_RE.sub("Q", text)
+    """Replace quoted literals with `Q` so redirections inside them are not counted.
+
+    Single pass: `$'...'`, `'...'` and `"..."` spans become `Q`; inside double quotes
+    `$(...)` and closed backtick spans are skipped whole, so quotes nested in a
+    substitution cannot end the outer double quote early. Text outside quotes is kept.
+    """
+    out: List[str] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "\\" and i + 1 < n:
+            out.append(text[i : i + 2])
+            i += 2
+            continue
+        if text.startswith("$'", i):
+            i = _scan_ansi_c_quote_end(text, i + 2)
+            out.append("Q")
+            continue
+        if ch == "'":
+            k = text.find("'", i + 1)
+            i = n if k == -1 else k + 1
+            out.append("Q")
+            continue
+        if ch == '"':
+            j = i + 1
+            while j < n and text[j] != '"':
+                if text[j] == "\\":
+                    j = min(j + 2, n)
+                    continue
+                if text.startswith("$(", j):
+                    j, _ = _scan_balanced(text, j + 2, "(", ")")
+                    continue
+                if text[j] == "`":
+                    end_bt, closed_bt = _scan_backtick_end(text, j + 1)
+                    if closed_bt:
+                        j = end_bt
+                        continue
+                j += 1
+            i = min(j + 1, n)
+            out.append("Q")
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
 
 
 def _mask_substitutions(text: str, placeholder: str = "S") -> str:
@@ -573,43 +889,50 @@ def _mask_substitutions(text: str, placeholder: str = "S") -> str:
     i = 0
     n = len(text)
     while i < n:
-        if text[i] in "'\"":
-            quote = text[i]
+        if text[i] == "\\" and i + 1 < n:
+            out.append(text[i : i + 2])
+            i += 2
+            continue
+        if text.startswith("$'", i):
+            end = _scan_ansi_c_quote_end(text, i + 2)
+            out.append(text[i:end])
+            i = end
+            continue
+        if text[i] == "'":
+            k = text.find("'", i + 1)
+            end = n if k == -1 else k + 1
+            out.append(text[i:end])
+            i = end
+            continue
+        if text[i] == '"':
             j = i + 1
-            while j < n and text[j] != quote:
-                j += 2 if (quote == '"' and text[j] == "\\") else 1
-            j = min(j + 1, n)
-            out.append(text[i:j])
-            i = j
+            while j < n and text[j] != '"':
+                if text[j] == "\\":
+                    j = min(j + 2, n)
+                    continue
+                if text.startswith("$(", j):
+                    j, _ = _scan_balanced(text, j + 2, "(", ")")
+                    continue
+                if text[j] == "`":
+                    end_bt, closed_bt = _scan_backtick_end(text, j + 1)
+                    if closed_bt:
+                        j = end_bt
+                        continue
+                j += 1
+            end = min(j + 1, n)
+            out.append(text[i:end])
+            i = end
             continue
         if text.startswith("$(", i):
-            depth = 1
-            j = i + 2
-            while j < n and depth:
-                ch = text[j]
-                if ch == "\\":
-                    j += 2
-                    continue
-                if ch in "'\"":
-                    # 替换内部的引号内容不参与括号计数（`$(echo ")")` 算不对深度会截错）。
-                    k = j + 1
-                    while k < n and text[k] != ch:
-                        k += 2 if (ch == '"' and text[k] == "\\") else 1
-                    j = min(k + 1, n)
-                    continue
-                if ch == "(":
-                    depth += 1
-                elif ch == ")":
-                    depth -= 1
-                j += 1
+            end, _ = _scan_balanced(text, i + 2, "(", ")")
             out.append(placeholder)
-            i = j
+            i = end
             continue
         if text[i] == "`":
-            j = text.find("`", i + 1)
-            if j != -1:
+            end, closed = _scan_backtick_end(text, i + 1)
+            if closed:
                 out.append(placeholder)
-                i = j + 1
+                i = end
                 continue
         out.append(text[i])
         i += 1
@@ -622,28 +945,24 @@ def _iter_substitutions(text: str) -> List[str]:
     i = 0
     n = len(text)
     while i < n:
+        if text[i] == "\\":
+            i = min(i + 2, n)
+            continue
         if text.startswith("$(", i):
-            depth = 1
-            j = i + 2
-            while j < n and depth:
-                if text[j] == "(":
-                    depth += 1
-                elif text[j] == ")":
-                    depth -= 1
-                j += 1
-            inner = text[i + 2 : j - 1] if depth == 0 else text[i + 2 : j]
+            end, closed = _scan_balanced(text, i + 2, "(", ")")
+            inner = text[i + 2 : end - 1] if closed else text[i + 2 : end]
             if inner.strip():
                 found.append(inner)
-            i = j
+            i = end
             continue
         if text[i] == "`":
-            j = text.find("`", i + 1)
-            if j == -1:
+            end, closed = _scan_backtick_end(text, i + 1)
+            if not closed:
                 break
-            inner = text[i + 1 : j]
+            inner = text[i + 1 : end - 1]
             if inner.strip():
                 found.append(inner)
-            i = j + 1
+            i = end
             continue
         i += 1
     return found
@@ -664,10 +983,23 @@ def _iter_process_substitutions(text: str) -> List[str]:
             continue
         if in_dq:
             if ch == "\\":
-                i += 2
+                i = min(i + 2, n)
                 continue
-            in_dq = ch != '"'
+            if text.startswith("$(", i):
+                i, _ = _scan_balanced(text, i + 2, "(", ")")
+                continue
+            if ch == '"':
+                in_dq = False
             i += 1
+            continue
+        if ch == "\\":
+            i = min(i + 2, n)
+            continue
+        if text.startswith("$'", i):
+            i = _scan_ansi_c_quote_end(text, i + 2)
+            continue
+        if text.startswith("$(", i):
+            i, _ = _scan_balanced(text, i + 2, "(", ")")
             continue
         if ch == "'":
             in_sq = True
@@ -678,18 +1010,11 @@ def _iter_process_substitutions(text: str) -> List[str]:
             i += 1
             continue
         if ch in "<>" and text.startswith("(", i + 1):
-            depth = 1
-            j = i + 2
-            while j < n and depth:
-                if text[j] == "(":
-                    depth += 1
-                elif text[j] == ")":
-                    depth -= 1
-                j += 1
-            inner = text[i + 2 : j - 1] if depth == 0 else text[i + 2 : j]
+            end, closed = _scan_balanced(text, i + 2, "(", ")")
+            inner = text[i + 2 : end - 1] if closed else text[i + 2 : end]
             if inner.strip():
                 found.append(inner)
-            i = j
+            i = end
             continue
         i += 1
     return found
@@ -806,7 +1131,7 @@ def _pipe_redirect_label(seg: str) -> str:
     if not STDIN_DEVNULL_RE.search(_mask_substitutions(_mask_quotes(cleaned))):
         return ""
     tokens = _tokenize(cleaned)
-    seg_base, _, _, _ = _unwrap_prefixes(tokens)
+    seg_base, _, _, _, _ = _unwrap_prefixes(tokens)
     if seg_base in STDIN_FILTER_CMDS:
         return seg_base
     return next((b for b in map(os.path.basename, tokens) if b == "xargs"), "")
@@ -877,15 +1202,395 @@ def _drop_late_stage_redirect(stmt: str) -> str:
     return "".join(pieces)
 
 
+# 控制关键字/取反/`time` 前缀（`time -p` 可选）；其后紧跟的 `(...)` 是命令位置上的子 shell 组。
+GROUP_PREFIX_RE = re.compile(
+    r"(?:(?:if|then|elif|else|while|until|do|!)\s+|time(?:\s+-p)?\s+)"
+)
+# 仅由控制前缀 token 组成的整段（token 之间必须有空白，避免 `ifwhile` 这类命令名被拆成两个关键字）。
+CONTROL_PREFIX_TOKEN = r"(?:if|then|elif|else|while|until|do|!|time(?:\s+-p)?)"
+CONTROL_PREFIX_ONLY_RE = re.compile(
+    rf"{CONTROL_PREFIX_TOKEN}(?:\s+{CONTROL_PREFIX_TOKEN})*"
+)
+# 数组赋值尾巴：最后空白分隔的 token 必须是合法赋值名（`arr=`/`arr+=`，允许 `declare -a arr=`）。
+ARRAY_ASSIGN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")
+
+
+def _pipeline_stage(buf: List[str]) -> str:
+    """buf 中最后一个 `|` 之后的文本（语句按 `;` 切分时 `|` 仍是 pipeline stage 边界）。"""
+    raw = "".join(buf)
+    return raw[raw.rfind("|") + 1 :]
+
+
+def _strip_group_prefixes(text: str) -> str:
+    """剥掉行首一个或多个控制前缀 token（`if`/`then`/…/`!`/`time [-p]`），返回剩余文本。"""
+    rest = text.lstrip()
+    while rest:
+        match = GROUP_PREFIX_RE.match(rest)
+        if match is None:
+            break
+        rest = rest[match.end() :].lstrip()
+    return rest
+
+
+def _case_suffix_is_prefixes(rest: str) -> bool:
+    """最后一个引号外 `)` 之后的文本是否只由控制前缀 token 组成（空后缀也算）。
+
+    覆盖 `case x in x) (...)` 以及 `case x in x) ! (...)` / `case x in x) time -p (...)`。
+    引号、替换（`$(...)` / 反引号）与反斜杠转义内的 `)` 都不算 case 标签边界。
+    """
+    masked = _mask_substitutions(_mask_quotes(rest))
+    # `\)` 是字面量右括号；把它和反斜杠一起抹掉，避免被 rfind 当成 case 标签。
+    masked = re.sub(r"\\.", "  ", masked)
+    pos = masked.rfind(")")
+    if pos < 0:
+        return False
+    suffix = masked[pos + 1 :]
+    return not suffix.strip() or _strip_group_prefixes(suffix) == ""
+
+
+_CASE_HEADER_RE = re.compile(r"case(?=\s|$)")
+
+
+def _case_in_end(text: str, start: int) -> Optional[int]:
+    """`case <词> in` 的 `in` 关键字结束位置；支持 `in(` 这种无空格粘连。"""
+    if not text.startswith("in", start):
+        return None
+    end = start + 2
+    if end < len(text) and not (text[end].isspace() or text[end] == "("):
+        return None
+    return end
+
+
+def _skip_bracket_expr(text: str, start: int) -> int:
+    """跳过从 `start` 开始的 shell 方括号表达式，返回 `]` 之后；未闭合退回 start+1。"""
+    n = len(text)
+    i = start + 1
+    if i < n and text[i] in "!^":
+        i += 1
+    if i < n and text[i] == "]":
+        i += 1
+    while i < n:
+        ch = text[i]
+        if ch == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if ch == "]":
+            return i + 1
+        i += 1
+    return start + 1
+
+
+def _skip_shell_word(text: str, start: int) -> int:
+    """扫描一个 shell 词到引号/转义/替换之外的首个空白，返回词尾位置。"""
+    n = len(text)
+    i = start
+    while i < n and not text[i].isspace():
+        ch = text[i]
+        if ch == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if text.startswith("$'", i):
+            i = _scan_ansi_c_quote_end(text, i + 2)
+            continue
+        if ch == "'":
+            k = text.find("'", i + 1)
+            i = n if k == -1 else k + 1
+            continue
+        if ch == '"':
+            i += 1
+            while i < n and text[i] != '"':
+                if text[i] == "\\":
+                    i = min(i + 2, n)
+                    continue
+                if text.startswith("$(", i):
+                    i, _ = _scan_balanced(text, i + 2, "(", ")")
+                    continue
+                if text.startswith("${", i):
+                    i, _ = _scan_balanced(text, i + 2, "{", "}")
+                    continue
+                if text[i] == "`":
+                    end_bt, closed = _scan_backtick_end(text, i + 1)
+                    i = end_bt if closed else i + 1
+                    continue
+                i += 1
+            i = min(i + 1, n)
+            continue
+        if text.startswith("$(", i):
+            i, _ = _scan_balanced(text, i + 2, "(", ")")
+            continue
+        if text.startswith("${", i):
+            i, _ = _scan_balanced(text, i + 2, "{", "}")
+            continue
+        if ch in "<>" and text.startswith("(", i + 1):
+            i, _ = _scan_balanced(text, i + 2, "(", ")")
+            continue
+        if ch == "`":
+            end_bt, closed = _scan_backtick_end(text, i + 1)
+            if closed:
+                i = end_bt
+                continue
+        if ch == "[":
+            end = _skip_bracket_expr(text, i)
+            if end > i + 1:
+                i = end
+                continue
+        if ch == "(":
+            end, closed = _scan_balanced(text, i + 1, "(", ")")
+            if closed:
+                i = end
+                continue
+        i += 1
+    return i
+
+
+def _case_label_end(text: str, *, leading_paren: bool = False) -> Optional[int]:
+    """返回 case 模式标签顶层闭合 `)` 之后的位置；跳过引号/转义/替换/extglob 内括号。"""
+    n = len(text)
+    i = 0
+    depth = 0
+    if leading_paren:
+        while i < n and text[i].isspace():
+            i += 1
+        if i < n and text[i] == "(":
+            i += 1
+    while i < n:
+        ch = text[i]
+        if ch == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if text.startswith("$'", i):
+            i = _scan_ansi_c_quote_end(text, i + 2)
+            continue
+        if ch == "'":
+            k = text.find("'", i + 1)
+            i = n if k == -1 else k + 1
+            continue
+        if ch == '"':
+            i += 1
+            while i < n and text[i] != '"':
+                if text[i] == "\\":
+                    i = min(i + 2, n)
+                    continue
+                if text.startswith("$(", i):
+                    i, _ = _scan_balanced(text, i + 2, "(", ")")
+                    continue
+                if text.startswith("${", i):
+                    i, _ = _scan_balanced(text, i + 2, "{", "}")
+                    continue
+                if text[i] == "`":
+                    end_bt, closed = _scan_backtick_end(text, i + 1)
+                    i = end_bt if closed else i + 1
+                    continue
+                i += 1
+            i = min(i + 1, n)
+            continue
+        if text.startswith("$(", i):
+            i, _ = _scan_balanced(text, i + 2, "(", ")")
+            continue
+        if text.startswith("${", i):
+            i, _ = _scan_balanced(text, i + 2, "{", "}")
+            continue
+        if ch in "<>" and text.startswith("(", i + 1):
+            i, _ = _scan_balanced(text, i + 2, "(", ")")
+            continue
+        if ch == "`":
+            end_bt, closed = _scan_backtick_end(text, i + 1)
+            if closed:
+                i = end_bt
+                continue
+        if ch == "[":
+            end = _skip_bracket_expr(text, i)
+            if end > i + 1:
+                i = end
+                continue
+        if ch == "(":
+            depth += 1
+            i += 1
+            continue
+        if ch == ")":
+            if depth > 0:
+                depth -= 1
+                i += 1
+                continue
+            return i + 1
+        i += 1
+    return None
+
+
+def _strip_case_label_prefix(
+    text: str, *, leading_paren: bool = False
+) -> Optional[Tuple[str, str]]:
+    """按 case 语法从语句首部剥掉 case 头或分支标签，返回 (去掉的部分, 余下部分)。"""
+    stripped = text.lstrip()
+    lead = len(text) - len(stripped)
+    if _CASE_HEADER_RE.match(stripped):
+        i = len("case")
+        while i < len(stripped) and stripped[i].isspace():
+            i += 1
+        i = _skip_shell_word(stripped, i)
+        while i < len(stripped) and stripped[i].isspace():
+            i += 1
+        in_end = _case_in_end(stripped, i)
+        if in_end is None:
+            return None
+        i = in_end
+        end = _case_label_end(stripped[i:], leading_paren=True)
+        if end is None:
+            return None
+        cut = lead + i + end
+        return text[:cut], text[cut:]
+    end = _case_label_end(text, leading_paren=leading_paren)
+    if end is None:
+        return None
+    return text[:end], text[end:]
+
+
+def _group_position(buf: List[str], allow_array: bool = True) -> bool:
+    """`(` 是否位于可识别的命令分组位置（只检查当前 pipeline stage：最后一个 `|` 之后）。
+
+    是的位置：stage 开头、控制前缀 token 序列之后、数组赋值 `name=(`/`name+=(` 的最后一个
+    空白分隔 token（`declare -a arr=(` 亦可，仅 allow_array 时）或 case 模式标签 `pattern)`
+    （其后可再跟 `!`/`time [-p]` 等控制前缀）之后（引号内不算）。其它上下文不整组跳过，
+    让组内分隔符照常切分检查。
+    """
+    raw = _pipeline_stage(buf)
+    stripped = raw.strip()
+    if not stripped:
+        return True
+    rest = _strip_group_prefixes(raw)
+    # `(` 之前只剩控制前缀（`time -p` 的 `-p` 与 `time` 之间可以是任意空白）时是命令位置。
+    if CONTROL_PREFIX_ONLY_RE.fullmatch(stripped):
+        return True
+    if _case_suffix_is_prefixes(rest):
+        return True
+    if allow_array and ARRAY_ASSIGN_RE.fullmatch(stripped.rsplit(None, 1)[-1]):
+        return True
+    return False
+
+
+COMPOUND_OPEN_RE = re.compile(r"^(?:if|while|until|for|select|case)(?=$|[\s(;&|])")
+COMPOUND_CLOSE_RE = re.compile(r"^(?:fi|done|esac)(?=$|[\s;&|])")
+COMPOUND_NEUTRAL_WORDS = {"then", "else", "do", "!", "time", "-p"}
+
+
+def _leading_compound_keywords(text: str, *, branch_label: bool = False) -> List[str]:
+    """语句开头连续的控制关键字（`if`/`while`/`then`/`do`/`fi`…），遇到第一个普通命令词即停。
+
+    `case <词> in <模式>)` 之后仍是命令位置：`a) while read …` 的 `while` 要计入，否则内层
+    `done`/`fi` 会被错配给外层 `case`，`esac < file` 的重定向也传不到内层条件位。
+    """
+    raw = _strip_comments(text)
+    if branch_label and not _CASE_HEADER_RE.match(raw.lstrip()):
+        split = _strip_case_label_prefix(raw, leading_paren=True)
+        if split is not None:
+            raw = split[1]
+    masked = _mask_substitutions(_mask_quotes(raw)).strip()
+    n = len(masked)
+    keywords: List[str] = []
+    index = 0
+    while index < n:
+        while index < n and masked[index].isspace():
+            index += 1
+        if index >= n:
+            break
+        word_end = _skip_shell_word(masked, index)
+        word = masked[index:word_end]
+        index = word_end
+        if COMPOUND_OPEN_RE.match(word) or COMPOUND_CLOSE_RE.match(word):
+            keywords.append(word)
+            if COMPOUND_OPEN_RE.match(word) and word.startswith("case"):
+                while index < n and masked[index].isspace():
+                    index += 1
+                index = _skip_shell_word(masked, index)
+                while index < n and masked[index].isspace():
+                    index += 1
+                in_end = _case_in_end(masked, index)
+                if in_end is None:
+                    break
+                index = in_end
+                end = _case_label_end(masked[index:], leading_paren=True)
+                if end is None:
+                    break
+                index += end
+            continue
+        if word in COMPOUND_NEUTRAL_WORDS:
+            continue
+        break
+    return keywords
+
+
+def _statement_compound_delta(stmt: str, *, branch_label: bool = False) -> Tuple[int, int]:
+    """语句开头的控制关键字带来的（开启数, 收尾数）。"""
+    openers = closers = 0
+    for word in _leading_compound_keywords(stmt, branch_label=branch_label):
+        if COMPOUND_OPEN_RE.match(word):
+            openers += 1
+        else:
+            closers += 1
+    return openers, closers
+
+
+def _compound_structure(statements: List[str]):
+    """按语句配对复合命令。
+
+    返回 `(deltas, closers_by_opener, open_at)`：每条语句的（开启数, 收尾数）、每个开启语句
+    对应的收尾语句列表，以及处理该语句之前仍未收尾的开启语句。
+    """
+    stack: List[Tuple[int, bool]] = []
+    deltas: List[Tuple[int, int]] = []
+    closers_by_opener: Dict[int, List[int]] = {}
+    open_at: Dict[int, Tuple[int, ...]] = {}
+    in_case_at: Dict[int, bool] = {}
+    for index, stmt in enumerate(statements):
+        open_at[index] = tuple(opener for opener, _ in stack)
+        in_case = any(is_case for _, is_case in stack)
+        in_case_at[index] = in_case
+        openers, closers = _statement_compound_delta(stmt, branch_label=in_case)
+        deltas.append((openers, closers))
+        keywords = _leading_compound_keywords(stmt, branch_label=in_case)
+        open_words = [word for word in keywords if COMPOUND_OPEN_RE.match(word)]
+        for word in open_words:
+            stack.append((index, word.startswith("case")))
+        for _ in range(closers):
+            if stack:
+                opener, _kind = stack.pop()
+                closers_by_opener.setdefault(opener, []).append(index)
+    return deltas, closers_by_opener, open_at, in_case_at
+
+
+def _compound_provides_stdin(statements: List[str], start: int, structure) -> bool:
+    """条件组所属复合命令**及其外层复合命令**的收尾语句上是否有输入重定向。
+
+    条件位命令（`while ...; done < file` 的 `read`）读的是这条复合命令的 stdin，不该再要求
+    各自封闭；外层 `while :; do … done < file` 同样把 stdin 传给了内层条件位。
+    无关的后续兄弟复合命令（另一条 `if … fi < /dev/null`）不能替它豁免。
+    """
+    deltas, closers_by_opener, open_at = structure[:3]
+    chain = list(open_at.get(start, ())) + [start] * deltas[start][0]
+    for opener in chain:
+        for closer in closers_by_opener.get(opener, []):
+            text = _strip_comments(statements[closer]).strip()
+            stages = _split_outside_quotes(text, ("|",))
+            head = stages[0] if stages else ""
+            if STDIN_REDIRECTION_RE.search(_mask_substitutions(_mask_quotes(head))):
+                return True
+    return False
+
+
 def _split_outside_quotes(text: str, seps: Tuple[str, ...]) -> List[str]:
-    """Split `text` on separators in `seps` outside quotes, ignoring `2>&1` / `>&2` / `&>`."""
+    """Split `text` on separators in `seps` outside quotes, ignoring `2>&1` / `>&2` / `&>`.
+
+    Closed quotes, ANSI-C quotes, substitutions and balanced groups at recognized command
+    positions (`_group_position`) are skipped as a unit; an unclosed group/substitution or
+    a group at an unrecognized position is left to character-by-character scanning so it
+    cannot swallow a later separator/command.
+    """
     parts: List[str] = []
     buf: List[str] = []
     i = 0
     n = len(text)
     in_sq = False
     in_dq = False
-    depth = 0
     ordered_seps = sorted(seps, key=len, reverse=True)
 
     while i < n:
@@ -897,14 +1602,37 @@ def _split_outside_quotes(text: str, seps: Tuple[str, ...]) -> List[str]:
             i += 1
             continue
         if in_dq:
-            buf.append(ch)
             if ch == "\\" and i + 1 < n:
-                buf.append(text[i + 1])
+                buf.append(text[i : i + 2])
                 i += 2
                 continue
+            if text.startswith("$(", i):
+                end, closed = _scan_balanced(text, i + 2, "(", ")")
+                if closed:
+                    buf.append(text[i:end])
+                    i = end
+                    continue
+            if ch == "`":
+                end, closed = _scan_backtick_end(text, i + 1)
+                if closed:
+                    buf.append(text[i:end])
+                    i = end
+                    continue
+            buf.append(ch)
             if ch == '"':
                 in_dq = False
             i += 1
+            continue
+
+        # 引号外：先处理反斜杠转义（使 `\'`、`\"`、`\$'`、`\(` 均为字面量）
+        if ch == "\\" and i + 1 < n:
+            buf.append(text[i : i + 2])
+            i += 2
+            continue
+        if text.startswith("$'", i):
+            end = _scan_ansi_c_quote_end(text, i + 2)
+            buf.append(text[i:end])
+            i = end
             continue
         if ch == "'":
             in_sq = True
@@ -916,28 +1644,66 @@ def _split_outside_quotes(text: str, seps: Tuple[str, ...]) -> List[str]:
             buf.append(ch)
             i += 1
             continue
-
+        if text.startswith("$(", i) or (ch in "<>" and text.startswith("(", i + 1)):
+            end, closed = _scan_balanced(text, i + 2, "(", ")")
+            if closed:
+                buf.append(text[i:end])
+                i = end
+                continue
+        if text.startswith("${", i):
+            end, closed = _scan_balanced(text, i + 2, "{", "}")
+            if closed:
+                buf.append(text[i:end])
+                i = end
+                continue
+        if ch == "[":
+            end = _skip_bracket_expr(text, i)
+            if end > i + 1:
+                buf.append(text[i:end])
+                i = end
+                continue
         # Do not treat `2>&1` / `&>` / `3<&0` as a statement separator.
         if text[i : i + 2] in ("<&", ">&", "&>"):
             buf.append(text[i : i + 2])
             i += 2
             continue
-
-        if ch == "\\" and i + 1 < n:
-            # 转义字符（`\(`、`\;`）是字面量，不参与括号计数也不当分隔符。
-            buf.append(text[i : i + 2])
-            i += 2
-            continue
-
-        if ch in "()":
-            # 括号分组内部不按 seps 拆分，整组交给 _unwrap_group 递归处理。
-            depth = depth + 1 if ch == "(" else max(depth - 1, 0)
-            buf.append(ch)
-            i += 1
-            continue
+        if ch == "`":
+            end, closed = _scan_backtick_end(text, i + 1)
+            if closed:
+                buf.append(text[i:end])
+                i = end
+                continue
+        if ch == "(":
+            if (
+                text.startswith("((", i)
+                and _strip_group_prefixes(_pipeline_stage(buf)).strip() == "for"
+            ):
+                # C 风格 `for ((init; cond; step))` 的算术头整体跳过（不放开普通 `for (...)`）。
+                end, closed = _scan_balanced(text, i + 1, "(", ")")
+                if closed:
+                    buf.append(text[i:end])
+                    i = end
+                    continue
+            end, closed = _scan_balanced(text, i + 1, "(", ")")
+            if closed and _group_position(buf):
+                buf.append(text[i:end])
+                i = end
+                continue
+        if (
+            ch == "{"
+            and (i == 0 or text[i - 1].isspace() or text[i - 1] in ";|&(")
+            and i + 1 < n
+            and text[i + 1].isspace()
+            and not "".join(buf).strip()
+        ):
+            end, closed = _scan_balanced(text, i + 1, "{", "}")
+            if closed:
+                buf.append(text[i:end])
+                i = end
+                continue
 
         matched_sep = None
-        for sep in (ordered_seps if depth == 0 else ()):
+        for sep in ordered_seps:
             if text.startswith(sep, i):
                 # Avoid splitting `|` when it's `||` if `||` is not in seps.
                 if sep == "|" and text.startswith("||", i):
@@ -957,6 +1723,118 @@ def _split_outside_quotes(text: str, seps: Tuple[str, ...]) -> List[str]:
     return [p for p in parts if p.strip()]
 
 
+def _decode_ansi_c_inner(inner: str) -> str:
+    """解码 `$'...'` 内的 ANSI-C 转义（只用于静态分词，不执行脚本）。"""
+    simple = {
+        "a": "\a",
+        "b": "\b",
+        "e": "\x1b",
+        "f": "\f",
+        "n": "\n",
+        "r": "\r",
+        "t": "\t",
+        "v": "\v",
+        "\\": "\\",
+        "'": "'",
+        '"': '"',
+        "?": "?",
+    }
+    out: List[str] = []
+    i = 0
+    n = len(inner)
+    while i < n:
+        ch = inner[i]
+        if ch != "\\":
+            out.append(ch)
+            i += 1
+            continue
+        if i + 1 >= n:
+            out.append("\\")
+            break
+        nxt = inner[i + 1]
+        if nxt in "\r\n":
+            i += 2
+            if nxt == "\r" and i < n and inner[i] == "\n":
+                i += 1
+            continue
+        if nxt == "x" and i + 3 < n:
+            digits = inner[i + 2 : i + 4]
+            if re.fullmatch(r"[0-9A-Fa-f]{2}", digits):
+                out.append(chr(int(digits, 16)))
+                i += 4
+                continue
+        if nxt in "01234567":
+            end = i + 1
+            while end < n and end < i + 4 and inner[end] in "01234567":
+                end += 1
+            out.append(chr(int(inner[i + 1 : end], 8)))
+            i = end
+            continue
+        if nxt in "uU":
+            width = 4 if nxt == "u" else 8
+            digits = inner[i + 2 : i + 2 + width]
+            if len(digits) == width and re.fullmatch(r"[0-9A-Fa-f]+", digits):
+                try:
+                    out.append(chr(int(digits, 16)))
+                except ValueError:
+                    out.append("\\" + nxt + digits)
+                i += 2 + width
+                continue
+        if nxt in simple:
+            out.append(simple[nxt])
+        else:
+            out.append(nxt)
+        i += 2
+    return "".join(out)
+
+
+def _replace_ansi_c_quotes(text: str) -> str:
+    """把引号外的 `$'...'` 替换为等价单 token 的 shell 引用文本，保持词边界不变。"""
+    out: List[str] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "\\" and i + 1 < n:
+            out.append(text[i : i + 2])
+            i += 2
+            continue
+        if ch == "'":
+            k = text.find("'", i + 1)
+            end = n if k == -1 else k + 1
+            out.append(text[i:end])
+            i = end
+            continue
+        if ch == '"':
+            start = i
+            i += 1
+            while i < n and text[i] != '"':
+                if text[i] == "\\":
+                    i = min(i + 2, n)
+                    continue
+                if text.startswith("$(", i):
+                    i, _ = _scan_balanced(text, i + 2, "(", ")")
+                    continue
+                if text[i] == "`":
+                    end_bt, closed = _scan_backtick_end(text, i + 1)
+                    i = end_bt if closed else i + 1
+                    continue
+                i += 1
+            i = min(i + 1, n)
+            out.append(text[start:i])
+            continue
+        if text.startswith("$'", i):
+            end = _scan_ansi_c_quote_end(text, i + 2)
+            closed = end > i + 2 and end <= n and text[end - 1] == "'"
+            inner = text[i + 2 : end - 1] if closed else text[i + 2 : end]
+            out.append(shlex.quote(_decode_ansi_c_inner(inner)))
+            i = end
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def _tokenize(segment: str) -> List[str]:
     """按 shell 规则分词；未加引号的 `$(...)` / 反引号先压成一个不含空白的占位。
 
@@ -964,40 +1842,189 @@ def _tokenize(segment: str) -> List[str]:
     被 `_unwrap_prefixes` 当成命令名，看不出它只是个赋值。代价是替换里的文本对参数级检查
     （如 `.env` 字面量）不可见：`cat $(echo .env)` 不再命中 `.env` 读取提示。
     """
+    segment = _replace_ansi_c_quotes(segment)
     try:
         return shlex.split(_mask_substitutions(segment, "$(_)"))
     except ValueError:
         return segment.split()
 
 
-def _unwrap_group(text: str) -> str:
-    """剥掉包住整条语句的 `( ... )` / `{ ... }` 外壳，保留其后原本的重定向等尾部。"""
+def _has_credential_path(text: str) -> bool:
+    """凭据目录是否出现为绝对/主目录/带子项路径，或 shell 参数中的裸相对目录组件。"""
+    if SENSITIVE_DIR_RE.search(text):
+        return True
+    for token in _tokenize(text):
+        candidates = [token]
+        if "=" in token:
+            candidates.append(token.split("=", 1)[1])
+        for candidate in candidates:
+            value = candidate.strip("\"'")
+            if "://" in value:
+                continue
+            parts = [part for part in value.split("/") if part not in ("", ".", "..")]
+            for position, part in enumerate(parts):
+                lowered = part.lower()
+                if lowered in CREDENTIAL_DIR_NAMES:
+                    return True
+                if any(
+                    lowered.startswith(name)
+                    and len(lowered) > len(name)
+                    and lowered[len(name)] in "*?["
+                    for name in CREDENTIAL_DIR_NAMES
+                ):
+                    return True
+                if (
+                    lowered == ".config"
+                    and position + 1 < len(parts)
+                ):
+                    nxt = parts[position + 1].lower()
+                    if nxt in ("gh", "gcloud") or any(
+                        nxt.startswith(name)
+                        and len(nxt) > len(name)
+                        and nxt[len(name)] in "*?["
+                        for name in ("gh", "gcloud")
+                    ):
+                        return True
+    return False
+
+
+def _scan_for_group(text: str, executable: bool) -> Optional[Tuple[int, int]]:
+    """在顶层（跳过引号/转义/替换/反引号）找第一个目标 `(` 及其配对结束位置（end 在 `)` 之后）。
+
+    executable=True 认可执行命令组（直接 `(`、控制前缀后、case 标签后），数组赋值 `name=(` 不算；
+    executable=False 只认数组赋值组。
+    """
+    n = len(text)
+    i = 0
+    while i < n:
+        ch = text[i]
+        if ch == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if text.startswith("$'", i):
+            i = _scan_ansi_c_quote_end(text, i + 2)
+            continue
+        if ch == "'":
+            k = text.find("'", i + 1)
+            i = n if k == -1 else k + 1
+            continue
+        if ch == '"':
+            i += 1
+            while i < n and text[i] != '"':
+                if text[i] == "\\":
+                    i = min(i + 2, n)
+                    continue
+                if text.startswith("$(", i):
+                    i, _ = _scan_balanced(text, i + 2, "(", ")")
+                    continue
+                if text[i] == "`":
+                    end_bt, closed_bt = _scan_backtick_end(text, i + 1)
+                    if closed_bt:
+                        i = end_bt
+                        continue
+                i += 1
+            i = min(i + 1, n)
+            continue
+        if ch == "`":
+            end_bt, closed_bt = _scan_backtick_end(text, i + 1)
+            if closed_bt:
+                i = end_bt
+                continue
+            i += 1
+            continue
+        if text.startswith("$(", i) or (ch in "<>" and text.startswith("(", i + 1)):
+            i, _ = _scan_balanced(text, i + 2, "(", ")")
+            continue
+        if ch == "(":
+            prefix = text[:i]
+            executable_here = _group_position([prefix], allow_array=False)
+            target = executable_here if executable else (
+                not executable_here and _group_position([prefix], allow_array=True)
+            )
+            if target:
+                end, closed = _scan_balanced(text, i + 1, "(", ")")
+                if closed:
+                    return i, end
+            i += 1
+            continue
+        i += 1
+    return None
+
+
+def _split_group(text: str) -> Optional[Tuple[str, str, str]]:
+    """找语句中位于可执行命令分组位置的 `( ... )`（或开头 `{ ... }`），返回 (head, 组内命令, 尾部)。
+
+    可执行位置：直接 `(`、控制前缀（`if`/`then`/`elif`/`else`/`while`/`until`/`do`/`!`/`time [-p]`）
+    后、case 模式标签（`case x in x) (...)` / 后续分支 ` y) (...)`）后；扫描跳过引号/转义/替换/
+    反引号。数组赋值 `name=(` 不是命令组（由 `_array_assignment_remainder` 当数据去掉，不递归）。
+    `head` 是 group 起点前的原始文本（`{ ... }` 开头时为空），由调用方扫描其中的替换与敏感路径。
+    """
     stripped = text.strip()
-    opener = stripped[:1]
-    if opener not in ("(", "{"):
-        return text
-    closer = ")" if opener == "(" else "}"
-    # 等长挖空引号内容，使下标与原文对齐，避免括号里的引号干扰配对。
-    masked = QUOTED_STR_RE.sub(lambda m: " " * len(m.group(0)), stripped)
-    depth = 0
-    for i, ch in enumerate(masked):
-        if ch == opener:
-            depth += 1
-        elif ch == closer:
-            depth -= 1
-            if depth == 0:
-                inner = stripped[1:i].strip().rstrip(";").strip()
-                return f"{inner} {stripped[i + 1 :]}".strip()
-    return text
+    if stripped.startswith("{"):
+        if len(stripped) > 1 and stripped[1].isspace():
+            end, closed = _scan_balanced(stripped, 1, "{", "}")
+            if closed:
+                inner = stripped[1 : end - 1].strip().rstrip(";").strip()
+                return "", inner, stripped[end:]
+        return None
+    span = _scan_for_group(stripped, executable=True)
+    if span is None:
+        return None
+    start, end = span
+    inner = stripped[start + 1 : end - 1].strip().rstrip(";").strip()
+    return stripped[:start], inner, stripped[end:]
 
 
-def _unwrap_prefixes(tokens: List[str]) -> Tuple[str, List[str], bool, bool]:
+def _array_assignment_remainder(text: str) -> Optional[str]:
+    """语句中有数组赋值组 `name=( ... )` 时，返回去掉数组内容的语句（`name=` + 组后尾部）。
+
+    数组内容只是数据，不递归为命令；去掉后仍按常规 token 规则检查其余部分（赋值名、尾部命令等）。
+    """
+    stripped = text.strip()
+    span = _scan_for_group(stripped, executable=False)
+    if span is None:
+        return None
+    start, end = span
+    return stripped[:start] + stripped[end:]
+
+
+def _unwrap_prefixes(
+    tokens: List[str],
+) -> Tuple[str, List[str], bool, bool, bool]:
     """Strip env assignments and wrappers; also report bare `env` (environment dump)."""
     i = 0
     has_timeout = False
     env_from = None
+    env_unparsed = False
+    env_values: dict = {}
     while i < len(tokens):
         tok = tokens[i]
+        compact_func = re.match(r"^[^\s;|&<>()]+\(\)\{", tok)
+        if compact_func:
+            rest = tok[compact_func.end() :]
+            if rest:
+                tokens[i] = rest
+            else:
+                i += 1
+            continue
+        compact_control = re.match(r"^(if|while|until|elif)\(", tok)
+        if compact_control:
+            rest = tok[compact_control.end() :]
+            if rest.endswith(")") and rest.count(")") > rest.count("("):
+                rest = rest[:-1]
+            if rest:
+                tokens[i] = rest
+            else:
+                i += 1
+            continue
+        if tok == "function":
+            # `function f { ... }` / `function f() { ... }` 的头部不是命令。
+            i += 1
+            if i < len(tokens):
+                i += 1
+                if i < len(tokens) and tokens[i] == "()":
+                    i += 1
+            continue
         # 子 shell `(cmd ...)`、花括号组 `{ cmd; }` 与取反 `! cmd` 的记号前缀不是命令名。
         stripped = tok.lstrip("({!}")
         if stripped != tok:
@@ -1005,6 +2032,18 @@ def _unwrap_prefixes(tokens: List[str]) -> Tuple[str, List[str], bool, bool]:
                 i += 1
                 continue
             tokens[i] = tok = stripped
+        if re.fullmatch(r"[^\s;|&<>()]+\(\)", tok) or tok == "()":
+            # 函数定义头 `f()` / `f ()`。
+            i += 1
+            continue
+        if (
+            i + 1 < len(tokens)
+            and tokens[i + 1] == "()"
+            and re.fullmatch(r"[^\s;|&<>()]+", tok)
+        ):
+            # `f () { ... }` 被 shlex 拆成名字与独立 `()` 两个 token。
+            i += 2
+            continue
         if REDIRECT_TOKEN_RE.fullmatch(tok):
             # 独立的重定向符：紧跟其后的 token 是重定向目标，不是命令。
             i += 2 if i + 1 < len(tokens) else 1
@@ -1012,7 +2051,13 @@ def _unwrap_prefixes(tokens: List[str]) -> Tuple[str, List[str], bool, bool]:
         if REDIRECT_PREFIX_RE.match(tok):
             i += 1
             continue
-        if "=" in tok and not tok.startswith("-") and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tok):
+        if "=" in tok and not tok.startswith("-") and re.match(r"^[A-Za-z_][A-Za-z0-9_]*\+?=", tok):
+            name, sep, value = tok.partition("=")
+            if name.endswith("+"):
+                name = name[:-1]
+                env_values[name] = env_values.get(name, "") + value
+            else:
+                env_values[name] = value
             i += 1
             continue
         base = os.path.basename(tok)
@@ -1030,26 +2075,118 @@ def _unwrap_prefixes(tokens: List[str]) -> Tuple[str, List[str], bool, bool]:
             continue
         if base in PREFIX_WRAPPERS:
             i += 1
+            if base == "command":
+                probe = i
+                while probe < len(tokens) and tokens[probe].startswith("-"):
+                    if (
+                        not tokens[probe].startswith("--")
+                        and ("v" in tokens[probe][1:] or "V" in tokens[probe][1:])
+                    ):
+                        # `command -v/-V name` 只查询命令是否存在/类型，不执行 name。
+                        return "", [], has_timeout, False, env_unparsed
+                    probe += 1
             while i < len(tokens) and tokens[i].startswith("-"):
                 value_flag = tokens[i].split("=", 1)[0]
-                if base == "sudo" and tokens[i] in SUDO_VALUE_FLAGS and i + 1 < len(tokens):
+                if base == "env":
+                    split = _env_split_string_value(tokens, i)
+                    if split is not None:
+                        split_value, next_i = split
+                        env_map = dict(os.environ)
+                        env_map.update(env_values)
+                        expanded = _split_env_string(split_value, env_map)
+                        if expanded is None:
+                            env_unparsed = True
+                            i = next_i
+                            continue
+                        tokens[i:next_i] = expanded
+                        continue
+                if (
+                    base == "sudo"
+                    and _short_option_consumes_next(tokens[i], SUDO_VALUE_FLAGS)
+                    and i + 1 < len(tokens)
+                ):
+                    i += 2
+                elif (
+                    base == "doas"
+                    and _short_option_consumes_next(tokens[i], DOAS_VALUE_FLAGS)
+                    and i + 1 < len(tokens)
+                ):
+                    i += 2
+                elif base == "stdbuf" and tokens[i] in STDBUF_VALUE_FLAGS and i + 1 < len(tokens):
                     i += 2
                 elif base == "nice" and tokens[i] == "-n" and i + 1 < len(tokens):
                     i += 2
-                elif base == "xargs" and tokens[i] in XARGS_VALUE_FLAGS and i + 1 < len(tokens):
+                elif (
+                    base == "xargs"
+                    and _short_option_consumes_next(tokens[i], XARGS_VALUE_FLAGS)
+                    and i + 1 < len(tokens)
+                ):
                     i += 2
-                elif base == "env" and value_flag in ENV_VALUE_FLAGS:
+                elif base == "env" and (
+                    value_flag in ENV_VALUE_FLAGS
+                    or _short_option_consumes_next(tokens[i], ENV_VALUE_FLAGS)
+                ):
                     i += 1 if "=" in tokens[i] or i + 1 >= len(tokens) else 2
                 else:
                     i += 1
             if base == "env":
                 env_from = i
             continue
-        if base in ("do", "then", "else", "elif"):
-            # 控制流关键字不是命令，真实命令在它后面。
+        if base in ("do", "then", "else", "elif", "if", "while", "until"):
+            # 控制流关键字不是命令；条件位 / then 后的真实命令在它后面。
             i += 1
             continue
-        return base, tokens[i + 1 :], has_timeout, False
+        if base in ("fi", "done", "esac"):
+            i += 1
+            continue
+        if base in ("for", "select"):
+            # `for/select <变量> in ...` 整段只是循环头，变量/词表不是命令。
+            return "", [], has_timeout, False, env_unparsed
+        if base == "case":
+            # `case <词> in <pat>) <命令>`：跳过主语和首个模式标签，命令仍要检查。
+            i += 1
+            while i < len(tokens) and tokens[i] != "in":
+                i += 1
+            if i >= len(tokens):
+                return "", [], has_timeout, False, env_unparsed
+            i += 1
+            while i < len(tokens):
+                token = tokens[i]
+                if token.startswith(")"):
+                    rest = token[1:]
+                    if rest:
+                        tokens[i] = rest
+                    else:
+                        i += 1
+                    break
+                if token.endswith(")"):
+                    i += 1
+                    break
+                close = token.find(")")
+                if close >= 0:
+                    if i + 1 < len(tokens) and tokens[i + 1].startswith(")"):
+                        i += 1
+                        continue
+                    rest = token[close + 1 :]
+                    tokens[i] = rest
+                    if rest:
+                        break
+                    i += 1
+                    break
+                i += 1
+            else:
+                return "", [], has_timeout, False, env_unparsed
+            continue
+        case_label = re.match(r"^[^()\s]+\)", tok)
+        if case_label and not tok.startswith("$("):
+            # 分支被 `;;` / 换行切开后的 `pat)` 标签。
+            rest = tok[case_label.end() :]
+            if rest:
+                tokens[i] = rest
+            else:
+                i += 1
+            continue
+        return base, tokens[i + 1 :], has_timeout, False, env_unparsed
     env_dump = False
     if env_from is not None:
         rest = tokens[env_from:]
@@ -1063,12 +2200,14 @@ def _unwrap_prefixes(tokens: List[str]) -> Tuple[str, List[str], bool, bool]:
             if REDIRECT_PREFIX_RE.match(token) or token.startswith("-"):
                 index += 1
                 continue
-            if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", token):
+            if re.match(r"^[A-Za-z_][A-Za-z0-9_]*\+?=", token):
                 index += 1
                 continue
             env_dump = False
             break
-    return "", [], has_timeout, env_dump
+    if env_unparsed:
+        return "", [], has_timeout, False, True
+    return "", [], has_timeout, env_dump, False
 
 
 def _shannon_entropy(value: str) -> float:
@@ -1167,10 +2306,30 @@ def _scan_git_commit_diff(cwd: str, args: List[str]) -> Optional[Decision]:
         diff_cmds.append(["git", "-C", target_cwd, "diff"])
 
     for dcmd in diff_cmds:
-        proc = subprocess.run(
-            dcmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=4, check=False
-        )
-        if proc.returncode == 0 and proc.stdout:
+        try:
+            proc = subprocess.run(
+                dcmd,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=4,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return _deny(
+                "无法完成 git 提交前的暂存变更密钥扫描（git 不可用或超时），已阻断。",
+                "git.commit_scan_failed",
+                "git",
+            )
+        if proc.returncode != 0:
+            return _deny(
+                f"无法完成 git 提交前的暂存变更密钥扫描（git diff 退出码 {proc.returncode}），已阻断。",
+                "git.commit_scan_failed",
+                "git",
+            )
+        if proc.stdout:
             added = "\n".join(
                 line[1:]
                 for line in proc.stdout.splitlines()
@@ -1271,12 +2430,8 @@ def _is_temp_subpath(resolved_path: str) -> bool:
     posix = resolved_path.replace(os.sep, "/")
     if RM_MACOS_TMP_RE.match(posix):
         return True
-    sys_tmp = tempfile.gettempdir()
-    roots = set(RM_TEMP_ROOTS)
-    for candidate in (sys_tmp, os.path.realpath(sys_tmp)):
-        if candidate and candidate != os.sep:
-            roots.add(candidate)
-    return any(_rel_subpath(resolved_path, r) is not None for r in roots)
+    # 不信任 TMPDIR 指向任意宽目录（HOME/cwd）；只认固定系统临时根与 macOS 固定模式。
+    return any(_rel_subpath(resolved_path, r) is not None for r in RM_TEMP_ROOTS)
 
 
 def _run_git_ro(repo_root: str, git_args: List[str]) -> Optional[subprocess.CompletedProcess[str]]:
@@ -1388,14 +2543,135 @@ def _confirm_exempt(rule_id: str) -> bool:
     return False
 
 
+def _audit_token_spans(text: str) -> List[Tuple[int, int]]:
+    """引号/转义感知的空白分词，返回原文 span（只替换 span，保持原分隔形态）。"""
+    spans: List[Tuple[int, int]] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        while i < n and text[i].isspace():
+            i += 1
+        if i >= n:
+            break
+        start = i
+        while i < n and not text[i].isspace():
+            ch = text[i]
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if text.startswith("$'", i):
+                i = _scan_ansi_c_quote_end(text, i + 2)
+                continue
+            if text.startswith("${", i):
+                i, _ = _scan_balanced(text, i + 2, "{", "}")
+                continue
+            if ch == "'":
+                k = text.find("'", i + 1)
+                i = n if k == -1 else k + 1
+                continue
+            if ch == '"':
+                i += 1
+                while i < n and text[i] != '"':
+                    if text[i] == "\\":
+                        i = min(i + 2, n)
+                        continue
+                    if text.startswith("$(", i):
+                        i, _ = _scan_balanced(text, i + 2, "(", ")")
+                        continue
+                    if text[i] == "`":
+                        end_bt, closed = _scan_backtick_end(text, i + 1)
+                        i = end_bt if closed else i + 1
+                        continue
+                    i += 1
+                i = min(i + 1, n)
+                continue
+            i += 1
+        spans.append((start, i))
+    return spans
+
+
+def _is_audit_pathlike(value: str) -> bool:
+    if not value or "://" in value:
+        return False
+    if value.startswith(("/", "./", "../", "~/", "~")):
+        return "/" in value
+    if "/" not in value:
+        return False
+    parts = [part for part in value.split("/") if part]
+    return len(parts) >= 2 and all(
+        re.fullmatch(r"[A-Za-z0-9_. -]+", part) for part in parts
+    )
+
+
+def _audit_path_is_sensitive(value: str) -> bool:
+    if len(value) >= 24 and _shannon_entropy(value) >= 4.5:
+        return True
+    shortish = 0
+    for part in value.split("/"):
+        if not part or PLACEHOLDER_VALUE_RE.match(part):
+            continue
+        entropy = _shannon_entropy(part)
+        if (len(part) >= 24 and entropy >= 3.5) or (
+            len(part) >= 12 and entropy >= 4.0
+        ):
+            return True
+        if len(part) >= 8 and entropy >= 3.0:
+            shortish += 1
+    return shortish >= 3
+
+
+def _audit_redact_path_text(value: str) -> str:
+    if _is_audit_pathlike(value):
+        if _audit_path_is_sensitive(value):
+            return "[REDACTED]"
+        return value
+    if (
+        len(value) >= 24
+        and not PLACEHOLDER_VALUE_RE.match(value)
+        and _shannon_entropy(value) >= 3.5
+    ):
+        return "[REDACTED]"
+    return value
+
+
 def _audit_exempt(decision: Decision, cmd: str, cwd: str) -> None:
     """豁免的 force_ask 记一行审计，替代弹窗留痕；日志写失败静默，不影响判定结果。"""
+    def redact_token(token: str) -> str:
+        key, sep, raw = token.partition("=")
+        value = (raw if sep else token).strip("\"'")
+        if _is_audit_pathlike(value):
+            if _audit_path_is_sensitive(value):
+                replacement = "[REDACTED]"
+                if sep:
+                    return key + sep + raw.replace(value, replacement, 1)
+                return token.replace(value, replacement, 1)
+            return token
+        if (
+            len(value) >= 24
+            and not PLACEHOLDER_VALUE_RE.match(value)
+            and _shannon_entropy(value) >= 3.5
+        ):
+            if sep:
+                return key + sep + raw.replace(value, "[REDACTED]", 1)
+            return "[REDACTED]"
+        return token
+
+    redacted = cmd
+    for _, pattern in SECRET_PATTERNS:
+        redacted = pattern.sub("[REDACTED]", redacted)
+    parts: List[str] = []
+    last = 0
+    for start, end in _audit_token_spans(redacted):
+        parts.append(redacted[last:start])
+        parts.append(redact_token(redacted[start:end]))
+        last = end
+    parts.append(redacted[last:])
     entry = {
         "ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         "rule_id": decision.rule_id,
         "category": decision.category,
-        "cwd": cwd,
-        "command": cmd[:AUDIT_COMMAND_LIMIT],
+        "cwd": _audit_redact_path_text(cwd),
+        "command": "".join(parts)[:AUDIT_COMMAND_LIMIT],
     }
     try:
         path = os.path.expanduser(AUDIT_LOG)
@@ -1445,7 +2721,7 @@ def _rm_allow_prefixes() -> Tuple[str, ...]:
         # 拒绝 `/`、`$HOME` 自身或其祖先、以及顶层单段目录：范围过大等于废掉这条规则。
         if len(parts) < 2 or resolved == home_real or _rel_subpath(home_real, resolved) is not None:
             continue
-        if SENSITIVE_DIR_RE.search(resolved):
+        if _has_credential_path(resolved):
             continue
         prefixes.append(resolved)
     return tuple(prefixes)
@@ -1486,7 +2762,7 @@ def _rm_target_is_disposable(target: str, cwd: str, tilde_known: bool = True) ->
 
     if ".git" in target_real.replace(os.sep, "/").split("/"):
         return False
-    if SENSITIVE_DIR_RE.search(target) or SENSITIVE_DIR_RE.search(target_real):
+    if _has_credential_path(target) or _has_credential_path(target_real):
         return False
     if any(_rel_subpath(target_real, p) is not None for p in _rm_allow_prefixes()):
         return True  # 白名单只覆盖前缀内部：删前缀目录本身仍须确认
@@ -1749,6 +3025,230 @@ def _env_file_arg(base: str, args: List[str]) -> Optional[str]:
     return next((arg for arg in candidates if ENV_FILE_RE.search(arg)), None)
 
 
+def _double_bracket_end(text: str, start: int) -> int:
+    """Return the offset after the quote-aware `]]` closing a `[[ ... ]]` test expression."""
+    index = start + 2
+    length = len(text)
+    while index < length:
+        ch = text[index]
+        if ch == "\\":
+            index = min(index + 2, length)
+            continue
+        if text.startswith("$'", index):
+            index = _scan_ansi_c_quote_end(text, index + 2)
+            continue
+        if ch == "'":
+            end = text.find("'", index + 1)
+            index = length if end < 0 else end + 1
+            continue
+        if ch == '"':
+            index += 1
+            while index < length and text[index] != '"':
+                if text[index] == "\\":
+                    index = min(index + 2, length)
+                    continue
+                if text.startswith("$(", index):
+                    index, _ = _scan_balanced(text, index + 2, "(", ")")
+                    continue
+                if text[index] == "`":
+                    end_bt, closed_bt = _scan_backtick_end(text, index + 1)
+                    index = end_bt if closed_bt else index + 1
+                    continue
+                index += 1
+            index = min(index + 1, length)
+            continue
+        if text.startswith("]]", index):
+            return index + 2
+        index += 1
+    return length
+
+
+def _mask_process_substitutions(text: str) -> str:
+    """把 `<(...)` / `>(...)` 压成 `S`，免得它的右括号被当成命令组或 case 标签的闭合。"""
+    out: List[str] = []
+    index = 0
+    length = len(text)
+    while index < length:
+        ch = text[index]
+        if ch in "<>" and text.startswith("(", index + 1):
+            end, closed = _scan_balanced(text, index + 2, "(", ")")
+            out.append("S")
+            index = end if closed else length
+            continue
+        out.append(ch)
+        index += 1
+    return "".join(out)
+
+
+def _test_command_position(prefix: str) -> bool:
+    """`[[` 之前是否处于能出现条件表达式的命令位置。
+
+    只有控制前缀（`if`/`while`/`!`/`time -p`…）或命令组/`case` 标签闭合后的命令位置才是；
+    `ifwhile` 这类只是以关键字开头的命令名、进程替换 `<(...)` 都不算（`< .env` 在那里是真实重定向）。
+    """
+    if not prefix or CONTROL_PREFIX_ONLY_RE.fullmatch(prefix):
+        return True
+    masked = _mask_process_substitutions(_mask_substitutions(_mask_quotes(prefix)))
+    masked = re.sub(r"\\.", "  ", masked).rstrip()
+    # 掩码后替换/进程替换都已是占位符；剩下以 `)` 结尾且没有语句级分隔符，只可能是
+    # 命令组或 case 标签的闭合（同一语句里 `;`/`&&` 之后不会紧跟 `[[`）。
+    return masked.endswith(")") and not re.search(r"[;&]", masked)
+
+
+def _env_redirect_target(text: str) -> Optional[str]:
+    """返回引号外首个读取 `.env*` 的输入重定向目标；heredoc/fd 复制不算，`<>` 按读取处理。"""
+    index = 0
+    length = len(text)
+    while index < length:
+        ch = text[index]
+        if ch == "\\" and index + 1 < length:
+            index += 2
+            continue
+        if text.startswith("$'", index):
+            index = _scan_ansi_c_quote_end(text, index + 2)
+            continue
+        if ch == "'":
+            end = text.find("'", index + 1)
+            index = length if end < 0 else end + 1
+            continue
+        if ch == '"':
+            index += 1
+            while index < length and text[index] != '"':
+                if text[index] == "\\":
+                    index = min(index + 2, length)
+                    continue
+                if text.startswith("$(", index):
+                    index, _ = _scan_balanced(text, index + 2, "(", ")")
+                    continue
+                if text[index] == "`":
+                    end_bt, closed_bt = _scan_backtick_end(text, index + 1)
+                    index = end_bt if closed_bt else index + 1
+                    continue
+                index += 1
+            index = min(index + 1, length)
+            continue
+        if text.startswith("$(", index) or (
+            ch in "<>" and text.startswith("(", index + 1)
+        ):
+            index, _ = _scan_balanced(text, index + 2, "(", ")")
+            continue
+        if ch == "`":
+            end_bt, closed_bt = _scan_backtick_end(text, index + 1)
+            index = end_bt if closed_bt else index + 1
+            continue
+        prefix = text[:index].strip()
+        if text.startswith("[[", index) and _test_command_position(prefix):
+            index = _double_bracket_end(text, index)
+            continue
+        if ch == "<":
+            j = index + 1
+            if j < length and text[j] == "<":
+                while j < length and text[j] == "<":
+                    j += 1
+                index = j
+                continue
+            if j < length and text[j] == "&":
+                index = j + 1
+                continue
+            if j < length and text[j] == ">":
+                j += 1
+            while j < length and text[j].isspace():
+                j += 1
+            chars: List[str] = []
+            while j < length:
+                c = text[j]
+                if c.isspace() or c in ";|&<>()":
+                    break
+                dollar_quote = False
+                if c == "$" and j + 1 < length and text[j + 1] in "'\"":
+                    dollar_quote = True
+                    j += 1
+                    c = text[j]
+                if c in "'\"":
+                    quote = c
+                    j += 1
+                    while j < length and text[j] != quote:
+                        if (quote == '"' or dollar_quote) and text[j] == "\\" and j + 1 < length:
+                            nxt = text[j + 1]
+                            if nxt in "\r\n":
+                                j += 2
+                                if nxt == "\r" and j < length and text[j] == "\n":
+                                    j += 1
+                                continue
+                            if dollar_quote and quote == "'":
+                                if nxt == "x" and j + 3 < length:
+                                    hex_digits = text[j + 2 : j + 4]
+                                    if re.fullmatch(r"[0-9A-Fa-f]{2}", hex_digits):
+                                        chars.append(chr(int(hex_digits, 16)))
+                                        j += 4
+                                        continue
+                                if nxt in "01234567":
+                                    end_octal = j + 1
+                                    while (
+                                        end_octal < length
+                                        and end_octal < j + 4
+                                        and text[end_octal] in "01234567"
+                                    ):
+                                        end_octal += 1
+                                    chars.append(chr(int(text[j + 1 : end_octal], 8)))
+                                    j = end_octal
+                                    continue
+                                if nxt in "uU":
+                                    width = 4 if nxt == "u" else 8
+                                    digits = text[j + 2 : j + 2 + width]
+                                    if len(digits) == width and re.fullmatch(
+                                        r"[0-9A-Fa-f]+", digits
+                                    ):
+                                        chars.append(chr(int(digits, 16)))
+                                        j += 2 + width
+                                        continue
+                                simple = {
+                                    "a": "\a",
+                                    "b": "\b",
+                                    "e": "\x1b",
+                                    "f": "\f",
+                                    "n": "\n",
+                                    "r": "\r",
+                                    "t": "\t",
+                                    "v": "\v",
+                                    "\\": "\\",
+                                    "'": "'",
+                                    '"': '"',
+                                    "?": "?",
+                                }
+                                if nxt in simple:
+                                    chars.append(simple[nxt])
+                                    j += 2
+                                    continue
+                            chars.append(nxt)
+                            j += 2
+                            continue
+                        chars.append(text[j])
+                        j += 1
+                    if j < length:
+                        j += 1
+                    continue
+                if c == "\\" and j + 1 < length:
+                    nxt = text[j + 1]
+                    if nxt in "\r\n":
+                        j += 2
+                        if nxt == "\r" and j < length and text[j] == "\n":
+                            j += 1
+                        continue
+                    chars.append(nxt)
+                    j += 2
+                    continue
+                chars.append(c)
+                j += 1
+            target = "".join(chars)
+            if target and ENV_FILE_RE.search(target):
+                return target
+            index = j if j > index else index + 1
+            continue
+        index += 1
+    return None
+
+
 def _printenv_dumps(args: List[str]) -> bool:
     if any(arg in ("--help", "-h", "--version") for arg in args):
         return False
@@ -1783,10 +3283,67 @@ def _ledger_extend(base: str, args: List[str]) -> bool:
         index += 1
     if base.startswith("python"):
         while tokens and tokens[0].startswith("-"):
-            takes_value = tokens[0] in PY_INTERP_VALUE_FLAGS
-            tokens.pop(0)
-            if takes_value and tokens:
+            flag = tokens.pop(0)
+            if flag == "--":
+                break
+            option = flag.split("=", 1)[0]
+            if option in (
+                "--help",
+                "--version",
+                "--help-env",
+                "--help-xoptions",
+                "--help-all",
+            ):
+                return False
+            if option == "--check-hash-based-pycs" and "=" not in flag and tokens:
                 tokens.pop(0)
+                continue
+            if flag.startswith("--"):
+                if "=" in flag:
+                    continue
+                # 未知取值型长选项可能消费下一个非选项参数；保守跳过它，
+                # 但若下一个就是 ledger.py extend，则直接识别为脚本调用。
+                if tokens and not tokens[0].startswith("-"):
+                    if (
+                        os.path.basename(tokens[0]) == LEDGER_SCRIPT_NAME
+                        and len(tokens) > 1
+                        and tokens[1] == "extend"
+                    ):
+                        return True
+                    tokens.pop(0)
+                continue
+            if flag == "-":
+                continue
+            pos = 0
+            flags = flag[1:]
+            stop_options = False
+            while pos < len(flags):
+                ch = flags[pos]
+                if ch in "hV":
+                    return False
+                if ch == "m":
+                    rest = flags[pos + 1 :]
+                    if rest:
+                        module = rest
+                    elif tokens:
+                        module = tokens.pop(0)
+                    else:
+                        return False
+                    return (
+                        module.split(".")[-1] == "ledger"
+                        and bool(tokens)
+                        and tokens[0] == "extend"
+                    )
+                if ch in "XWQ":
+                    if not flags[pos + 1 :] and tokens:
+                        tokens.pop(0)
+                    break
+                if ch == "c":
+                    stop_options = True
+                    break
+                pos += 1
+            if stop_options:
+                break
         if not tokens or os.path.basename(tokens[0]) != LEDGER_SCRIPT_NAME:
             return False
         tokens = tokens[1:]
@@ -1804,9 +3361,61 @@ def _inline_code_hit(base: str, args: List[str]) -> bool:
     if not (base.startswith("python") or base in ("node", "nodejs")):
         return False
     return any(
-        SENSITIVE_DIR_RE.search(arg) or INLINE_ENV_LITERAL_RE.search(arg)
+        SENSITIVE_DIR_RE.search(arg)
+        or CREDENTIAL_DIR_LITERAL_RE.search(arg)
+        or INLINE_ENV_LITERAL_RE.search(arg)
         for arg in args
     )
+
+
+def _shell_c_scripts(args: List[str], *, su: bool = False) -> List[str]:
+    """Extract getopt-style `-c` command strings without confusing long options or option values."""
+    scripts: List[str] = []
+    value_options = {"s"} if su else {"o", "O"}
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        index += 1
+        if arg == "--":
+            break
+        if arg.startswith("--"):
+            if su and arg == "--command":
+                if index < len(args):
+                    scripts.append(args[index])
+                    index += 1
+            elif su and arg.startswith("--command="):
+                scripts.append(arg.split("=", 1)[1])
+            elif not su and arg in {"--rcfile", "--init-file"} and index < len(args):
+                index += 1
+            continue
+        if not arg.startswith("-") or arg == "-":
+            if not su:
+                break
+            continue
+        flags = arg[1:]
+        pos = 0
+        while pos < len(flags):
+            ch = flags[pos]
+            if ch == "c":
+                rest = flags[pos + 1 :]
+                if rest:
+                    scripts.append(rest)
+                elif index < len(args):
+                    script = args[index]
+                    index += 1
+                    if script == "--" and index < len(args):
+                        script = args[index]
+                        index += 1
+                    scripts.append(script)
+                break
+            if ch in value_options:
+                if not flags[pos + 1 :] and index < len(args):
+                    index += 1
+                break
+            pos += 1
+        if scripts and not su:
+            break
+    return scripts
 
 
 def evaluate_command(
@@ -1831,41 +3440,77 @@ def evaluate_command(
         return None
     tilde_known = tilde_known and not _tilde_expansion_shadowed(stripped)
 
-    # 子 shell / 花括号组先剥外壳：否则 `(git push)` 的子命令会被解析成 `push)`。
-    group_inner = _unwrap_group(stripped)
-    if group_inner != stripped:
-        return evaluate_command(
-            group_inner,
-            cwd=cwd,
-            check_stdin=check_stdin,
-            report_fix=False,
-            tilde_known=tilde_known,
-            pending_audits=pending_audits,
-        )
-
     secret_hit = scan_secrets([stripped], "命令行参数", "secret.command", "secret")
     if secret_hit:
         return secret_hit
 
-    body_stripped, unquoted_heredoc_bodies = _strip_heredoc_bodies(stripped)
+    body_stripped, unquoted_heredoc_bodies, kept_line_starts = _strip_heredoc_bodies(stripped)
     statements = _split_outside_quotes(body_stripped, ("&&", "||", "&", ";", "\n"))
+    compound_structure = _compound_structure(statements)
+    in_case_at = compound_structure[3]
+    statement_spans: List[Tuple[int, int]] = []
+    _body_pos = 0
+    for _stmt in statements:
+        _body_start = body_stripped.find(_stmt, _body_pos)
+        if _body_start < 0:
+            _body_start = _body_pos
+        statement_spans.append((_body_start, _body_start + len(_stmt)))
+        _body_pos = _body_start + len(_stmt)
+    branch_before = [False] * len(statements)
+    _prev_nonempty = None
+    for _i, _stmt in enumerate(statements):
+        if not _strip_comments(_stmt).strip():
+            continue
+        if _prev_nonempty is not None:
+            _gap = body_stripped[
+                statement_spans[_prev_nonempty][1] : statement_spans[_i][0]
+            ]
+            branch_before[_i] = bool(re.search(r";;|;&", _strip_comments(_gap)))
+        _prev_nonempty = _i
 
     # 各语句在原文中的起点：豁免不成立时用它拼出「只改这一处的完整命令」。
-    # 无 heredoc 时 body_stripped 与原文等长，直接在它上面定位；有 heredoc 时正文已被剥掉，
-    # 改在原文中顺序定位——只有跨 heredoc 剥除区的语句找不到（那类语句不拼修复命令，退回通用提示）。
+    # 无 heredoc 时 body_stripped 与原文等长，直接在它上面定位；有 heredoc 时按保留行映射回原文，
+    # 不复用正文里的同名文本（那会把 </dev/null 插进正文，而不是真正要修的语句）。
     fix_base = body_stripped if body_stripped == stripped else stripped
     offsets: List[int] = []
     _pos = 0
-    for stmt in statements:
-        _start = fix_base.find(stmt, _pos)
-        offsets.append(_start)
-        if _start >= 0:
-            _pos = _start + len(stmt)
+    if body_stripped == stripped:
+        for stmt in statements:
+            _start = fix_base.find(stmt, _pos)
+            offsets.append(_start)
+            if _start >= 0:
+                _pos = _start + len(stmt)
+    else:
+        out_line_starts: List[int] = []
+        _out_pos = 0
+        for _line in body_stripped.split("\n"):
+            out_line_starts.append(_out_pos)
+            _out_pos += len(_line) + 1
+        _pos = 0
+        for stmt in statements:
+            _out_start = body_stripped.find(stmt, _pos)
+            if _out_start < 0:
+                offsets.append(-1)
+                continue
+            line_index = bisect_right(out_line_starts, _out_start) - 1
+            _start = kept_line_starts[line_index] + (
+                _out_start - out_line_starts[line_index]
+            )
+            if fix_base[_start : _start + len(stmt)] != stmt:
+                _start = -1
+            offsets.append(_start)
+            _pos = _out_start + len(stmt)
 
     best: Optional[Decision] = None
     # `stdin.pipe_truncated` 是写法错误（直接 deny，可附整条 fixed_command），但仍走低优先级通道：
     # 命中真安全/破坏性确认时只追加提示，不抢规则身份。
     weak: Optional[Decision] = None
+
+    def merge_weak(decision: Optional[Decision]) -> Optional[Decision]:
+        """统一在最终判定上保留弱提示，避免 early return 丢掉 pipe 截断修复建议。"""
+        if decision is None or weak is None or "管道非首段" in decision.reason:
+            return decision
+        return decision._replace(reason=f"{decision.reason} 另：{weak.reason}")
 
     def record(decision: Optional[Decision]) -> None:
         nonlocal best, weak
@@ -1881,6 +3526,40 @@ def evaluate_command(
         if decision.decision == "deny" or best is None:
             best = decision
 
+    def scan_group_fragment(fragment: str) -> bool:
+        """Scan a group's head/tail for executed substitutions and literal sensitive paths."""
+        audit_start = len(pending_audits) if pending_audits is not None else 0
+        probe = _strip_single_quotes(fragment)
+        for sub in _iter_substitutions(probe) + _iter_process_substitutions(probe):
+            record(
+                evaluate_command(
+                    sub,
+                    cwd=cwd,
+                    check_stdin=False,
+                    report_fix=False,
+                    tilde_known=tilde_known,
+                    pending_audits=pending_audits,
+                )
+            )
+            if best is not None and best.decision == "deny":
+                return False
+
+        # An executed substitution may itself contain the sensitive path; its recursive
+        # evaluation already recorded it. Avoid logging the same exempted path twice.
+        already_logged = pending_audits is not None and any(
+            item[0].rule_id == "credential.dir"
+            for item in pending_audits[audit_start:]
+        )
+        if not already_logged and _has_credential_path(fragment):
+            record(
+                _ask(
+                    "命令涉及敏感凭据目录（如 `.ssh`/`.aws`/`.gnupg`），须由用户明确授权（§3）。",
+                    "credential.dir",
+                    "credential",
+                )
+            )
+        return True
+
     # 未加引号定界符的 heredoc 正文仍是数据，只有其中的替换会被执行。
     for heredoc_body in unquoted_heredoc_bodies:
         for inner in _iter_substitutions(heredoc_body):
@@ -1895,47 +3574,84 @@ def evaluate_command(
                 )
             )
             if best is not None and best.decision == "deny":
-                return best
+                return merge_weak(best)
 
+    def rewrite_parse_fixed(
+        stmt: str,
+        stmt_no_comments: str,
+        parse_stmt: str,
+        parse_start: int,
+        fixed_parse: str,
+    ) -> str:
+        if not fixed_parse:
+            return ""
+        if parse_stmt == stmt:
+            return fixed_parse
+        if _strip_comments(stmt) != stmt:
+            return ""
+        base = stmt.find(stmt_no_comments)
+        if base < 0:
+            return ""
+        start = base + parse_start
+        if stmt[start : start + len(parse_stmt)] != parse_stmt:
+            return ""
+        return stmt[:start] + fixed_parse + stmt[start + len(parse_stmt) :]
+
+    pending_case_pattern = False
     for stmt_idx, stmt in enumerate(statements):
-        # 链条后段的组（`cd x && (git push)`）先剥外壳再递归，组内多语句与多层括号一并覆盖。
-        unwrapped = _unwrap_group(stmt)
-        if unwrapped != stmt:
-            record(
-                evaluate_command(
-                    unwrapped,
-                    cwd=cwd,
-                    check_stdin=check_stdin,
-                    report_fix=False,
-                    tilde_known=tilde_known,
-                    pending_audits=pending_audits,
-                )
-            )
-            if best is not None and best.decision == "deny":
-                return best
-            continue
-        stmt_unquoted = _strip_comments_and_quotes(stmt).strip()
-        if not stmt_unquoted:
+        stmt_no_comments = _strip_comments(stmt).strip()
+        if not stmt_no_comments:
             continue
 
-        # Hidden commands: `$(...)`、反引号与进程替换先于外层命令执行。
-        probe = _strip_single_quotes(_strip_comments(stmt))
-        for inner in _iter_substitutions(probe) + _iter_process_substitutions(probe):
-            record(
-                evaluate_command(
-                    inner,
-                    cwd=cwd,
-                    check_stdin=False,
-                    report_fix=False,
-                    tilde_known=tilde_known,
-                    pending_audits=pending_audits,
+        pending_at_start = pending_case_pattern
+        in_case = in_case_at.get(stmt_idx, False)
+        expect_pattern = in_case and (
+            pending_at_start or branch_before[stmt_idx]
+        )
+        parse_stmt = stmt_no_comments
+        parse_start = 0
+        while parse_stmt:
+            starts_case = _CASE_HEADER_RE.match(parse_stmt) is not None
+            part = None
+            if in_case or starts_case:
+                part = _strip_case_label_prefix(
+                    parse_stmt,
+                    leading_paren=(expect_pattern and not starts_case),
                 )
-            )
-            if best is not None and best.decision == "deny":
-                return best
+            if part is None:
+                if starts_case:
+                    pending_case_pattern = True
+                elif pending_at_start:
+                    pending_case_pattern = False
+                break
+            prefix, rest = part
+            parse_start += len(prefix)
+            parse_stmt = rest.lstrip()
+            parse_start += len(rest) - len(parse_stmt)
+            pending_case_pattern = False
+            if not parse_stmt or not _CASE_HEADER_RE.match(parse_stmt):
+                break
+
+        removed = stmt_no_comments[:parse_start]
+        if removed:
+            redirect_env = _env_redirect_target(removed)
+            if redirect_env:
+                record(
+                    _ask(
+                        f"读取环境变量文件 `{redirect_env}` 可能暴露凭据，请确认（§4）。",
+                        "credential.env_file",
+                        "credential",
+                    )
+                )
+            if not scan_group_fragment(removed):
+                return merge_weak(best)
+
+        compound_stdin_exempt = _compound_provides_stdin(
+            statements, stmt_idx, compound_structure
+        )
 
         # 注释不是语法：先剥注释再按管道切，避免注释里的 `|` / `</dev/null` 被当成命令段。
-        pipe_segments = _split_outside_quotes(_strip_comments(stmt), ("|",))
+        pipe_segments = _split_outside_quotes(parse_stmt, ("|",))
 
         # `</dev/null` 落在管道非首段的输入型命令上，等于把上一段输出丢掉并读到 EOF。
         for seg_idx, seg in enumerate(pipe_segments):
@@ -1943,7 +3659,13 @@ def evaluate_command(
                 continue
             label = _pipe_redirect_label(seg)
             if label:
-                fixed_stmt = _drop_late_stage_redirect(stmt)
+                fixed_stmt = rewrite_parse_fixed(
+                    stmt,
+                    stmt_no_comments,
+                    parse_stmt,
+                    parse_start,
+                    _drop_late_stage_redirect(parse_stmt),
+                )
                 start = offsets[stmt_idx] if report_fix else -1
                 fixed = (
                     fix_base[:start] + fixed_stmt + fix_base[start + len(stmt) :]
@@ -1968,8 +3690,109 @@ def evaluate_command(
                 break
 
         for seg_idx, seg in enumerate(pipe_segments):
+            redirect_env = _env_redirect_target(seg)
+            if redirect_env:
+                record(
+                    _ask(
+                        f"读取环境变量文件 `{redirect_env}` 可能暴露凭据，请确认（§4）。",
+                        "credential.env_file",
+                        "credential",
+                    )
+                )
+            group = _split_group(seg)
+            if group is not None:
+                head, inner, tail = group
+                # 组起点之前（case 主语等）和组外壳之后的重定向/替换仍会执行；head 内的文本
+                # 不作为命令本身检查，只检查已执行的替换与敏感凭据路径。
+                if not scan_group_fragment(head) or not scan_group_fragment(tail):
+                    return merge_weak(best)
+
+                tail_has_stdin = bool(
+                    STDIN_REDIRECTION_RE.search(_mask_substitutions(_mask_quotes(tail)))
+                )
+                group_condition = (
+                    re.search(r"(?:^|[\s)])(?:if|while|until)\s*!?\s*$", head) is not None
+                )
+                # 条件位命令的 stdin 来自复合命令本身：简单单命令条件沿用基线豁免；
+                # 复合条件（`true && read ...`）只在它所属或外层复合命令的收尾重定向了 stdin 时豁免。
+                condition_stdin_exempt = group_condition and (
+                    not re.search(r"&&|\|\||;", inner)
+                    or compound_stdin_exempt
+                )
+                record(
+                    evaluate_command(
+                        inner,
+                        cwd=cwd,
+                        check_stdin=(
+                            check_stdin
+                            and seg_idx == 0
+                            and not tail_has_stdin
+                            and not condition_stdin_exempt
+                            and not compound_stdin_exempt
+                        ),
+                        report_fix=False,
+                        tilde_known=tilde_known,
+                        pending_audits=pending_audits,
+                    )
+                )
+                if best is not None and best.decision == "deny":
+                    return merge_weak(best)
+                continue
+
+            # Hidden commands: `$(...)`、反引号与进程替换先于外层命令执行。
+            probe = _strip_single_quotes(seg)
+            for inner in _iter_substitutions(probe) + _iter_process_substitutions(probe):
+                record(
+                    evaluate_command(
+                        inner,
+                        cwd=cwd,
+                        check_stdin=False,
+                        report_fix=False,
+                        tilde_known=tilde_known,
+                        pending_audits=pending_audits,
+                    )
+                )
+                if best is not None and best.decision == "deny":
+                    return merge_weak(best)
+
+            # 数组赋值 `name=( ... )` 的内容是数据不是命令：只去掉数组内容，其余（赋值名、尾部
+            # 命令/重定向）仍按常规规则检查，不把数组元素当命令递归。
+            remainder = _array_assignment_remainder(seg)
+            if remainder is not None:
+                record(
+                    evaluate_command(
+                        remainder,
+                        cwd=cwd,
+                        check_stdin=check_stdin and seg_idx == 0,
+                        report_fix=False,
+                        tilde_known=tilde_known,
+                        pending_audits=pending_audits,
+                    )
+                )
+                if best is not None and best.decision == "deny":
+                    return merge_weak(best)
+                continue
+
             tokens = _tokenize(seg)
-            base, args, has_timeout, env_dump = _unwrap_prefixes(tokens)
+            head_token = tokens[0].lstrip("({!") if tokens else ""
+            condition_stmt = any(
+                head_token == keyword or head_token.startswith(keyword + "(")
+                for keyword in ("if", "while", "until")
+            ) or any(
+                # `then while read x` / `do while read x`：语句开头的控制关键字里含条件头，
+                # 首个命令词仍属条件位，读的是所在复合命令的 stdin。
+                re.match(r"^(?:if|while|until)(?=$|[\s(;&|])", word)
+                for word in _leading_compound_keywords(seg)
+            )
+            base, args, has_timeout, env_dump, env_unparsed = _unwrap_prefixes(tokens)
+            if env_unparsed:
+                record(
+                    _ask(
+                        "`env -S` 的变量展开/转义无法静态解析，实际命令无法确认，请确认（§3/§4）。",
+                        "wrapper.env_split_unparsed",
+                        "wrapper",
+                    )
+                )
             if env_dump or (base == "printenv" and _printenv_dumps(args)):
                 record(
                     _ask(
@@ -1987,14 +3810,7 @@ def evaluate_command(
 
             # Recursively check `sh -c` / `bash -lc` / `zsh -ec` inner script.
             if base in ("sh", "bash", "zsh"):
-                c_idx = next(
-                    (k for k, a in enumerate(args) if SHORT_OPT_WITH_C_RE.fullmatch(a)),
-                    None,
-                )
-                if c_idx is not None and c_idx + 1 < len(args):
-                    script = args[c_idx + 1]
-                    if script == "--" and c_idx + 2 < len(args):
-                        script = args[c_idx + 2]
+                for script in _shell_c_scripts(args):
                     record(
                         evaluate_command(
                             script,
@@ -2006,25 +3822,44 @@ def evaluate_command(
                         )
                     )
                     if best is not None and best.decision == "deny":
-                        return best
+                        return merge_weak(best)
+
+            if base == "su":
+                for script in _shell_c_scripts(args, su=True):
+                    record(
+                        evaluate_command(
+                            script,
+                            cwd=cwd,
+                            check_stdin=check_stdin and not seg_has_stdin and seg_idx == 0,
+                            report_fix=False,
+                            tilde_known=False,
+                            pending_audits=pending_audits,
+                        )
+                    )
+                    if best is not None and best.decision == "deny":
+                        return merge_weak(best)
 
             if base in INTERACTIVE_CMDS:
-                return _deny(
-                    f"禁止执行可能阻塞的交互式命令 `{base}`。请改用非交互替代命令。",
-                    "interactive.blocked",
-                    "interactive",
+                return merge_weak(
+                    _deny(
+                        f"禁止执行可能阻塞的交互式命令 `{base}`。请改用非交互替代命令。",
+                        "interactive.blocked",
+                        "interactive",
+                    )
                 )
 
             if base == "top" and not any(a == "-l" or a.startswith("-l") for a in args):
-                return _deny(
-                    "禁止无批处理参数执行交互式 `top`（请用 `top -l 1`）。",
-                    "interactive.top",
-                    "interactive",
+                return merge_weak(
+                    _deny(
+                        "禁止无批处理参数执行交互式 `top`（请用 `top -l 1`）。",
+                        "interactive.top",
+                        "interactive",
+                    )
                 )
 
             timeout_err = _check_network_timeout(base, args, has_timeout)
             if timeout_err:
-                return timeout_err
+                return merge_weak(timeout_err)
 
             # 预算上限只能由用户授权上调：主代理自己 `ledger.py extend` 等于绕开账本上限。
             if _ledger_extend(base, args):
@@ -2059,10 +3894,26 @@ def evaluate_command(
 
             # Stdin check applies only to the head of each pipeline, using that segment's own redirects.
             # 能证明不读 stdin 的命令（带路径参数的 grep/rg/sed、git 只读子命令、pytest 等）不要求封闭。
-            if check_stdin and seg_idx == 0 and base not in NO_STDIN_CMDS:
+            if (
+                check_stdin
+                and seg_idx == 0
+                and base not in NO_STDIN_CMDS
+                and not condition_stmt
+                and not compound_stdin_exempt
+            ):
                 if not seg_has_stdin and _needs_stdin_closure(base, args, cwd):
                     start = offsets[stmt_idx] if report_fix else -1
-                    head_fix = _close_head_stage(stmt) if start >= 0 else ""
+                    head_fix = (
+                        rewrite_parse_fixed(
+                            stmt,
+                            stmt_no_comments,
+                            parse_stmt,
+                            parse_start,
+                            _close_head_stage(parse_stmt),
+                        )
+                        if start >= 0
+                        else ""
+                    )
                     fixed = (
                         fix_base[:start] + head_fix + fix_base[start + len(stmt) :]
                         if head_fix
@@ -2092,7 +3943,7 @@ def evaluate_command(
 
             # Sensitive credential directory check (allow `ssh -i` / `scp -i` / `ssh-add` / `ssh-keygen`).
             key_command = (base in ("ssh", "scp") and "-i" in args) or base in ("ssh-add", "ssh-keygen")
-            if SENSITIVE_DIR_RE.search(seg) and not key_command:
+            if _has_credential_path(seg) and not key_command:
                 record(
                     _ask(
                         "命令涉及敏感凭据目录（如 `.ssh`/`.aws`/`.gnupg`），须由用户明确授权（§3）。",
@@ -2104,7 +3955,7 @@ def evaluate_command(
             if base == "git":
                 record(_check_git_action(args, cwd))
                 if best is not None and best.decision == "deny":
-                    return best
+                    return merge_weak(best)
 
             if base == "rm":
                 record(
@@ -2124,10 +3975,8 @@ def evaluate_command(
 
     if best is None:
         return weak
-    if weak is not None and best.decision == "force_ask":
-        # 不抢规则身份，但把写法错误一并提示，避免确认完仍是空结果。
-        return best._replace(reason=f"{best.reason} 另：{weak.reason}")
-    return best
+    # 不抢规则身份，但把写法错误一并提示，避免确认完仍是空结果。
+    return merge_weak(best)
 
 
 def _extract_write_texts(payload: dict) -> Tuple[str, List[str]]:
@@ -2191,7 +4040,7 @@ def evaluate_payload(payload: dict) -> Optional[Decision]:
         hit = scan_secrets(texts, f"写入内容（{os.path.basename(path)}）", "secret.write_content", "secret")
         if hit:
             return hit
-        if SENSITIVE_DIR_RE.search(path):
+        if _has_credential_path(path):
             return _apply_confirm_exempt(
                 _ask(
                     "写入涉及敏感凭据目录（如 `.ssh`/`.aws`/`.gnupg`），须由用户明确授权（§3）。",

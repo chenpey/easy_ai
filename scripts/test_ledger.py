@@ -152,6 +152,15 @@ def test_extend_raises_cap_and_cannot_go_below_used(tmp_path: Path) -> None:
     assert read(tmp_path)["counters"]["d"] == 4
 
 
+def test_extend_cannot_lower_cap_even_when_no_budget_was_used(tmp_path: Path) -> None:
+    run("init", "--dir", str(tmp_path))
+    proc = run("extend", "--dir", str(tmp_path), "--d-max", "2")
+    assert proc.returncode != 0
+    assert "Error:" in proc.stderr, proc.stderr
+    assert "Traceback" not in proc.stderr, proc.stderr
+    assert read(tmp_path)["caps"]["d"] == 3
+
+
 def test_stage_review_uses_extended_cap(tmp_path: Path) -> None:
     run("init", "--dir", str(tmp_path))
     for _ in range(4):
@@ -177,3 +186,167 @@ def test_status_verbose_keeps_remaining_and_event_history(tmp_path: Path) -> Non
     compact = run("status", "--dir", str(tmp_path))
     assert json.loads(compact.stdout)["remaining"]["r"] == 4
     assert len(compact.stdout) < len(verbose.stdout)
+
+
+def test_concurrent_init_allows_only_one_winner(tmp_path: Path) -> None:
+    # Without a lock, several processes can pass the existence check before the first
+    # replace lands; repeat fresh rounds so the race is exercised reliably.
+    for round_index in range(5):
+        task_dir = tmp_path / ("round-%d" % round_index)
+        task_dir.mkdir()
+
+        def init(index: int) -> subprocess.CompletedProcess[str]:
+            return run("init", "--dir", str(task_dir), "--task", "task-%d" % index)
+
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            procs = list(pool.map(init, range(6)))
+
+        winners = [index for index, proc in enumerate(procs) if proc.returncode == 0]
+        assert len(winners) == 1, (round_index, [(p.returncode, p.stderr) for p in procs])
+        for index, proc in enumerate(procs):
+            if index != winners[0]:
+                assert proc.returncode != 0
+                assert "已存在" in proc.stderr, proc.stderr
+        assert read(task_dir)["task"] == "task-%d" % winners[0]
+
+
+def test_corrupted_ledger_fails_cleanly_without_traceback(tmp_path: Path) -> None:
+    cases = {
+        "non-utf8": b"\xff\xfe\x00not utf-8",
+        "truncated": b'{"version": 1, ',
+        "array-root": b"[]",
+        "null-root": b"null",
+        "number-root": b"123",
+        "missing-fields": b'{"version": 1, "task": ""}',
+        "bool-version": json.dumps(
+            {
+                "version": True,
+                "task": "",
+                "caps": {"d": 3, "r": 5, "attempt": 3},
+                "counters": {"d": 0, "r": 0},
+                "attempts": {},
+                "events": [],
+            }
+        ).encode(),
+        "negative-counter": json.dumps(
+            {
+                "version": 1,
+                "task": "",
+                "caps": {"d": 3, "r": 5, "attempt": 3},
+                "counters": {"d": -1, "r": 0},
+                "attempts": {},
+                "events": [],
+            }
+        ).encode(),
+        "wrong-attempts-type": json.dumps(
+            {
+                "version": 1,
+                "task": "",
+                "caps": {"d": 3, "r": 5, "attempt": 3},
+                "counters": {"d": 0, "r": 0},
+                "attempts": [],
+                "events": [],
+            }
+        ).encode(),
+        "wrong-events-type": json.dumps(
+            {
+                "version": 1,
+                "task": "",
+                "caps": {"d": 3, "r": 5, "attempt": 3},
+                "counters": {"d": 0, "r": 0},
+                "attempts": {},
+                "events": {},
+            }
+        ).encode(),
+        "duplicate-counter-key": (
+            b'{"version":1,"task":"","caps":{"d":3,"r":5,"attempt":3},'
+            b'"counters":{"d":0,"d":3,"r":0},"attempts":{},"events":[]}'
+        ),
+        "counters-over-caps": json.dumps(
+            {
+                "version": 1,
+                "task": "",
+                "caps": {"d": 3, "r": 5, "attempt": 3},
+                "counters": {"d": 4, "r": 0},
+                "attempts": {},
+                "events": [],
+            }
+        ).encode(),
+        "attempt-over-cap": json.dumps(
+            {
+                "version": 1,
+                "task": "",
+                "caps": {"d": 3, "r": 5, "attempt": 3},
+                "counters": {"d": 0, "r": 0},
+                "attempts": {"P1-a": 4},
+                "events": [],
+            }
+        ).encode(),
+        "empty-issue": json.dumps(
+            {
+                "version": 1,
+                "task": "",
+                "caps": {"d": 3, "r": 5, "attempt": 3},
+                "counters": {"d": 0, "r": 0},
+                "attempts": {"": 1},
+                "events": [],
+            }
+        ).encode(),
+        "deep-json": b"[" * 2000 + b"]" * 2000,
+        "huge-version": (
+            b'{"version":' + b"1" * 4301 + b',"task":"","caps":{"d":3,"r":5,"attempt":3},'
+            b'"counters":{"d":0,"r":0},"attempts":{},"events":[]}'
+        ),
+    }
+    for name, payload in cases.items():
+        task_dir = tmp_path / name
+        task_dir.mkdir()
+        (task_dir / "ledger.json").write_bytes(payload)
+        for command in (
+            ("status",),
+            ("bump", "d"),
+            ("extend", "--d-max", "4"),
+        ):
+            proc = run(*command, "--dir", str(task_dir))
+            assert proc.returncode != 0, (name, command, proc.stdout)
+            assert "Error:" in proc.stderr, (name, command, proc.stderr)
+            assert "Traceback" not in proc.stderr, (name, command, proc.stderr)
+
+
+def test_whitespace_issue_is_rejected_by_init_and_bump(tmp_path: Path) -> None:
+    init_dir = tmp_path / "init"
+    init_dir.mkdir()
+    proc = run("init", "--dir", str(init_dir), "--attempt", " =1")
+    assert proc.returncode != 0
+    assert "Error:" in proc.stderr, proc.stderr
+    assert not (init_dir / "ledger.json").exists()
+
+    bump_dir = tmp_path / "bump"
+    bump_dir.mkdir()
+    assert run("init", "--dir", str(bump_dir)).returncode == 0
+    proc = run("bump", "attempt", "--dir", str(bump_dir), "--issue", " ")
+    assert proc.returncode != 0
+    assert "Error:" in proc.stderr, proc.stderr
+    assert read(bump_dir)["attempts"] == {}
+
+
+def test_verbose_output_shape_is_consistent_across_subcommands(tmp_path: Path) -> None:
+    steps = [
+        ("init", "--task", "demo", "--verbose"),
+        ("bump", "d", "--verbose"),
+        ("extend", "--d-max", "4", "--verbose"),
+        ("status", "--verbose"),
+    ]
+    for step in steps:
+        proc = run(*step, "--dir", str(tmp_path))
+        assert proc.returncode == 0, (step, proc.stderr)
+        payload = json.loads(proc.stdout)
+        assert set(payload) == {"ledger", "remaining"}, (step, payload)
+        assert payload["ledger"]["version"] == 1
+
+
+def test_verbose_help_documents_ledger_and_remaining_shape() -> None:
+    for command in ("init", "bump", "extend", "status"):
+        proc = run(command, "--help")
+        assert proc.returncode == 0, proc.stderr
+        assert "{ledger, remaining}" in proc.stdout, (command, proc.stdout)

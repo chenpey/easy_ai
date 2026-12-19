@@ -15,7 +15,20 @@ import pytest
 SCRIPT = Path(__file__).resolve().parent / "check_command.py"
 # 默认把 HOME 指向不存在的非临时目录：本机 `~/.config/agent-hooks/allow.json` 不得影响用例，
 # `~/…` 也不会因落在临时目录而被自动放行。
-_ISOLATED_HOME = Path("/agent-hooks-test-home")
+def _isolated_home() -> Path:
+    base = Path("/agent-hooks-test-home")
+    if not base.exists():
+        return base
+    suffix = os.getpid()
+    candidate = Path(f"/agent-hooks-test-home-{suffix}")
+    extra = 0
+    while candidate.exists():
+        extra += 1
+        candidate = Path(f"/agent-hooks-test-home-{suffix}-{extra}")
+    return candidate
+
+
+_ISOLATED_HOME = _isolated_home()
 
 
 def run_hook(
@@ -1666,7 +1679,7 @@ def _home_env(home: Path) -> dict[str, str]:
 
 def test_tilde_rm_targets_expand_against_home() -> None:
     # 合成的非临时 HOME：`~/proj/node_modules` 与 cwd 内的 node_modules 同等对待。
-    home = "/agent-hooks-test-home"
+    home = str(_ISOLATED_HOME)
     proc = run_hook(
         {
             "cwd": home,
@@ -1696,7 +1709,7 @@ def test_tilde_rm_targets_expand_against_home() -> None:
     ],
 )
 def test_tilde_rm_targets_still_ask_when_expansion_is_untrusted(cmd: str) -> None:
-    home = "/agent-hooks-test-home"
+    home = str(_ISOLATED_HOME)
     proc = run_hook(
         {"cwd": home, "toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}},
         env=_home_env(Path(home)),
@@ -1792,7 +1805,7 @@ def test_rm_allow_prefixes_config_expands_tilde_and_rejects_wild_entries(
 
 
 def test_rm_rf_confirmation_lists_resolved_targets(tmp_path: Path) -> None:
-    home = "/agent-hooks-test-home"
+    home = str(_ISOLATED_HOME)
     proc = run_hook(
         {
             "cwd": "/agent-hooks-test-cwd",
@@ -1806,7 +1819,7 @@ def test_rm_rf_confirmation_lists_resolved_targets(tmp_path: Path) -> None:
     data = json.loads(proc.stdout)
     assert data["decision"] == "force_ask"
     assert "~/.local/opt/agy-acp" in data["reason"]
-    assert "/agent-hooks-test-home/.local/opt/agy-acp" in data["reason"]
+    assert f"{_ISOLATED_HOME}/.local/opt/agy-acp" in data["reason"]
     assert "不存在" in data["reason"]
 
     guard_dir = Path(__file__).resolve().parent
@@ -1942,3 +1955,1431 @@ def test_confirm_exempt_config_is_fail_safe(tmp_path: Path) -> None:
         _write_allow_config(home, content)
         data = json.loads(run_hook(payload, env=env).stdout)
         assert (data["decision"], data["rule_id"]) == ("force_ask", "credential.env_dump"), content
+
+
+# --- audit-fixes-20261218: shell pre-scanner boundary regressions -----------
+
+
+def _decision(cmd: str) -> dict | None:
+    proc = run_hook({"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}})
+    assert proc.returncode == 0, proc.stderr
+    return json.loads(proc.stdout) if proc.stdout.strip() else None
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "echo $'\\'' $(rm -rf /x) </dev/null",
+        "echo $'\\'' && rm -rf /x </dev/null",
+        "echo $'\\\\' && rm -rf /x </dev/null",
+        "echo $(echo $'\\')' && echo ok) && rm -rf /x </dev/null",
+        "echo $(echo $'\\')' && rm -rf /x) </dev/null",
+        "cat <(echo $'\\')' && rm -rf /x) </dev/null",
+    ],
+)
+def test_ansi_c_quotes_do_not_desync_prescan(cmd: str) -> None:
+    data = _decision(cmd)
+    assert data is not None, cmd
+    assert (data["decision"], data["rule_id"]) == ("force_ask", "destructive.rm_rf"), (cmd, data)
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "echo $'$(rm -rf /x)' </dev/null",
+        "echo $'\\'' 'a' </dev/null",
+    ],
+)
+def test_ansi_c_quoted_text_is_not_executed(cmd: str) -> None:
+    assert _decision(cmd) is None, cmd
+
+
+def test_double_quoted_substitution_with_single_quote_still_scans_process_substitution() -> None:
+    data = _decision('echo "$(echo \'"\')" <(rm -rf /x) </dev/null')
+    assert data is not None
+    assert (data["decision"], data["rule_id"]) == ("force_ask", "destructive.rm_rf"), data
+
+
+@pytest.mark.parametrize(
+    "cmd,decision,rule_id",
+    [
+        ("echo `rm -rf /x`", "force_ask", "destructive.rm_rf"),
+        ("echo `echo \\`a\\` && rm -rf /x`", "force_ask", "destructive.rm_rf"),
+        ("echo `echo a ; vim` </dev/null", "deny", "interactive.blocked"),
+        ("echo `echo hi\\` && rm -rf /x", "force_ask", "destructive.rm_rf"),
+        ("echo `echo a\\` ", None, None),
+    ],
+)
+def test_backtick_eof_and_escape_boundaries(cmd: str, decision: str | None, rule_id: str | None) -> None:
+    data = _decision(cmd)
+    if decision is None:
+        assert data is None, (cmd, data)
+    else:
+        assert data is not None, cmd
+        assert (data["decision"], data["rule_id"]) == (decision, rule_id), (cmd, data)
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        'echo $(echo ")" && rm -rf /x) </dev/null',
+        'echo "$(echo ")" && rm -rf /x)" </dev/null',
+        "echo \"$(echo ')' && rm -rf /x)\" </dev/null",
+        "cat <<EOF\n$(echo ')' && rm -rf /x)\nEOF",
+        "echo $(echo \\) && rm -rf /x) </dev/null",
+        "echo \\' $(rm -rf /x) </dev/null",
+    ],
+)
+def test_parentheses_inside_quotes_and_escapes_do_not_cut_substitutions(cmd: str) -> None:
+    data = _decision(cmd)
+    assert data is not None, cmd
+    assert (data["decision"], data["rule_id"]) == ("force_ask", "destructive.rm_rf"), (cmd, data)
+
+
+@pytest.mark.parametrize(
+    "cmd,decision,rule_id",
+    [
+        ('cat <(echo ")" && rm -rf /x) </dev/null', "force_ask", "destructive.rm_rf"),
+        (
+            "cat <(echo ')' && curl https://example.com) </dev/null",
+            "deny",
+            "network.timeout",
+        ),
+        ("cat >(echo \\) && rm -rf /x) </dev/null", "force_ask", "destructive.rm_rf"),
+    ],
+)
+def test_process_substitution_quotes_and_escapes(
+    cmd: str, decision: str, rule_id: str
+) -> None:
+    data = _decision(cmd)
+    assert data is not None, cmd
+    assert (data["decision"], data["rule_id"]) == (decision, rule_id), (cmd, data)
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        'echo "$(echo "$(echo ")")" && rm -rf /x)" </dev/null',
+        'echo "$(echo "a # b" && rm -rf /x)" </dev/null',
+        'echo "$(echo "a;b" && rm -rf /x)" </dev/null',
+    ],
+)
+def test_nested_substitutions_and_double_quotes(cmd: str) -> None:
+    data = _decision(cmd)
+    assert data is not None, cmd
+    assert (data["decision"], data["rule_id"]) == ("force_ask", "destructive.rm_rf"), (cmd, data)
+
+
+def test_nested_assignment_with_quoted_parenthesis_is_allowed() -> None:
+    assert _decision('x=$(echo "$(echo ")")"); echo "$x"') is None
+
+
+@pytest.mark.parametrize(
+    "cmd,decision,rule_id",
+    [
+        ("'vim'", "deny", "interactive.blocked"),
+        ('"vim"', "deny", "interactive.blocked"),
+        ("'rm' '-rf' '/x'", "force_ask", "destructive.rm_rf"),
+        ("'git' 'push' </dev/null", "force_ask", "git.push"),
+        ("'curl' 'https://example.com' </dev/null", "deny", "network.timeout"),
+        ("'npm' 'test'", "deny", "stdin.missing"),
+    ],
+)
+def test_fully_quoted_commands_are_still_classified(cmd: str, decision: str, rule_id: str) -> None:
+    data = _decision(cmd)
+    assert data is not None, cmd
+    assert (data["decision"], data["rule_id"]) == (decision, rule_id), (cmd, data)
+
+
+@pytest.mark.parametrize("cmd", ["\"\"", "''", "# only comment"])
+def test_empty_quoted_and_comment_only_commands_are_allowed(cmd: str) -> None:
+    assert _decision(cmd) is None, cmd
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "(npm test && echo ok) </dev/null",
+        "(npm test; echo ok) </dev/null",
+        "{ npm test && echo ok; } </dev/null",
+        "cd pkg && (npm test && echo ok) </dev/null",
+        "(npm test && echo ok) </dev/null | grep ok",
+    ],
+)
+def test_group_trailing_stdin_redirect_is_not_a_missing_stdin(cmd: str) -> None:
+    assert _decision(cmd) is None, cmd
+
+
+@pytest.mark.parametrize(
+    "cmd,decision,rule_id",
+    [
+        ("(cat) < .env", "force_ask", "credential.env_file"),
+        ("(cat) <.env", "force_ask", "credential.env_file"),
+        ("(cat) 0<.env", "force_ask", "credential.env_file"),
+        ("(cat) <.env.example", None, None),
+        ("(cat) <<< .env", None, None),
+    ],
+)
+def test_group_tail_env_redirect_requires_confirmation(
+    cmd: str, decision: str | None, rule_id: str | None
+) -> None:
+    data = _decision(cmd)
+    if decision is None:
+        assert data is None, (cmd, data)
+    else:
+        assert data is not None, cmd
+        assert (data["decision"], data["rule_id"]) == (decision, rule_id), (cmd, data)
+
+
+def test_group_pipeline_keeps_pipe_truncated_hint() -> None:
+    data = _decision("(npm test) | grep a </dev/null")
+    assert data is not None
+    assert (data["decision"], data["rule_id"]) == ("deny", "stdin.missing"), data
+    assert "管道非首段" in data["reason"], data["reason"]
+
+    truncated = _decision("(echo a && echo b) | grep b </dev/null")
+    assert truncated is not None
+    assert (truncated["decision"], truncated["rule_id"]) == ("deny", "stdin.pipe_truncated")
+    assert truncated["fixed_command"], truncated
+
+    grouped = _decision("(npm test && echo ok) | grep ok")
+    assert grouped is not None
+    assert (grouped["decision"], grouped["rule_id"]) == ("deny", "stdin.missing"), grouped
+
+
+@pytest.mark.parametrize(
+    "cmd,decision,rule_id",
+    [
+        ("(npm test && echo ok)", "deny", "stdin.missing"),
+        ("(npm test) && echo ok </dev/null", "deny", "stdin.missing"),
+        ("(npm test && rm -rf /x) </dev/null", "force_ask", "destructive.rm_rf"),
+        ("(echo ok) > ~/.ssh/authorized_keys", "force_ask", "credential.dir"),
+        ("(echo ok) > $(rm -rf /x)", "force_ask", "destructive.rm_rf"),
+    ],
+)
+def test_group_tail_redirect_and_tail_substitution_guards(
+    cmd: str, decision: str, rule_id: str
+) -> None:
+    data = _decision(cmd)
+    assert data is not None, cmd
+    assert (data["decision"], data["rule_id"]) == (decision, rule_id), (cmd, data)
+
+
+def test_parameter_length_expansion_does_not_open_a_comment() -> None:
+    assert _decision("{ npm test; echo ${#var}; } </dev/null") is None
+    data = _decision("echo $(echo ${#var}) && npm test")
+    assert data is not None
+    assert (data["decision"], data["rule_id"]) == ("deny", "stdin.missing"), data
+
+
+def test_double_quoted_substitution_keeps_fixed_command() -> None:
+    data = _decision('npm test "$(echo ok)"')
+    assert data is not None
+    assert (data["decision"], data["rule_id"]) == ("deny", "stdin.missing"), data
+    assert data["fixed_command"], data
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "echo $(echo ok && rm -rf /x",
+        "echo <(echo ok && rm -rf /x",
+    ],
+)
+def test_unclosed_substitution_does_not_swallow_following_commands(cmd: str) -> None:
+    data = _decision(cmd)
+    assert data is not None, cmd
+    assert (data["decision"], data["rule_id"]) == ("force_ask", "destructive.rm_rf"), (cmd, data)
+
+
+# --- code-review-1 fixes (attempt 2): brace-group boundary regressions --------
+
+
+@pytest.mark.parametrize(
+    "cmd,decision,rule_id",
+    [
+        ("echo { ; rm -rf /x; echo }", "force_ask", "destructive.rm_rf"),
+        (
+            "echo { && curl https://example.com && echo }",
+            "deny",
+            "network.timeout",
+        ),
+        (
+            "if true; then { echo ok; rm -rf /x; }; fi",
+            "force_ask",
+            "destructive.rm_rf",
+        ),
+    ],
+)
+def test_non_leading_brace_group_does_not_swallow_separators(
+    cmd: str, decision: str, rule_id: str
+) -> None:
+    data = _decision(cmd)
+    assert data is not None, cmd
+    assert (data["decision"], data["rule_id"]) == (decision, rule_id), (cmd, data)
+
+
+def test_brace_group_scan_skips_parenthesized_clause_with_brace() -> None:
+    mod = _load_guard_module()
+    text = "{ (echo }); rm -rf /x; }"
+    end, closed = mod._scan_balanced(text, 1, "{", "}")
+    assert closed is True
+    assert end == len(text), (end, len(text))
+
+
+def test_brace_group_after_parenthesized_clause_still_scans_inner_rm() -> None:
+    # The outer group now ends at its real closing brace, so the tail no longer
+    # leaks a stray `)` into the rm target.
+    data = _decision("{ (echo }; rm -rf /x); }")
+    assert data is not None
+    assert (data["decision"], data["rule_id"]) == ("force_ask", "destructive.rm_rf"), data
+    assert "`/x`" in data["reason"], data["reason"]
+
+    assert _decision("{ (echo }); echo ok; }") is None
+    data = _decision("{ (echo }); rm -rf /x; } </dev/null")
+    assert data is not None
+    assert (data["decision"], data["rule_id"]) == ("force_ask", "destructive.rm_rf"), data
+
+
+# --- final-review-stage1 fixes (attempt 3): prefixed groups and quote masking ---
+
+
+@pytest.mark.parametrize(
+    "cmd,decision,rule_id",
+    [
+        (
+            "if true; then (echo ok; rm -rf /x); fi",
+            "force_ask",
+            "destructive.rm_rf",
+        ),
+        ("! (echo ok; rm -rf /x)", "force_ask", "destructive.rm_rf"),
+        (
+            "time (echo ok; curl https://example.com)",
+            "deny",
+            "network.timeout",
+        ),
+        (
+            "if ! (echo ok; rm -rf /x); then true; fi",
+            "force_ask",
+            "destructive.rm_rf",
+        ),
+        (
+            "time -p (echo ok; curl https://example.com)",
+            "deny",
+            "network.timeout",
+        ),
+    ],
+)
+def test_control_prefix_group_does_not_swallow_separators(
+    cmd: str, decision: str, rule_id: str
+) -> None:
+    data = _decision(cmd)
+    assert data is not None, cmd
+    assert (data["decision"], data["rule_id"]) == (decision, rule_id), (cmd, data)
+
+
+def test_mask_quotes_skips_nested_substitution_quotes() -> None:
+    mod = _load_guard_module()
+    assert mod._mask_quotes('cat "$(echo "</dev/null ")"') == "cat Q"
+    assert (
+        mod._mask_quotes('echo a | grep foo "$(echo "</dev/null ")"')
+        == "echo a | grep foo Q"
+    )
+    assert mod._mask_quotes('echo "a $(echo b) c"') == "echo Q"
+    assert mod._mask_quotes("echo $'a\\'b' </dev/null") == "echo Q </dev/null"
+
+
+def test_nested_quoted_substitution_does_not_expose_fake_stdin_redirect() -> None:
+    data = _decision('cat "$(echo "</dev/null ")"')
+    assert data is not None
+    assert (data["decision"], data["rule_id"]) == ("deny", "stdin.missing"), data
+
+    assert _decision('echo a | grep foo "$(echo "</dev/null ")"') is None
+
+    data = _decision('npm test "$(echo "<x")"')
+    assert data is not None
+    assert (data["decision"], data["rule_id"]) == ("deny", "stdin.missing"), data
+
+
+@pytest.mark.parametrize(
+    "cmd,decision,rule_id",
+    [
+        (
+            "case x in x) (echo ok; rm -rf /x) ;; esac",
+            "force_ask",
+            "destructive.rm_rf",
+        ),
+        (
+            "if (echo ok; rm -rf /x); then true; fi",
+            "force_ask",
+            "destructive.rm_rf",
+        ),
+        (
+            "while (echo ok; rm -rf /x); do true; done",
+            "force_ask",
+            "destructive.rm_rf",
+        ),
+        (
+            "for x in a; do (echo ok; rm -rf /x); done",
+            "force_ask",
+            "destructive.rm_rf",
+        ),
+    ],
+)
+def test_control_positions_and_case_patterns_do_not_swallow_groups(
+    cmd: str, decision: str, rule_id: str
+) -> None:
+    data = _decision(cmd)
+    assert data is not None, cmd
+    assert (data["decision"], data["rule_id"]) == (decision, rule_id), (cmd, data)
+
+
+def test_array_assignment_group_spanning_newlines_is_not_split() -> None:
+    assert _decision("arr=(\n a\n b\n) </dev/null") is None
+    mod = _load_guard_module()
+    parts = mod._split_outside_quotes("arr=(\n a\n b\n)", ("&&", "||", "&", ";", "\n"))
+    assert len(parts) == 1, parts
+
+
+# --- final-review-stage2 fixes (attempt 4): pipeline stages, C-for, array tail ---
+
+
+@pytest.mark.parametrize(
+    "cmd,decision,rule_id",
+    [
+        (
+            "echo ok | (echo hi; git push) </dev/null",
+            "force_ask",
+            "git.push",
+        ),
+        (
+            "echo ok | (echo hi; vim) </dev/null",
+            "deny",
+            "interactive.blocked",
+        ),
+        (
+            "echo ok | (echo hi; git reset --hard) </dev/null",
+            "force_ask",
+            "git.reset_hard",
+        ),
+        (
+            "echo ok | (echo hi; npm publish) </dev/null",
+            "force_ask",
+            "publish.registry",
+        ),
+        (
+            "echo ok | (echo hi; cat .env) </dev/null",
+            "force_ask",
+            "credential.env_file",
+        ),
+        (
+            "echo ok | (echo hi; python3 ledger.py extend) </dev/null",
+            "force_ask",
+            "budget.ledger_extend",
+        ),
+        (
+            "case x in x) (echo ok; git push) </dev/null ;; esac",
+            "force_ask",
+            "git.push",
+        ),
+        (
+            "case x in x) (echo ok; vim) </dev/null ;; esac",
+            "deny",
+            "interactive.blocked",
+        ),
+    ],
+)
+def test_pipeline_stage_and_case_branch_groups_are_guarded(
+    cmd: str, decision: str, rule_id: str
+) -> None:
+    data = _decision(cmd)
+    assert data is not None, cmd
+    assert (data["decision"], data["rule_id"]) == (decision, rule_id), (cmd, data)
+
+
+def test_c_style_for_arithmetic_header_is_not_split() -> None:
+    assert _decision('for ((i=0; i<3; i++)); do echo "$i"; done </dev/null') is None
+    mod = _load_guard_module()
+    parts = mod._split_outside_quotes(
+        "for ((i=0; i<3; i++)); do echo ok; done </dev/null",
+        ("&&", "||", "&", ";", "\n"),
+    )
+    assert parts[0].strip() == "for ((i=0; i<3; i++))", parts
+
+    # A plain `for (...)` is not a C-style arithmetic header: its group is not
+    # skipped, so the rm inside is still split out and flagged.
+    data = _decision("for (echo ok; rm -rf /x); do true; done")
+    assert data is not None
+    assert (data["decision"], data["rule_id"]) == ("force_ask", "destructive.rm_rf"), data
+
+
+def test_equals_before_paren_only_counts_as_array_assignment() -> None:
+    data = _decision("cat =(echo ok; rm -rf /x) </dev/null")
+    assert data is not None
+    # Not an array assignment: the group is not skipped, so the split-off `cat` head
+    # is checked (no longer silently allowed).
+    assert data["decision"] in ("deny", "force_ask"), data
+
+    # With a head that needs no stdin closure, the inner rm is reached and flagged.
+    data = _decision("echo =(echo ok; rm -rf /x) </dev/null")
+    assert data is not None
+    assert (data["decision"], data["rule_id"]) == ("force_ask", "destructive.rm_rf"), data
+
+    mod = _load_guard_module()
+    assert mod._group_position(["cat ="]) is False
+    assert mod._group_position(["arr="]) is True
+    assert mod._group_position(["declare -a arr="]) is True
+    assert mod._group_position(["arr+="]) is True
+    assert mod._group_position(["if "]) is True
+    assert mod._group_position(["echo ok | "]) is True
+    # case pattern labels are command group positions (attempt 5); arrays are only
+    # skipped by the splitter, not parsed as executable groups.
+    assert mod._group_position(["case x in x) "]) is True
+    assert mod._group_position(["case x in x) "], allow_array=False) is True
+    assert mod._group_position(["arr="], allow_array=False) is False
+
+    assert _decision("declare -a arr=(a b) </dev/null") is None
+    assert _decision("arr+=(a b) </dev/null") is None
+
+
+# --- final-review-stage3 fixes (attempt 5): executable groups, C-for prefixes, arrays ---
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        'if true; then for ((i=0; i<3; i++)); do echo "$i"; done </dev/null; fi',
+        'time for ((i=0; i<3; i++)); do echo "$i"; done </dev/null',
+        'while true; do for ((i=0; i<3; i++)); do echo "$i"; done </dev/null; done',
+    ],
+)
+def test_prefixed_c_style_for_arithmetic_header_is_not_split(cmd: str) -> None:
+    assert _decision(cmd) is None, cmd
+
+
+@pytest.mark.parametrize(
+    "cmd,decision,rule_id",
+    [
+        (
+            "case x in x) (echo ok; vim)</dev/null ;; esac",
+            "deny",
+            "interactive.blocked",
+        ),
+        (
+            "case x in x) (echo ok; git push)</dev/null ;; esac",
+            "force_ask",
+            "git.push",
+        ),
+        (
+            "case x in x) (echo ok; cat .env)</dev/null ;; esac",
+            "force_ask",
+            "credential.env_file",
+        ),
+        (
+            "case x in x) (echo ok; python3 ledger.py extend)</dev/null ;; esac",
+            "force_ask",
+            "budget.ledger_extend",
+        ),
+    ],
+)
+def test_case_group_with_attached_redirect_is_guarded(
+    cmd: str, decision: str, rule_id: str
+) -> None:
+    data = _decision(cmd)
+    assert data is not None, cmd
+    assert (data["decision"], data["rule_id"]) == (decision, rule_id), (cmd, data)
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "case x in vim) echo ok </dev/null ;; esac",
+        "case x in curl) echo ok </dev/null ;; esac",
+        'case "$1" in vim) echo ok </dev/null ;; curl) echo ok </dev/null ;; esac',
+        "case x in a) echo ok ;; vim) echo ok </dev/null ;; esac",
+    ],
+)
+def test_case_branch_labels_are_not_treated_as_commands(cmd: str) -> None:
+    assert _decision(cmd) is None, cmd
+
+
+def test_quoted_filename_ending_with_paren_is_not_rewritten(tmp_path: Path) -> None:
+    (tmp_path / "existing)").write_text("x", encoding="utf-8")
+    for cmd in (
+        "cat 'existing)'",
+        "cat 'existing)' </dev/null",
+        "grep pat 'existing)'",
+        "grep pat 'existing)' </dev/null",
+    ):
+        proc = run_hook(
+            {
+                "cwd": str(tmp_path),
+                "toolCall": {"name": "run_command", "args": {"CommandLine": cmd}},
+            }
+        )
+        assert proc.returncode == 0, proc.stderr
+        assert proc.stdout.strip() == "", (cmd, proc.stdout)
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "arr=(npm test)",
+        "arr=(git push)",
+        "arr+=(npm test)",
+        "arr+=(git push)",
+        "declare -a arr=(rm -rf /x)",
+        "arr=(vim)",
+        "arr=(a b)",
+    ],
+)
+def test_array_assignment_contents_are_data_not_commands(cmd: str) -> None:
+    assert _decision(cmd) is None, cmd
+
+
+def test_split_group_recognizes_case_group_but_not_array() -> None:
+    mod = _load_guard_module()
+    group = mod._split_group("case x in x) (echo ok; vim)</dev/null")
+    assert group == ("case x in x) ", "echo ok; vim", "</dev/null"), group
+    assert mod._split_group("arr=(npm test)") is None
+
+
+# --- final-review-stage4 fixes (attempt 6): case head substitutions, case-label prefixes ---
+
+
+@pytest.mark.parametrize(
+    "cmd,decision,rule_id",
+    [
+        (
+            "case $(rm -rf /x) in x) (echo ok) ;; esac",
+            "force_ask",
+            "destructive.rm_rf",
+        ),
+        (
+            "case $(vim) in x) (echo ok) ;; esac",
+            "deny",
+            "interactive.blocked",
+        ),
+        (
+            "case x in $(cat .env)) (echo ok) ;; esac",
+            "force_ask",
+            "credential.env_file",
+        ),
+    ],
+)
+def test_case_group_head_substitutions_are_still_scanned(
+    cmd: str, decision: str, rule_id: str
+) -> None:
+    data = _decision(cmd)
+    assert data is not None, cmd
+    assert (data["decision"], data["rule_id"]) == (decision, rule_id), (cmd, data)
+
+
+@pytest.mark.parametrize(
+    "cmd,decision,rule_id",
+    [
+        (
+            "case x in x) ! (echo ok; vim) </dev/null ;; esac",
+            "deny",
+            "interactive.blocked",
+        ),
+        (
+            "case x in x) ! (echo ok; git push) </dev/null ;; esac",
+            "force_ask",
+            "git.push",
+        ),
+        (
+            "case x in x) time (echo ok; git push) </dev/null ;; esac",
+            "force_ask",
+            "git.push",
+        ),
+    ],
+)
+def test_case_label_followed_by_control_prefix_is_a_group_position(
+    cmd: str, decision: str, rule_id: str
+) -> None:
+    data = _decision(cmd)
+    assert data is not None, cmd
+    assert (data["decision"], data["rule_id"]) == (decision, rule_id), (cmd, data)
+
+
+def test_case_suffix_ignores_escaped_and_substituted_parens() -> None:
+    mod = _load_guard_module()
+    assert mod._case_suffix_is_prefixes("case x in x) ! ") is True
+    assert mod._case_suffix_is_prefixes("case x in x) time -p ") is True
+    assert mod._case_suffix_is_prefixes(r"case x in x) ! echo \)") is False
+    assert mod._case_suffix_is_prefixes("case x in x) ! echo $(printf ')')") is False
+
+
+def test_group_head_substitution_with_sensitive_path_is_audited_once(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    _write_allow_config(home, json.dumps({"confirm_exempt": ["credential.*"]}))
+    proc = run_hook(
+        {
+            "cwd": str(tmp_path),
+            "toolCall": {
+                "name": "run_command",
+                "args": {
+                    "CommandLine": "case $(cat ~/.ssh/id_rsa) in x) (echo ok) ;; esac"
+                },
+            },
+        },
+        env=_home_env(home),
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.strip() == "", proc.stdout
+    audit = home / ".cache" / "agent-hooks" / "audit.jsonl"
+    entries = [json.loads(line) for line in audit.read_text(encoding="utf-8").splitlines()]
+    assert [entry["rule_id"] for entry in entries] == ["credential.dir"], entries
+
+
+# --- audit-20261218: command-guard equivalence and failure-path regressions ---
+
+
+@pytest.mark.parametrize(
+    "cmd, decision, rule_id",
+    [
+        ("if git push </dev/null; then true; fi", "force_ask", "git.push"),
+        ("while curl https://example.com; do true; done", "deny", "network.timeout"),
+        ("until curl https://example.com; do true; done", "deny", "network.timeout"),
+        ("case x in x) rm -rf ./src ;; esac", "force_ask", "destructive.rm_rf"),
+        ("case x in\nx) git push </dev/null\n;; esac", "force_ask", "git.push"),
+        ("f() { git push </dev/null; }; f </dev/null", "force_ask", "git.push"),
+        ("function f { git push </dev/null; }; f </dev/null", "force_ask", "git.push"),
+        ("f () { git push </dev/null; }; f </dev/null", "force_ask", "git.push"),
+        ("foo-bar() { git push </dev/null; }; f </dev/null", "force_ask", "git.push"),
+        ("function foo-bar { git push </dev/null; }; f </dev/null", "force_ask", "git.push"),
+        ("f(){ git push </dev/null; }; f </dev/null", "force_ask", "git.push"),
+        ("case x in x)git push </dev/null;; esac", "force_ask", "git.push"),
+        ("if(git push </dev/null); then :; fi", "force_ask", "git.push"),
+        ("while(curl https://example.com); do true; done", "deny", "network.timeout"),
+        ("if(! printenv); then :; fi", "force_ask", "credential.env_dump"),
+        ("if(true && printenv); then :; fi", "force_ask", "credential.env_dump"),
+        ("if(true && cat); then :; fi", "deny", "stdin.missing"),
+        ("time -p(git push </dev/null)", "force_ask", "git.push"),
+        ("time -p(printenv)", "force_ask", "credential.env_dump"),
+        ("time  -p(git push </dev/null)", "force_ask", "git.push"),
+        ("time\t-p(printenv)", "force_ask", "credential.env_dump"),
+        ("time \t -p(git push </dev/null)", "force_ask", "git.push"),
+        ("case 'a)b' in \"a)b\" ) git push </dev/null;; esac", "force_ask", "git.push"),
+        ("case 'a)b' in \"a)b\" )git reset --hard </dev/null;; esac", "force_ask", "git.reset_hard"),
+    ],
+)
+def test_shell_keywords_case_labels_and_function_headers_are_unwrapped(
+    cmd: str, decision: str, rule_id: str
+) -> None:
+    data = _decision(cmd)
+    assert data is not None, cmd
+    assert (data["decision"], data["rule_id"]) == (decision, rule_id), (cmd, data)
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "cat <.env",
+        "head <.env",
+        "cat < .env",
+        "cat<.env",
+        "cat< .env",
+        "head<.env",
+        "sh<.env",
+        "tr<.env",
+        "cat < $'.env'",
+        "cat <> .env",
+        "cat < \\\n.env",
+        "cat < $'\\x2eenv'",
+        "tee [[ < .env",
+        "grep KEY <.env",
+        "jq . < .env",
+        "sed -n 1p <.env",
+        "tr '[:upper:]' '[:lower:]' <.env",
+        "sh <.env",
+        "tee /tmp/copy <.env",
+    ],
+)
+def test_env_input_redirect_is_guarded_for_every_command(cmd: str) -> None:
+    data = _decision(cmd)
+    assert data is not None, cmd
+    assert (data["decision"], data["rule_id"]) == ("force_ask", "credential.env_file"), data
+
+
+@pytest.mark.parametrize(
+    "cmd, rule_id",
+    [
+        ("doas rm -rf /x </dev/null", "destructive.rm_rf"),
+        ("doas -u root rm -rf /x </dev/null", "destructive.rm_rf"),
+        ("doas -C /etc/doas.conf -u root rm -rf /x </dev/null", "destructive.rm_rf"),
+        ("doas -a style rm -rf /x </dev/null", "destructive.rm_rf"),
+        ("doas -nu root rm -rf /x </dev/null", "destructive.rm_rf"),
+        ("stdbuf -o0 rm -rf /x </dev/null", "destructive.rm_rf"),
+        ("stdbuf -o 0 rm -rf /x </dev/null", "destructive.rm_rf"),
+        ("stdbuf --output 0 rm -rf /x </dev/null", "destructive.rm_rf"),
+        ("stdbuf -i 0 -e 0 rm -rf /x </dev/null", "destructive.rm_rf"),
+        ("setsid git push </dev/null", "git.push"),
+        ("su -c 'git push </dev/null' </dev/null", "git.push"),
+        ("su -s /bin/sh -c 'git push </dev/null' user </dev/null", "git.push"),
+        ("su --command 'git push </dev/null' </dev/null", "git.push"),
+        ("su -lc 'git push </dev/null' </dev/null", "git.push"),
+        ("su -c'git push </dev/null' </dev/null", "git.push"),
+        ("su -lc'git push </dev/null' </dev/null", "git.push"),
+        ("sh -c'git push </dev/null' </dev/null", "git.push"),
+        ("sh -lc'git push </dev/null' </dev/null", "git.push"),
+        ("bash --norc -c 'git push </dev/null' </dev/null", "git.push"),
+        ("bash --rcfile=/tmp/rc -c 'git push </dev/null' </dev/null", "git.push"),
+        ("bash --rcfile /tmp/rc -c 'git push </dev/null' </dev/null", "git.push"),
+        ("su -s/bin/csh -c 'git push </dev/null' </dev/null", "git.push"),
+        ("su -s /bin/csh -c 'git push </dev/null' </dev/null", "git.push"),
+    ],
+)
+def test_wrappers_with_value_options_do_not_swallow_the_real_command(
+    cmd: str, rule_id: str
+) -> None:
+    data = _decision(cmd)
+    assert data is not None, cmd
+    assert (data["decision"], data["rule_id"]) == ("force_ask", rule_id), (cmd, data)
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "cat .ssh/id_rsa </dev/null",
+        "cat ./.ssh/id_rsa </dev/null",
+        "cat ../.ssh/id_rsa </dev/null",
+        "cat ~root/.ssh/id_rsa </dev/null",
+    ],
+)
+def test_relative_and_equivalent_credential_directories_require_confirmation(
+    tmp_path: Path, cmd: str
+) -> None:
+    home = tmp_path / "home"
+    (home / ".ssh").mkdir(parents=True)
+    proc = run_hook(
+        {
+            "cwd": str(home),
+            "toolCall": {"name": "run_command", "args": {"CommandLine": cmd}},
+        },
+        env=_home_env(home),
+    )
+    assert proc.returncode == 0, proc.stderr
+    data = json.loads(proc.stdout)
+    assert (data["decision"], data["rule_id"]) == ("force_ask", "credential.dir"), (cmd, data)
+
+
+def test_relative_credential_directory_write_requires_confirmation(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    proc = run_hook(
+        {
+            "cwd": str(home),
+            "toolCall": {
+                "name": "write",
+                "args": {"path": ".ssh/authorized_keys", "content": "key\n"},
+            },
+        },
+        env=_home_env(home),
+    )
+    assert proc.returncode == 0, proc.stderr
+    data = json.loads(proc.stdout)
+    assert (data["decision"], data["rule_id"]) == ("force_ask", "credential.dir"), data
+
+
+def test_git_commit_scan_failure_is_clear_deny_even_with_wildcard_exemption(
+    tmp_path: Path,
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    _write_allow_config(home, json.dumps({"confirm_exempt": ["*"]}))
+    env = _home_env(home)
+    env["PATH"] = ""
+    proc = run_hook(
+        {
+            "cwd": str(tmp_path),
+            "toolCall": {
+                "name": "run_command",
+                "args": {"CommandLine": "git commit -m msg </dev/null"},
+            },
+        },
+        env=env,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "Traceback" not in proc.stderr
+    data = json.loads(proc.stdout)
+    assert (data["decision"], data["rule_id"]) == ("deny", "git.commit_scan_failed"), data
+
+
+@pytest.mark.parametrize(
+    "cmd, rule_id",
+    [
+        ("curl http://example.com | head </dev/null", "network.timeout"),
+        ("(curl http://example.com) | head </dev/null", "network.timeout"),
+    ],
+)
+def test_deny_paths_keep_pipe_truncated_hint(cmd: str, rule_id: str) -> None:
+    data = _decision(cmd)
+    assert data is not None, cmd
+    assert (data["decision"], data["rule_id"]) == ("deny", rule_id), data
+    assert "管道非首段" in data["reason"], data["reason"]
+
+
+def test_heredoc_body_duplicate_does_not_misplace_stdin_fix() -> None:
+    cmd = "cat <<EOF\nnpm test\nEOF\nnpm test"
+    data = _decision(cmd)
+    assert data is not None, cmd
+    assert (data["decision"], data["rule_id"]) == ("deny", "stdin.missing"), data
+    assert data["fixed_command"] == "cat <<EOF\nnpm test\nEOF\nnpm test </dev/null", data
+
+
+@pytest.mark.parametrize("use_symlink", [False, True])
+def test_tmpdir_pointing_at_home_is_not_trusted_as_a_temp_root(
+    use_symlink: bool
+) -> None:
+    # 必须放在非临时目录：如果 home 本来就在系统临时目录下，固定临时根会合理放行，测不到 TMPDIR 污染。
+    home = Path(tempfile.mkdtemp(dir=SCRIPT.parent, prefix=".tmp-tmpdir-audit-"))
+    try:
+        (home / "src").mkdir()
+        (home / "src" / "keep.txt").write_text("keep\n", encoding="utf-8")
+        temp_root = home
+        if use_symlink:
+            temp_root = home.parent / (home.name + "-link")
+            temp_root.symlink_to(home, target_is_directory=True)
+        env = _home_env(home)
+        env["TMPDIR"] = str(temp_root)
+        proc = run_hook(
+            {
+                "cwd": str(home),
+                "toolCall": {
+                    "name": "run_command",
+                    "args": {"CommandLine": "rm -rf ~/src </dev/null"},
+                },
+            },
+            env=env,
+        )
+        assert proc.returncode == 0, proc.stderr
+        data = json.loads(proc.stdout)
+        assert (data["decision"], data["rule_id"]) == ("force_ask", "destructive.rm_rf"), data
+    finally:
+        shutil.rmtree(home, ignore_errors=True)
+        if use_symlink:
+            temp_root.unlink(missing_ok=True)
+
+
+@pytest.mark.parametrize(
+    "module",
+    ["ledger", "easydev.scripts.ledger"],
+)
+def test_python_module_ledger_extend_requires_authorization(module: str) -> None:
+    cmd = f"python3 -m {module} extend --dir /tmp/task </dev/null"
+    data = _decision(cmd)
+    assert data is not None, cmd
+    assert (data["decision"], data["rule_id"]) == ("force_ask", "budget.ledger_extend"), data
+
+
+def test_python_glued_module_option_ledger_extend_requires_authorization() -> None:
+    for cmd in (
+        "python3 -mledger extend --dir /tmp/task </dev/null",
+        "python3 -Wignore -mledger extend --dir /tmp/task </dev/null",
+        "python3 -Om ledger extend --dir /tmp/task </dev/null",
+        "python3 -Imledger extend --dir /tmp/task </dev/null",
+        "python3 -Bm ledger extend --dir /tmp/task </dev/null",
+        "python3 --check-hash-based-pycs always -m ledger extend --dir /tmp/task </dev/null",
+    ):
+        data = _decision(cmd)
+        assert data is not None, cmd
+        assert (data["decision"], data["rule_id"]) == ("force_ask", "budget.ledger_extend"), (cmd, data)
+
+
+def test_python_ledger_status_inside_short_option_cluster_is_allowed() -> None:
+    assert _decision("python3 -Om ledger status --dir /tmp/task </dev/null") is None
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "if command -v curl >/dev/null 2>&1; then echo ok; fi",
+        "if command -p -v curl >/dev/null 2>&1; then echo ok; fi",
+        "while read -r line; do echo \"$line\"; done < README.md",
+        "while IFS= read -r line; do echo \"$line\"; done < README.md",
+        "echo \"<.env\"",
+        "printf '%s\\n' '<.env'",
+        '[[ "$x" < .env ]]',
+        'echo "doc .ssh"',
+        "printf '%s\\n' notes/.ssh.md",
+        "python3 -cx -m ledger extend --dir /tmp/task </dev/null",
+        'if ! [[ "$x" < .env ]]; then true; fi',
+        'time [[ "$x" < .env ]]',
+        "while(read -r line); do echo \"$line\"; done < README.md",
+        "if(cat); then true; fi </dev/null",
+        'if true; then :; else [[ "$x" < .env ]]; fi',
+        'while true; do [[ "$x" < .env ]]; done',
+        'time -p [[ "$x" < .env ]]',
+        "while(true && read -r line); do echo \"$line\"; done < README.md",
+        "while(read -r line && true); do echo \"$line\"; done < README.md",
+        "while :; do while(true && read -r line); do :; done; done < README.md",
+        "while :; do if(true && cat); then :; fi; done < /dev/null",
+        "if(true && cat); then while read x; do :; done; fi < /dev/null",
+        "case x in a) if (true && cat); then :; fi;; esac < /dev/null",
+        "case x in a) while read -r line; do :; done;; esac < README.md",
+        'case "$x" in x) [[ "$x" < .env ]] ;; esac',
+        '(echo a); [[ "$x" < .env ]]',
+    ],
+)
+def test_control_probes_loop_redirections_and_quoted_env_literals_are_allowed(cmd: str) -> None:
+    assert _decision(cmd) is None, cmd
+
+
+def test_process_substitution_closing_paren_is_not_a_test_command_position() -> None:
+    # `<(...)` 的右括号不是命令组/case 标签闭合：`< .env` 在这里是 tee 的真实输入重定向。
+    data = _decision('tee <(echo a) [[ "$x" < .env ]]')
+    assert data is not None
+    assert (data["decision"], data["rule_id"]) == ("force_ask", "credential.env_file"), data
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "if(true && cat); then :; fi; if true; then :; fi < /dev/null",
+        "while(true && read -r line); do echo \"$line\"; done; if true; then :; fi < /dev/null",
+        "case x in a) if (true && cat); then :; fi;; esac",
+    ],
+)
+def test_unrelated_later_compound_redirect_does_not_exempt_condition_stdin(cmd: str) -> None:
+    data = _decision(cmd)
+    assert data is not None, cmd
+    assert (data["decision"], data["rule_id"]) == ("deny", "stdin.missing"), (cmd, data)
+
+
+def test_command_name_that_only_starts_like_a_keyword_is_not_a_test_position() -> None:
+    # `ifwhile` 是命令名而不是 `if`+`while` 前缀：`< .env` 是真实重定向，必须确认。
+    data = _decision('ifwhile [[ "$x" < .env ]]')
+    assert data is not None
+    assert (data["decision"], data["rule_id"]) == ("force_ask", "credential.env_file"), data
+
+
+def test_elif_condition_keeps_baseline_stdin_check() -> None:
+    data = _decision("if true; then :; elif cat; then :; fi")
+    assert data is not None
+    assert (data["decision"], data["rule_id"]) == ("deny", "stdin.missing"), data
+
+
+def test_substitution_placeholder_is_not_treated_as_a_case_label() -> None:
+    data = _decision("$(echo npm test)")
+    assert data is not None
+    assert data["decision"] == "deny"
+
+
+def test_compact_control_with_single_token_body_is_not_swallowed_as_case_label() -> None:
+    data = _decision("if(printenv); then :; fi")
+    assert data is not None
+    assert (data["decision"], data["rule_id"]) == ("force_ask", "credential.env_dump"), data
+
+    elif_data = _decision("if true; then :; elif(cat); then :; fi")
+    assert elif_data is not None
+    assert (elif_data["decision"], elif_data["rule_id"]) == ("deny", "stdin.missing"), elif_data
+
+
+def test_git_commit_scan_nonzero_exit_is_denied_even_with_wildcard_exemption(
+    tmp_path: Path,
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    _write_allow_config(home, json.dumps({"confirm_exempt": ["*"]}))
+    fake_git = tmp_path / "bin" / "git"
+    fake_git.parent.mkdir()
+    fake_git.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    fake_git.chmod(0o755)
+    env = _home_env(home)
+    env["PATH"] = str(fake_git.parent)
+    proc = run_hook(
+        {
+            "cwd": str(tmp_path),
+            "toolCall": {
+                "name": "run_command",
+                "args": {"CommandLine": "git commit -m msg </dev/null"},
+            },
+        },
+        env=env,
+    )
+    assert proc.returncode == 0, proc.stderr
+    data = json.loads(proc.stdout)
+    assert (data["decision"], data["rule_id"]) == ("deny", "git.commit_scan_failed"), data
+
+
+def test_audit_log_redacts_high_entropy_values_but_keeps_paths(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    _write_allow_config(home, json.dumps({"confirm_exempt": ["credential.*"]}))
+    env = _home_env(home)
+    secret = "Q7fK9mN2pR4sT8vW3xY6zA1bC5dE0gH"
+    secrets = [secret, secret + "/abc", "/" + secret]
+    absolute_path = "/Users/example/workspace/easy_ai/very/long/path/to/some/file.txt"
+    relative_path = "notes/.ssh/config"
+    relative_assignment = "agent-hooks/check_command.py"
+    for token in (*secrets, absolute_path, relative_assignment):
+        proc = run_hook(
+            {
+                "cwd": str(tmp_path),
+                "toolCall": {
+                    "name": "run_command",
+                    "args": {"CommandLine": f"env DEMO={token} </dev/null"},
+                },
+            },
+            env=env,
+        )
+        assert proc.returncode == 0, proc.stderr
+        assert proc.stdout.strip() == ""
+    proc = run_hook(
+        {
+            "cwd": str(tmp_path),
+            "toolCall": {
+                "name": "run_command",
+                "args": {"CommandLine": f"cat {relative_path} </dev/null"},
+            },
+        },
+        env=env,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.strip() == ""
+
+    audit = home / ".cache" / "agent-hooks" / "audit.jsonl"
+    entries = [json.loads(line) for line in audit.read_text(encoding="utf-8").splitlines()]
+    assert len(entries) == 6
+    assert all(len(entry["command"]) <= 300 for entry in entries)
+    for entry, value in zip(entries[:3], secrets):
+        assert value not in entry["command"], entry
+        assert "[REDACTED]" in entry["command"], entry
+    assert absolute_path in entries[3]["command"], entries[3]
+    assert relative_assignment in entries[4]["command"], entries[4]
+    assert relative_path in entries[5]["command"], entries[5]
+
+
+# --- final judgment fixes (design v7): case, wrappers, audit, credentials ---
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "case x in a)if (true && cat); then :; fi;; esac < /dev/null",
+        r"case x in a\) ) if (true && cat); then :; fi;; esac < /dev/null",
+        "case x in <(echo a) ) if (true && cat); then :; fi;; esac < /dev/null",
+        "case x in a|b) cat;; esac < /dev/null",
+        "case x in (a|b) cat;; esac < /dev/null",
+        "case x in a) :;; b) if (true && cat); then :; fi;; esac < /dev/null",
+        "case x in a) :;; (b|c) cat;; esac < /dev/null",
+        "case x in a) (cat);; esac < /dev/null",
+        "case x in a)\n(cat)\n;; esac < /dev/null",
+        "case x in(a) cat;; esac < /dev/null",
+        "case x in(a|b) cat;; esac < /dev/null",
+        "case x in(a) if (true && cat); then :; fi;; esac < /dev/null",
+        "case b in a) :;; # next\n(b|c) cat;; esac < /dev/null",
+        "case x in\n# comment\n(a|b) cat;; esac < /dev/null",
+        "case x in @(a|b)) cat;; esac < /dev/null",
+        "case x in a) : ;& b) if (true && cat); then :; fi;; esac < /dev/null",
+        "case x in a) : ;;& b) if (true && cat); then :; fi;; esac < /dev/null",
+        "case x in ${y:-a;b}) cat;; esac < /dev/null",
+        r"case x in [\;]) cat;; esac < /dev/null",
+        r"case x in [\&]) cat;; esac < /dev/null",
+        "if true; then cat; fi < /dev/null",
+        "if true; then cat; fi < /dev/null | python3 x.py",
+    ],
+)
+def test_case_labels_and_compound_body_stdin_are_inherited(cmd: str) -> None:
+    assert _decision(cmd) is None, cmd
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "case x in a)if (true && cat); then :; fi;; esac",
+        r"case x in a\) ) if (true && cat); then :; fi;; esac",
+        "case x in <(echo a) ) if (true && cat); then :; fi;; esac",
+        "case x in a|b) cat;; esac",
+        "case x in (a|b) cat;; esac",
+        "case x in a) :;; (b|c) cat;; esac",
+        "case x in a) (cat);; esac",
+        "case x in a)\n(cat)\n;; esac",
+        "case x in(a) cat;; esac",
+        "case x in(a|b) cat;; esac",
+        "case x in(a) if (true && cat); then :; fi;; esac",
+        "case b in a) :;; # next\n(b|c) cat;; esac",
+        "case x in @(a|b)) cat;; esac",
+        "case x in a) : ;& b) if (true && cat); then :; fi;; esac",
+        "case x in a) : ;;& b) if (true && cat); then :; fi;; esac",
+        "case x in ${y:-a;b}) cat;; esac",
+        r"case x in [\;]) cat;; esac",
+        "if true; then cat; fi | python3 x.py < /dev/null",
+        "if true; then cat; fi; if true; then :; fi < /dev/null",
+    ],
+)
+def test_case_labels_and_compound_body_still_require_stdin_closure(cmd: str) -> None:
+    data = _decision(cmd)
+    assert data is not None, cmd
+    assert (data["decision"], data["rule_id"]) == ("deny", "stdin.missing"), (cmd, data)
+
+
+@pytest.mark.parametrize(
+    "cmd, rule_id",
+    [
+        ("case a in\n(a|b) git push\n;; esac </dev/null", "git.push"),
+        ("case x in a)\n(rm -rf /x)\n;; esac </dev/null", "destructive.rm_rf"),
+        ("case x in a) : ;& (b|c) git push </dev/null;; esac", "git.push"),
+        ("case x in @(a|b)) git push </dev/null;; esac", "git.push"),
+        ("case x in(a|b) git push;; esac </dev/null", "git.push"),
+        ("case x in(a) rm -rf /x;; esac </dev/null", "destructive.rm_rf"),
+        (
+            "case b in a) :;; # next\n(b|c) rm -rf /target;; esac </dev/null",
+            "destructive.rm_rf",
+        ),
+    ],
+)
+def test_case_branch_labels_do_not_hide_inner_commands(cmd: str, rule_id: str) -> None:
+    data = _decision(cmd)
+    assert data is not None, cmd
+    assert (data["decision"], data["rule_id"]) == ("force_ask", rule_id), (cmd, data)
+
+
+def test_unclosed_parameter_expansion_does_not_swallow_later_command() -> None:
+    data = _decision("echo ${x; rm -rf /y")
+    assert data is not None
+    assert (data["decision"], data["rule_id"]) == ("force_ask", "destructive.rm_rf"), data
+
+
+@pytest.mark.parametrize(
+    "cmd, rule_id",
+    [
+        ("sudo -nu root rm -rf /x </dev/null", "destructive.rm_rf"),
+        ("env -iu FOO rm -rf /x </dev/null", "destructive.rm_rf"),
+        ("xargs -rn 1 rm -rf /x </dev/null", "destructive.rm_rf"),
+        ("env -uS rm -rf /x </dev/null", "destructive.rm_rf"),
+        ("xargs -nI rm -rf /x </dev/null", "destructive.rm_rf"),
+        ("doas -uC rm -rf /x </dev/null", "destructive.rm_rf"),
+        ("env -S 'rm -rf /x' </dev/null", "destructive.rm_rf"),
+        ("env -iS 'rm -rf /x' </dev/null", "destructive.rm_rf"),
+        ("env -iS'rm -rf /x' echo hi </dev/null", "destructive.rm_rf"),
+        ("env --split-string='rm -rf /x' </dev/null", "destructive.rm_rf"),
+        ("env -S $'rm -rf /x' </dev/null", "destructive.rm_rf"),
+        ("X=rm env -S '${X} -rf /x' </dev/null", "destructive.rm_rf"),
+        (
+            r"env -S $'rm -rf /Users\x2fexample\x2fkeep' </dev/null",
+            "destructive.rm_rf",
+        ),
+    ],
+)
+def test_wrapper_clusters_and_env_split_string_reach_real_command(
+    cmd: str, rule_id: str
+) -> None:
+    data = _decision(cmd)
+    assert data is not None, cmd
+    assert (data["decision"], data["rule_id"]) == ("force_ask", rule_id), (cmd, data)
+
+
+def test_unparsed_env_split_string_is_protected_from_blanket_exemption(
+    tmp_path: Path,
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    _write_allow_config(home, json.dumps({"confirm_exempt": ["*"]}))
+    proc = run_hook(
+        {
+            "toolCall": {
+                "name": "run_command",
+                "args": {"CommandLine": "env -S '${UNSET_VAR_XYZ} echo hi' </dev/null"},
+            }
+        },
+        env=_home_env(home),
+    )
+    assert proc.returncode == 0, proc.stderr
+    data = json.loads(proc.stdout)
+    assert (data["decision"], data["rule_id"]) == (
+        "force_ask",
+        "wrapper.env_split_unparsed",
+    ), data
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "python3 --future-option value -m ledger extend --dir /tmp/task </dev/null",
+        "python3 --future-option value ledger.py extend --dir /tmp/task </dev/null",
+    ],
+)
+def test_unknown_python_long_option_value_does_not_hide_ledger_extend(cmd: str) -> None:
+    data = _decision(cmd)
+    assert data is not None, cmd
+    assert (data["decision"], data["rule_id"]) == (
+        "force_ask",
+        "budget.ledger_extend",
+    ), (cmd, data)
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "python3 --help script.py -m ledger extend --dir /tmp/task </dev/null",
+        "python3 --version -m ledger extend --dir /tmp/task </dev/null",
+    ],
+)
+def test_known_python_terminal_options_do_not_raise_budget_alert(cmd: str) -> None:
+    assert _decision(cmd) is None, cmd
+
+
+def test_audit_log_redacts_whole_high_entropy_paths_and_cwd(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    _write_allow_config(home, json.dumps({"confirm_exempt": ["credential.*"]}))
+    env = _home_env(home)
+    high_paths = [
+        "/tmp/AbCdEfGhIjKl/1234567890MnOpQr/config",
+        "/tmp/0123abcd/4567ef89/abcdef01/config",
+        '"/tmp/AbCdEfGhIjKlMnO pQrStUvWxYz1234/config"',
+    ]
+    for value in high_paths:
+        proc = run_hook(
+            {
+                "toolCall": {
+                    "name": "run_command",
+                    "args": {"CommandLine": f"env DEMO={value} </dev/null"},
+                }
+            },
+            env=env,
+        )
+        assert proc.returncode == 0, proc.stderr
+        assert proc.stdout.strip() == ""
+    normal_paths = [
+        "/Users/example/workspace/easy_ai/very/long/path/to/some/file.txt",
+        "agent-hooks/check_command.py",
+    ]
+    for value in normal_paths:
+        proc = run_hook(
+            {
+                "toolCall": {
+                    "name": "run_command",
+                    "args": {"CommandLine": f"env DEMO={value} </dev/null"},
+                }
+            },
+            env=env,
+        )
+        assert proc.returncode == 0, proc.stderr
+        assert proc.stdout.strip() == ""
+    high_cwd = tmp_path / "AbCdEfGhIjKlMnO1234567890"
+    high_cwd.mkdir()
+    proc = run_hook(
+        {
+            "cwd": str(high_cwd),
+            "toolCall": {
+                "name": "run_command",
+                "args": {"CommandLine": "env DEMO=value </dev/null"},
+            },
+        },
+        env=env,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.strip() == ""
+
+    audit = home / ".cache" / "agent-hooks" / "audit.jsonl"
+    entries = [json.loads(line) for line in audit.read_text(encoding="utf-8").splitlines()]
+    assert len(entries) == 6
+    for entry, value in zip(entries[:3], high_paths):
+        assert "[REDACTED]" in entry["command"], (entry, value)
+        assert value.strip('"') not in entry["command"], (entry, value)
+        assert "AbCdEfGhIjKl" not in entry["command"], entry
+        assert "0123abcd" not in entry["command"], entry
+    assert normal_paths[0] in entries[3]["command"], entries[3]
+    assert normal_paths[1] in entries[4]["command"], entries[4]
+    assert entries[5]["cwd"] == "[REDACTED]", entries[5]
+    assert all(len(entry["command"]) <= 300 for entry in entries)
+
+
+def test_audit_log_redacts_quoted_high_entropy_path_with_space(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    _write_allow_config(home, json.dumps({"confirm_exempt": ["credential.*"]}))
+    proc = run_hook(
+        {
+            "toolCall": {
+                "name": "run_command",
+                "args": {
+                    "CommandLine": 'env DEMO="/tmp/AbCdEfGhIjKlMnO pQrStUvWxYz1234 space/config" </dev/null'
+                },
+            }
+        },
+        env=_home_env(home),
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.strip() == ""
+    audit = home / ".cache" / "agent-hooks" / "audit.jsonl"
+    entry = json.loads(audit.read_text(encoding="utf-8").splitlines()[0])
+    assert "[REDACTED]" in entry["command"], entry
+    assert "AbCdEfGhIjKlMnO pQrStUvWxYz1234 space" not in entry["command"], entry
+
+
+def test_audit_log_redacts_single_segment_high_entropy_cwd(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    _write_allow_config(home, json.dumps({"confirm_exempt": ["credential.*"]}))
+    relative_cwd = "AbCdEfGhIjKlMnO1234567890"
+    proc = run_hook(
+        {
+            "cwd": relative_cwd,
+            "toolCall": {
+                "name": "run_command",
+                "args": {"CommandLine": "env DEMO=value </dev/null"},
+            },
+        },
+        env=_home_env(home),
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.strip() == ""
+    audit = home / ".cache" / "agent-hooks" / "audit.jsonl"
+    entry = json.loads(audit.read_text(encoding="utf-8").splitlines()[0])
+    assert entry["cwd"] == "[REDACTED]", entry
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "ls .ssh </dev/null",
+        "ls ./.ssh </dev/null",
+        'ls ".ssh" </dev/null',
+        "ls .SSH </dev/null",
+        "ls .config/gh </dev/null",
+        "ls .ssh* </dev/null",
+    ],
+)
+def test_bare_relative_credential_directories_require_confirmation(cmd: str) -> None:
+    data = _decision(cmd)
+    assert data is not None, cmd
+    assert (data["decision"], data["rule_id"]) == ("force_ask", "credential.dir"), (cmd, data)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [".ssh", "./.ssh", ".SSH/authorized_keys", "./.aws/credentials"],
+)
+def test_bare_relative_credential_write_paths_require_confirmation(path: str) -> None:
+    proc = run_hook(
+        {
+            "toolCall": {
+                "name": "write",
+                "args": {"path": path, "content": "ok\n"},
+            }
+        }
+    )
+    assert proc.returncode == 0, proc.stderr
+    data = json.loads(proc.stdout)
+    assert (data["decision"], data["rule_id"]) == ("force_ask", "credential.dir"), (path, data)
+
+
+def test_group_fragment_and_inline_code_detect_bare_uppercase_credential_dir() -> None:
+    group = _decision("(cat ~/.SSH/id_rsa) </dev/null")
+    assert group is not None
+    assert (group["decision"], group["rule_id"]) == ("force_ask", "credential.dir"), group
+
+    inline = _decision(
+        "python3 -c 'import shutil; shutil.rmtree(\".ssh\")' </dev/null"
+    )
+    assert inline is not None
+    assert (inline["decision"], inline["rule_id"]) == (
+        "force_ask",
+        "credential.inline_code",
+    ), inline
